@@ -1,4 +1,5 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { liveQuery } from 'dexie';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type StoredWatchlistItem } from '../db';
 import { syncOut } from '../services/sync/outbox';
@@ -30,12 +31,51 @@ export async function findWatchlistEntry(type: 'movie' | 'series', tmdbId?: numb
   return (await db.watchlist.get(wlId(type, streamId))) ?? db.watchlist.where('type').equals(type).filter((w) => w.stream_id === streamId).first();
 }
 
+// Every poster card asks "on the list?", so the cards share one in-memory index per type: the list is read once and
+// again only when it changes (one subscription however many cards are mounted), and a card's check is a map lookup.
+export interface WatchlistIndex { byId: Map<string, StoredWatchlistItem>; byStream: Map<string, StoredWatchlistItem> }
+
+export function buildWatchlistIndex(items: StoredWatchlistItem[]): WatchlistIndex {
+  return { byId: new Map(items.map((i) => [i.id, i])), byStream: new Map(items.filter((i) => i.stream_id).map((i) => [i.stream_id!, i])) };
+}
+
+/** findWatchlistEntry over the index: TMDB key, then the stream key, then any entry holding this stream id. */
+export function watchlistEntryIn(index: WatchlistIndex, type: 'movie' | 'series', tmdbId?: number, streamId?: string): StoredWatchlistItem | undefined {
+  return (tmdbId ? index.byId.get(wlId(type, String(tmdbId))) : undefined)
+    ?? (streamId ? index.byId.get(wlId(type, streamId)) ?? index.byStream.get(streamId) : undefined);
+}
+
+const EMPTY_INDEX = buildWatchlistIndex([]);
+const indexStores = new Map<'movie' | 'series', { subscribe(listener: () => void): () => void; get(): WatchlistIndex }>();
+
+export function watchlistIndexStore(type: 'movie' | 'series') {
+  let store = indexStores.get(type);
+  if (store) return store;
+  let snapshot = EMPTY_INDEX;
+  const listeners = new Set<() => void>();
+  let live: { unsubscribe(): void } | null = null;
+  store = {
+    get: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      live ??= liveQuery(() => db.watchlist.where('type').equals(type).toArray()).subscribe({
+        next: (items) => { snapshot = buildWatchlistIndex(items); for (const l of [...listeners]) l(); },
+        error: () => { /* the cards keep the last index */ },
+      });
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) { live?.unsubscribe(); live = null; }
+      };
+    },
+  };
+  indexStores.set(type, store);
+  return store;
+}
+
 export function useIsOnWatchlist(type: 'movie' | 'series', tmdbId?: number, streamId?: string): boolean {
-  const item = useLiveQuery(
-    () => (tmdbId || streamId ? findWatchlistEntry(type, tmdbId, streamId) : undefined),
-    [type, tmdbId, streamId]
-  );
-  return item !== undefined && item !== null;
+  const store = watchlistIndexStore(type);
+  const index = useSyncExternalStore(store.subscribe, store.get);
+  return watchlistEntryIn(index, type, tmdbId, streamId) !== undefined;
 }
 
 /** Adds or removes a title; with a TMDB id the change also goes to sync (when it's on). */

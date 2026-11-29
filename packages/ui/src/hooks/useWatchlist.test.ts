@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../db';
-import { findWatchlistEntry, toggleWatchlist, orderWatchlistRows } from './useWatchlist';
+import { findWatchlistEntry, toggleWatchlist, orderWatchlistRows, buildWatchlistIndex, watchlistEntryIn, watchlistIndexStore } from './useWatchlist';
 
 beforeEach(async () => { await db.watchlist.clear(); });
 
@@ -33,5 +33,30 @@ describe('watchlist rows keep the order they were added in, whatever key found t
     ];
     const rows = [{ tmdb_id: 949, stream_id: 's1_a' }, { tmdb_id: 5, stream_id: 's1_b' }, { tmdb_id: 949, stream_id: 's1_a' }];
     expect(orderWatchlistRows(items, rows, (r) => r.tmdb_id, (r) => r.stream_id).map((r) => r.stream_id)).toEqual(['s1_b', 's1_a']);
+  });
+});
+
+// Every poster card asks "on the list?": they share one index of the list (loaded once, updated once per change), so a
+// card's check is a lookup in memory, never a database read.
+describe('the shared watchlist index', () => {
+  const entry = (id: string, tmdb_id: number | undefined, stream_id: string) => ({ id, type: 'movie' as const, tmdb_id, stream_id, name: id, added: new Date(1) });
+
+  it('finds an entry by TMDB id, by the key it was saved under, or by its stream id after a TMDB id change', () => {
+    const index = buildWatchlistIndex([entry('movie_777', 777, 's1_a'), entry('movie_s1_b', undefined, 's1_b')]);
+    expect(watchlistEntryIn(index, 'movie', 777, 'x')?.id).toBe('movie_777');
+    expect(watchlistEntryIn(index, 'movie', 949, 's1_a')?.id).toBe('movie_777');
+    expect(watchlistEntryIn(index, 'movie', 5, 's1_b')?.id).toBe('movie_s1_b');
+    expect(watchlistEntryIn(index, 'movie', 6, 's1_c')).toBeUndefined();
+    expect(watchlistEntryIn(index, 'movie', undefined, undefined)).toBeUndefined();
+  });
+
+  it('one subscription for all cards follows the list as it changes', async () => {
+    const changed = new Promise<void>((resolve) => {
+      const stop = watchlistIndexStore('movie').subscribe(() => {
+        if (watchlistEntryIn(watchlistIndexStore('movie').get(), 'movie', 949, 's1_m1')) { stop(); resolve(); }
+      });
+    });
+    await toggleWatchlist('movie', { tmdbId: 949, streamId: 's1_m1', name: 'Heat' });
+    await changed;
   });
 });
