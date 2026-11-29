@@ -9,6 +9,7 @@ import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import { nodePlatform } from '../src/node/index.js';
 import { buildPrebuiltTitles, ensurePrebuiltTitles, parseManifest, prebuiltAssetName, prebuiltManifestName, type PrebuiltManifest } from '../src/tmdb-prebuilt.js';
 import { openTitles, titlesMeta } from '../src/tmdb-store.js';
+import type { Db } from '../src/platform.js';
 
 const P = nodePlatform();
 const lines = (rows: { i: number; t: string; y?: number; p: number }[]) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
@@ -79,8 +80,9 @@ const DAY = 24 * 60 * 60 * 1000;
 const BUILT = 100 * DAY;
 
 // A fake releases host: /r/latest/download/<manifest> and /r/download/<tag>/<asset>, logging every request.
-async function release(edit: (m: PrebuiltManifest, gz: Buffer) => { m?: PrebuiltManifest; gz?: Buffer } = () => ({}), builtAt = BUILT) {
+async function release(edit: (m: PrebuiltManifest, gz: Buffer) => { m?: PrebuiltManifest; gz?: Buffer } = () => ({}), builtAt = BUILT, alter?: (db: Db) => void) {
   const { outPath, rows } = await buildFixture(dir(), builtAt);
+  if (alter) { const db = P.openDb(outPath, { readOnly: false, busyTimeoutMs: 1000 }); try { alter(db); } finally { db.close(); } }
   const raw = readFileSync(outPath);
   let gz: Buffer = gzipSync(raw);
   let m: PrebuiltManifest = { format: 1, normVersion: TITLE_NORM_VERSION, builtAt, tag: 'titles-x', asset: prebuiltAssetName(), sha256: createHash('sha256').update(raw).digest('hex'), bytes: raw.length, gzBytes: gz.length, rows };
@@ -249,5 +251,31 @@ test('the real install refuses LAN hosts (allowLan stays false)', async () => {
   try {
     expect(await ensurePrebuiltTitles(P, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT, log: (m) => t.logs.push(m) })).toBe('unavailable');
     expect(r.requests).toEqual([]);
+  } finally { r.close(); }
+});
+
+test('stale sidecars of the old file are removed before the new file goes in (never replayed onto it)', async () => {
+  const t = target(); const r = await release();
+  for (const s of ['-wal', '-shm', '-journal']) writeFileSync(t.file + s, 'stale');
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} })).toBe('installed');
+    expect(readdirSync(t.d)).toEqual(['tmdb-titles.sqlite']);
+    expect(count(t.file, 'movie_titles')).toBe(2);
+  } finally { r.close(); }
+});
+
+test.each([
+  ['a trigger', 'create trigger t after insert on meta begin select 1; end'],
+  ['a view', 'create view v as select 1'],
+  ['an extra table', 'create table extra(x)'],
+  ['an extra index', 'create index extra_i on movie_titles(id)'],
+  ['a title table swapped for a view', 'drop table series_titles; create view series_titles as select * from movie_titles where 0; create table pad(x)'],
+])('a downloaded file with %s is refused before anything reads its tables', async (_why, sql) => {
+  const t = target(); const r = await release(undefined, BUILT, (db) => db.exec(sql));
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: (m) => t.logs.push(m) })).toBe('unavailable');
+    expect(t.logs.at(-1)).toMatch(/unexpected schema/);
+    expect(existsSync(t.file)).toBe(false);
+    expect(readdirSync(t.tempDir)).toEqual([]);
   } finally { r.close(); }
 });

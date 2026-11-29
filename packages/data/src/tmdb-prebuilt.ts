@@ -80,6 +80,7 @@ export async function buildPrebuiltTitles(platform: Platform, o: { outPath: stri
 export interface PrebuiltOptions { releasesUrl: string; tempDir: string; nowMs: number; log: Log }
 export type PrebuiltResult = 'current' | 'installed' | 'unavailable';
 const MAX_MANIFEST_BYTES = 64 * 1024;
+const PREBUILT_SCHEMA = ['table meta', 'table movie_titles', 'index movie_titles_norm', 'table series_titles', 'index series_titles_norm', 'index sqlite_autoindex_meta_1'].join(',');
 
 // The local file's build time when both kinds are current, else null (missing, damaged, old version, year-less).
 function localBuiltAt(platform: Platform, path: string, log: Log): number | null {
@@ -104,6 +105,10 @@ async function verify(platform: Platform, part: string, m: PrebuiltManifest): Pr
   if (await platform.files.sha256(part) !== m.sha256) throw new Error('checksum mismatch');
   const db = platform.openDb(part, { readOnly: true, busyTimeoutMs: 5000 });
   try {
+    // Exactly what buildPrebuiltTitles makes, nothing else (no triggers, views or extra objects run on our queries).
+    db.exec('pragma trusted_schema = off');
+    const schema = (db.prepare('select type, name from sqlite_schema order by name').all() as { type: string; name: string }[]).map((r) => `${r.type} ${r.name}`);
+    if (schema.join(',') !== PREBUILT_SCHEMA) throw new Error('unexpected schema');
     if ((db.prepare('pragma quick_check').get() as { quick_check: string }).quick_check !== 'ok') throw new Error('quick_check failed');
     for (const kind of ['movie', 'series'] as const) {
       const meta = titlesMeta(db, kind);
