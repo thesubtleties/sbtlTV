@@ -3,6 +3,7 @@ import type { Db } from './platform.js';
 import type { SyncJob } from './router.js';
 import { runQuery } from './queries.js';
 import { dueSyncs } from './scheduler.js';
+import { jobFromKey, type StrikeStore } from './job-strikes.js';
 
 export function stageOf(job: SyncJob): SyncProgress['stage'] | null {
   switch (job.kind) {
@@ -14,30 +15,49 @@ export function stageOf(job: SyncJob): SyncProgress['stage'] | null {
   }
 }
 
-// The worker died mid-job: the renderer is told the stage failed so its banner clears.
-export function workerStoppedProgress(job: SyncJob): SyncProgress | null {
+// A failed-stage progress for a job (null for jobs no stage banner shows: deletes, details, clearAll).
+function stageFailed(job: SyncJob, message: string, extra: Partial<SyncProgress> = {}): SyncProgress | null {
   const stage = stageOf(job);
   if (!stage || !('sourceId' in job)) return null;
-  return { sourceId: job.sourceId, stage, state: 'failed', message: 'sync worker stopped unexpectedly; retrying', ...(job.kind === 'episodes' ? { seriesId: job.seriesId } : {}) };
+  return { sourceId: job.sourceId, stage, state: 'failed', message, ...extra, ...(job.kind === 'episodes' ? { seriesId: job.seriesId } : {}) };
+}
+
+// The worker died mid-job: the renderer is told the stage failed so its banner clears.
+export function workerStoppedProgress(job: SyncJob): SyncProgress | null {
+  return stageFailed(job, 'sync worker stopped unexpectedly; retrying');
 }
 
 export const PARKED_MESSAGE = 'Stopped after crashing twice. Sync again to retry.';
+// The series view shows this next to its own "Try again" button.
+export const PARKED_EPISODES_MESSAGE = 'Stopped after crashing twice.';
 
 // A job parked by the two-strikes rule (lanes.ts, job-strikes.ts): the stage shows as failed, with the way out.
 export function parkedProgress(job: SyncJob): SyncProgress | null {
-  const stage = stageOf(job);
-  if (!stage || !('sourceId' in job)) return null;
-  return { sourceId: job.sourceId, stage, state: 'failed', message: PARKED_MESSAGE, parked: true, ...(job.kind === 'episodes' ? { seriesId: job.seriesId } : {}) };
+  return stageFailed(job, job.kind === 'episodes' ? PARKED_EPISODES_MESSAGE : PARKED_MESSAGE, { parked: true });
 }
 
-// At start-up only the key of a job that died with the process is known (job-strikes.ts jobKey).
 export function parkedProgressForKey(key: string): SyncProgress | null {
-  const i = key.indexOf(':');
-  if (i < 0) return null;
-  const kind = key.slice(0, i);
-  const sourceId = key.slice(i + 1);
-  if (kind !== 'channels' && kind !== 'vod' && kind !== 'rematch') return null;
-  return parkedProgress({ kind, sourceId });
+  const job = jobFromKey(key);
+  return job ? parkedProgress(job) : null;
+}
+
+// What to tell a renderer as it connects: every parked job of a source that is still configured (a deleted source's
+// parks are cleared, but a delete that happened while the app was closed is only reconciled later).
+export function parkedReports(store: StrikeStore, configuredSourceIds: string[]): SyncProgress[] {
+  const ids = new Set(configuredSourceIds);
+  return store.listParked().map(jobFromKey).filter((j): j is NonNullable<typeof j> => j !== null && ids.has(j.sourceId))
+    .map(parkedProgress).filter((p): p is SyncProgress => p !== null);
+}
+
+// Start-up: a job still marked running died with the process (job-strikes.ts recoverInterrupted).
+export function recoverStrikes(store: StrikeStore, log: (message: string) => void): void {
+  for (const key of store.recoverInterrupted()) log(`job ${key} was running when the data process stopped`);
+}
+
+// Sources whose settings changed (a new URL may fix a crash): their strikes are forgotten.
+export function changedSourceIds(prev: Source[], next: Source[]): string[] {
+  const before = new Map(prev.map((s) => [s.id, JSON.stringify(s)]));
+  return next.filter((s) => before.has(s.id) && before.get(s.id) !== JSON.stringify(s)).map((s) => s.id);
 }
 
 export function dueJobs(db: Db, sources: Source[], settings: DataSettings, nowMs: number): { job: SyncJob; category: string; message: string }[] {

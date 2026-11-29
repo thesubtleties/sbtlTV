@@ -28,11 +28,12 @@ test('rows of a source that is no longer set up are found; an empty source list 
   expect(deletedSourceIds(db, [])).toEqual([]);
 });
 
-import { PARKED_MESSAGE, parkedProgress, parkedProgressForKey } from '../src/coordinator.js';
+import { PARKED_MESSAGE, PARKED_EPISODES_MESSAGE, parkedProgress, parkedProgressForKey, parkedReports, recoverStrikes, changedSourceIds } from '../src/coordinator.js';
+import { memoryStrikes } from '../src/job-strikes.js';
 
 test('a parked job is reported as a failed stage with the parked message', () => {
   expect(parkedProgress({ kind: 'vod', sourceId: 's1' })).toEqual({ sourceId: 's1', stage: 'vod', state: 'failed', message: PARKED_MESSAGE, parked: true });
-  expect(parkedProgress({ kind: 'episodes', sourceId: 's1', seriesId: 's1_4' })).toEqual({ sourceId: 's1', stage: 'episodes', state: 'failed', message: PARKED_MESSAGE, parked: true, seriesId: 's1_4' });
+  expect(parkedProgress({ kind: 'episodes', sourceId: 's1', seriesId: 's1_4' })).toEqual({ sourceId: 's1', stage: 'episodes', state: 'failed', message: PARKED_EPISODES_MESSAGE, parked: true, seriesId: 's1_4' });
   expect(parkedProgress({ kind: 'clearAll' })).toBeNull();
 });
 
@@ -40,6 +41,33 @@ test('keys parked at start-up map back to a stage when they name a source', () =
   expect(parkedProgressForKey('vod:s1')).toEqual({ sourceId: 's1', stage: 'vod', state: 'failed', message: PARKED_MESSAGE, parked: true });
   expect(parkedProgressForKey('channels:s1')?.stage).toBe('channels');
   expect(parkedProgressForKey('rematch:s1')?.stage).toBe('epg');
-  expect(parkedProgressForKey('episodes:s1_4')).toBeNull();
+  expect(parkedProgressForKey('episodes:s1_4')?.seriesId).toBe('s1_4');
   expect(parkedProgressForKey('clearAll')).toBeNull();
+});
+
+function parkedStore(keys: string[]) {
+  const s = memoryStrikes();
+  for (const k of keys) { s.started(k); s.crashed(k); s.started(k); s.crashed(k); }
+  return s;
+}
+
+test('parked reports come from the store, only for sources still configured', () => {
+  const s = parkedStore(['vod:s1', 'channels:gone', 'episodes:s1_4']);
+  expect(parkedReports(s, ['s1']).map((p) => [p.stage, p.sourceId, p.seriesId ?? null])).toEqual([['episodes', 's1', 's1_4'], ['vod', 's1', null]]);
+  expect(parkedReports(s, [])).toEqual([]);
+});
+
+test('recoverStrikes logs each job struck by a process crash', () => {
+  const s = memoryStrikes(); s.started('vod:s1');
+  const log: string[] = [];
+  recoverStrikes(s, (m) => log.push(m));
+  expect(log).toEqual(['job vod:s1 was running when the data process stopped']);
+});
+
+test('changedSourceIds names sources whose settings changed, not new or removed ones', () => {
+  const a = { id: 'a', name: 'A', type: 'xtream', url: 'u1', enabled: true } as never;
+  const b = { id: 'b', name: 'B', type: 'xtream', url: 'u2', enabled: true } as never;
+  expect(changedSourceIds([a, b], [{ ...(a as object), url: 'u9' } as never, b])).toEqual(['a']);
+  expect(changedSourceIds([a], [a, b])).toEqual([]);
+  expect(changedSourceIds([a, b], [b])).toEqual([]);
 });

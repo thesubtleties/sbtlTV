@@ -69,7 +69,7 @@ test('a prefetch that waited past the expiry is dropped; one that crashed retrie
   let now = 0;
   const sent: SyncJob[] = [];
   const failed: SyncJob[] = [];
-  const lanes = new JobLanes({ send: (_l, j) => sent.push(j), failed: (j) => failed.push(j), now: () => now });
+  const lanes = new JobLanes({ send: (_l, j) => sent.push(j), failed: (j) => failed.push(j), parked: () => {}, now: () => now });
   lanes.setReady('quick');
   lanes.enqueue({ kind: 'vodDetails', itemKind: 'movie', itemId: 'a_m', fields: {} });          // in flight
   lanes.enqueue({ kind: 'episodes', sourceId: 'a', seriesId: 'a_1', prefetch: true });          // waits

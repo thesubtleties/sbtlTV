@@ -12,7 +12,7 @@ import type { MessagePortMain } from 'electron';
 import type { Source, DataSettings, DataEvent, DataTable, ControlMessage, ControlReply, SyncProgress } from '@sbtltv/core';
 
 import { openDatabase, sweepStagingFiles, routeRendererMessage, JobLanes, dueJobs, deletedSourceIds, workerStoppedProgress,
-  openStrikeStore, parkedProgress, parkedProgressForKey, stageOf, type Db, type LaneName, type SyncJob, type EnqueueOptions, type StrikeStore } from '@sbtltv/data';
+  openStrikeStore, parkedProgress, parkedReports, recoverStrikes, changedSourceIds, jobKey, type Db, type LaneName, type SyncJob, type EnqueueOptions, type StrikeStore } from '@sbtltv/data';
 import { nodePlatform } from '@sbtltv/data/node';
 import { needsLogin } from '@sbtltv/core';
 
@@ -30,8 +30,6 @@ let dbPath = '';
 let tempDir = '';
 let readyTold = false;
 let strikes: StrikeStore | null = null;
-// Jobs found parked at start-up: told to every renderer as its port attaches (none is attached at init).
-const startupParked: SyncProgress[] = [];
 const rendererPorts = new Set<MessagePortMain>();
 let schedulerTimer: NodeJS.Timeout | null = null;
 let stopping = false;
@@ -56,30 +54,27 @@ const lanes = new JobLanes({
   send: (lane, job) => workers[lane].worker?.postMessage({ type: 'job', job }),
   // The worker died mid-job: tell the renderer the stage failed so its banner
   // clears; the lane re-runs the job once its replacement worker is ready.
-  failed: (job) => {
-    const progress = workerStoppedProgress(job);
-    if (!progress) return;
-    tell({ type: 'sync', progress });
-    broadcast({ kind: 'sync', progress });
-  },
-  // Two crashes in a row (job-strikes.ts): reported once; a Sync press or an app update retries it.
+  failed: (job) => reportSync(workerStoppedProgress(job)),
+  // Two crashes in a row (job-strikes.ts): a Sync press or an app update retries it; every renderer that connects
+  // later is told again (parkedReports).
   parked: (job) => {
-    log('data', `job ${job.kind}${'sourceId' in job ? ` for ${job.sourceId}` : ''} crashed its worker twice; parked until a manual sync or an app update`);
-    const progress = parkedProgress(job);
-    if (!progress) return;
-    tell({ type: 'sync', progress });
-    broadcast({ kind: 'sync', progress });
+    log('data', `job ${jobKey(job)} crashed its worker twice; parked until a manual sync or an app update`);
+    reportSync(parkedProgress(job));
   },
 });
 
-const enqueue = (job: SyncJob, opts?: EnqueueOptions): void => {
-  // A manual retry of a job parked at start-up: stop telling new renderers it is parked.
-  if (opts?.manual && 'sourceId' in job) {
-    const stage = stageOf(job);
-    for (let i = startupParked.length - 1; i >= 0; i--) if (startupParked[i].sourceId === job.sourceId && startupParked[i].stage === stage) startupParked.splice(i, 1);
-  }
-  lanes.enqueue(job, opts);
-};
+function reportSync(progress: SyncProgress | null): void {
+  if (!progress) return;
+  tell({ type: 'sync', progress });
+  broadcast({ kind: 'sync', progress });
+}
+
+const enqueue = (job: SyncJob, opts?: EnqueueOptions): void => { lanes.enqueue(job, opts); };
+
+// A deleted source's strikes go with it (otherwise its parked jobs would be reported on every start).
+function forgetSource(sourceId: string): void {
+  strikes?.clearSource(sourceId);
+}
 
 function scheduleDue(): void {
   if (!db || !settings) return;
@@ -92,7 +87,7 @@ function scheduleDue(): void {
 // all, so a transient empty list can never wipe the file.
 function reconcileSources(): void {
   if (!db) return;
-  for (const id of deletedSourceIds(db, sources)) { log('data', `removing rows of deleted source ${id}`); enqueue({ kind: 'deleteSource', sourceId: id }); }
+  for (const id of deletedSourceIds(db, sources)) { log('data', `removing rows of deleted source ${id}`); forgetSource(id); enqueue({ kind: 'deleteSource', sourceId: id }); }
 }
 
 // The read connection is (re)opened whenever the bulk worker comes up: a
@@ -169,12 +164,12 @@ function attachRendererPort(port: MessagePortMain): void {
   port.on('close', () => rendererPorts.delete(port));
   port.start();
   port.postMessage({ kind: 'ready' } satisfies DataEvent);
-  for (const progress of startupParked) port.postMessage({ kind: 'sync', progress } satisfies DataEvent);
+  if (strikes) for (const progress of parkedReports(strikes, sources.map((s) => s.id))) port.postMessage({ kind: 'sync', progress } satisfies DataEvent);
 }
 
 function shutdown(): void {
   stopping = true;
-  lanes.abandonInFlight();   // a normal quit is not a crash
+  lanes.stop();   // a normal quit is not a crash: running jobs are abandoned and nothing new starts
   if (schedulerTimer) clearInterval(schedulerTimer);
   const alive = (['sync', 'quick'] as LaneName[]).map((lane) => workers[lane]).filter((s) => s.worker);
   for (const s of (['sync', 'quick'] as LaneName[]).map((l) => workers[l])) { if (s.timer) clearTimeout(s.timer); }
@@ -198,23 +193,20 @@ parent.on('message', (e) => {
       try { sweepStagingFiles(platform, path.dirname(dbPath)); } catch (e) { log('data', `staging sweep failed: ${e instanceof Error ? e.message : String(e)}`); }
       // Strikes live next to the data file in their own small file (never waits behind a sync transaction).
       strikes = openStrikeStore(platform, path.join(path.dirname(dbPath), 'job-state.sqlite'), m.appVersion, (msg) => log('data', msg));
-      for (const key of strikes.recoverInterrupted()) log('data', `job ${key} was running when the data process stopped`);
-      // Every parked job is reported on every start, not only the one parked just now: otherwise a source whose sync
-      // stopped retrying goes quiet after one toast while its guide ages.
-      for (const key of strikes.listParked()) {
-        log('data', `job ${key} is parked after crashing twice; waiting for a manual sync or an app update`);
-        const progress = parkedProgressForKey(key);
-        if (progress) { startupParked.push(progress); tell({ type: 'sync', progress }); }
-      }
+      recoverStrikes(strikes, (msg) => log('data', msg));
+      // Parked jobs are told to every renderer as its port attaches (none is attached yet); the log says so once.
+      for (const key of strikes.listParked()) log('data', `job ${key} is parked after crashing twice; waiting for a manual sync or an app update`);
       lanes.useStrikes(strikes);
       startWorker('sync');
       schedulerTimer = setInterval(scheduleDue, SCHEDULER_INTERVAL_MS);
       break;
     case 'sources': {
       const gone = sources.filter((s) => !m.sources.some((n) => n.id === s.id));
+      // An edited source starts clean: a new URL or login may be what fixes the crash.
+      for (const id of changedSourceIds(sources, m.sources)) forgetSource(id);
       sources = m.sources;
       for (const lane of ['sync', 'quick'] as LaneName[]) workers[lane].worker?.postMessage({ type: 'sources', sources });
-      for (const s of gone) enqueue({ kind: 'deleteSource', sourceId: s.id });
+      for (const s of gone) { forgetSource(s.id); enqueue({ kind: 'deleteSource', sourceId: s.id }); }
       scheduleDue();
       break;
     }
@@ -223,15 +215,16 @@ parent.on('message', (e) => {
       for (const lane of ['sync', 'quick'] as LaneName[]) workers[lane].worker?.postMessage({ type: 'settings', settings });
       scheduleDue();
       break;
-    case 'deleteSource': enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
+    case 'deleteSource': forgetSource(m.sourceId); enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
     case 'renderer-port': for (const p of e.ports) attachRendererPort(p); break;
     case 'shutdown': shutdown(); break;
   }
 });
 
 // An OS shutdown or logout (and Chromium tearing down child processes on quit) ends this process with SIGTERM, which
-// can arrive before main's 'shutdown' message: still a normal stop, so running jobs are abandoned, not struck. A crash or
-// an out-of-memory kill is never SIGTERM, so the two-strikes rule is not weakened.
+// can arrive before main's 'shutdown' message: still a normal stop, so running jobs are abandoned, not struck. A crash
+// is not SIGTERM; a user-space out-of-memory killer (earlyoom, nohang) may be, and such a job is then retried rather
+// than parked, as before this rule.
 process.on('SIGTERM', () => { if (!stopping) shutdown(); });
 
 process.on('uncaughtException', (e) => {

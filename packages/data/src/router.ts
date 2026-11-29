@@ -90,6 +90,7 @@ export function validateRequest(req: DataRequest): DataRequest {
       text(r.seriesId, 'seriesId');
       if (r.maxAgeMs !== undefined) { num(r.maxAgeMs, 'maxAgeMs'); if ((r.maxAgeMs as number) < 0) bad('maxAgeMs must not be negative'); }
       if (r.prefetch !== undefined && typeof r.prefetch !== 'boolean') bad('prefetch must be a boolean');
+      if (r.auto !== undefined && typeof r.auto !== 'boolean') bad('auto must be a boolean');
       break;
     case 'rematchEpg': text(r.sourceId, 'sourceId'); break;
     case 'updateVodDetails': if (r.kind !== 'movie' && r.kind !== 'series') bad('kind'); text(r.itemId, 'itemId'); if (!r.fields || typeof r.fields !== 'object') bad('fields'); break;
@@ -117,7 +118,7 @@ export function routeRendererMessage(db: Db, msg: unknown, send: (reply: DataRep
         const row = db.prepare('select source_id, episodes_fetched from vod_series where series_id = ?').get(req.seriesId) as { source_id: string; episodes_fetched: number | null } | undefined;
         const sourceId = row?.source_id ?? req.seriesId.slice(0, req.seriesId.indexOf('_'));
         const fresh = req.maxAgeMs !== undefined && row?.episodes_fetched != null && now() - row.episodes_fetched < req.maxAgeMs;
-        if (!fresh) enqueue({ kind: 'episodes', sourceId, seriesId: req.seriesId, ...(req.prefetch ? { prefetch: true as const } : {}) }, { manual: !req.prefetch });
+        if (!fresh) enqueue({ kind: 'episodes', sourceId, seriesId: req.seriesId, ...(req.prefetch ? { prefetch: true as const } : {}) }, { manual: !req.prefetch && !req.auto });
         send({ id: req.id, ok: true, data: { accepted: true, queued: !fresh } });
         return;
       } else if (req.type === 'rematchEpg') {

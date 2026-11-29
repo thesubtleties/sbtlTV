@@ -166,3 +166,17 @@ test('jobs the user asked for are manual; hover prefetches are not', () => {
     ['channels', true], ['vod', true], ['episodes', true], ['episodes', false], ['rematch', true],
   ]);
 });
+
+test('an automatic episodes fetch (Continue Watching) is not manual and does not unpark', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  const calls: [SyncJob, { manual?: boolean } | undefined][] = [];
+  routeRendererMessage(db, { id: 1, type: 'syncEpisodes', seriesId: 's1_5', auto: true }, () => {}, (job, opts) => { calls.push([job, opts]); });
+  assert.deepEqual(calls.map(([j, o]) => [j.kind, o?.manual ?? false]), [['episodes', false]]);
+});
+
+test('a non-boolean auto flag is refused', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  const replies: DataReply[] = [];
+  routeRendererMessage(db, { id: 2, type: 'syncEpisodes', seriesId: 's1_5', auto: 'yes' } as never, (r) => replies.push(r), () => {});
+  assert.equal(replies[0].ok, false);
+});

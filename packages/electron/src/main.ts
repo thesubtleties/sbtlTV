@@ -553,6 +553,9 @@ async function createWindow(bounds?: Electron.Rectangle): Promise<void> {
   // Closing the window (the X button) is the usual way to quit on Windows and Linux: the page saves
   // where playback is and sync sends it before the window goes (at most 3 s), as quitting does
   let closeSaved = false;
+  // Windows logoff/shutdown (window event, win32 only): no before-quit, and child processes are terminated without a
+  // signal. Telling the data process now keeps a sync that was running from counting as a crash (job strikes).
+  mainWindow.on('session-end', () => { dataHost?.shutdown(); });
   mainWindow.on('close', (event) => {
     // mailboxStopped: a quit is under way and already saved (see before-quit)
     if (!mainWindow || !saveOnWindowClose({ alreadySaved: closeSaved, quitting: mailboxStopped, installingUpdate, recovering: nativeRecoveryInProgress })) return;

@@ -63,7 +63,8 @@ export type DataRequest =
   | { id: number; type: 'syncNow'; sourceId?: string; what: 'channels' | 'vod' | 'all' }
   // maxAgeMs: skip when the stored list is newer than that. prefetch: a hover warm-up;
   // it queues behind opens, and a newer prefetch replaces one still waiting.
-  | { id: number; type: 'syncEpisodes'; seriesId: string; maxAgeMs?: number; prefetch?: boolean }
+  // auto: the app asked on its own (Continue Watching), not the user: it does not unpark a parked fetch.
+  | { id: number; type: 'syncEpisodes'; seriesId: string; maxAgeMs?: number; prefetch?: boolean; auto?: boolean }
   | { id: number; type: 'rematchEpg'; sourceId: string }
   | { id: number; type: 'updateVodDetails'; kind: 'movie' | 'series'; itemId: string; fields: VodDetailFields }
   | { id: number; type: 'importPlaylist'; sourceId: string; content: string }   // an M3U file the user picked
