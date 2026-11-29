@@ -5,7 +5,8 @@ import { titleTable, type TitleKind } from './tmdb-store.js';
 export interface TitleHit { id: number; popularity: number }
 
 // The matcher's rules, pinned by test/tmdb-match-rules.test.ts: bump on any change to what titleMatcher answers (every
-// source's unmatched rows then get one more try, tmdb-retries.ts). Not normalizeTitle: that is TITLE_NORM_VERSION.
+// source's unmatched rows then get one more try, tmdb-retries.ts). Existing matches move only for the change named in
+// RULES_RECHECK (an owner decision per change). Not normalizeTitle: that is TITLE_NORM_VERSION.
 export const MATCH_RULES_VERSION = 2;
 // Rules 2: how far from the provider's year a title may be when none has that exact year.
 const CLOSEST_YEARS = 2;

@@ -9,10 +9,12 @@ const ROWS: [string, number, number | null, number][] = [
   ['the dorm', 10, 2014, 1], ['dorm', 11, 2016, 5],
   ['x', 20, 2001, 5], ['x', 21, 2003, 5],
   ['lost', 30, null, 50], ['lost', 31, 2004, 10],
+  ['the ring', 40, 1970, 5], ['ring', 41, 2002, 9],
 ];
 const LOOKUPS: [string, number | undefined][] = [
   ['Heat', 1995], ['Heat', 1996], ['Heat', 1998], ['Heat', 1999], ['Heat', 2000], ['Heat', undefined], ['Heat', 1984], ['Heat', 1991],
   ['The Dorm', 2014], ['The Dorm', 2015], ['Dorm', 2016], ['The X', 2002], ['Lost', 2005], ['Lost', 2010], ['Nothing', 2000],
+  ['The Ring', 2002],   // the full title has only a far year: it still wins over the stripped title's exact year
 ];
 function answers(rules?: number) {
   const d = new DatabaseSync(':memory:');
@@ -29,6 +31,7 @@ test('the matcher\'s answers are pinned to MATCH_RULES_VERSION', () => {
   expect({ version: MATCH_RULES_VERSION, answers: answers() }).toEqual({ version: 2, answers: [
     2, 3, 3, 3, 1, 1, 1, 4,
     10, 10, 11, 20, 31, 30, null,
+    40,
   ] });
 });
 
@@ -37,5 +40,6 @@ test('rules 1 still answers as before (most popular of any year when the year ha
   expect(answers(1)).toEqual([
     2, 1, 1, 1, 1, 1, 1, 1,
     10, 10, 11, 20, 30, 30, null,
+    40,
   ]);
 });

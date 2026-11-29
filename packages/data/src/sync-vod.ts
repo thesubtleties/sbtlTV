@@ -2,9 +2,9 @@ import type { Source, Category, Movie, Series, Season } from '@sbtltv/core';
 import { extractMatchParams } from '@sbtltv/core';
 import type { XtreamClient } from '@sbtltv/local-adapter';
 import { openTitles, ensureTitles, isCurrent, peekTitlesMeta, titleSources, titlesMeta, type TitlesMeta } from './tmdb-store.js';
-import { matchBasis, readMatchBasis, rulesOf, saveMatchBasis } from './tmdb-retries.js';
+import { matchBasis, needsRulesRecheck, readMatchBasis, RULES_RECHECK, saveMatchBasis } from './tmdb-retries.js';
 import { ensurePrebuiltTitles } from './tmdb-prebuilt.js';
-import { MATCH_RULES_VERSION, titleMatcher } from './tmdb-match.js';
+import { titleMatcher } from './tmdb-match.js';
 import type { Db } from './platform.js';
 import type { StageContext } from './sync-channels.js';
 import { commitStagedVod, replaceEpisodes, applyTmdbMatches } from './writes.js';
@@ -132,15 +132,15 @@ function matchRows(ctx: StageContext, source: Source, kind: 'movie' | 'series', 
   return matched;
 }
 
-// After a rule change: each match our matcher made before this run (with a provider year) moves only when it is exactly what the old
-// rules answer and the current rules answer differently. Matches that drifted for other reasons (a newer titles table,
+// After the rule change in RULES_RECHECK (owner's call): each match our matcher made before this run (with a provider
+// year) moves only when it is exactly what the old rules answer and the new rules answer differently. Matches that drifted for other reasons (a newer titles table,
 // another provider's id) stay as they are. Moves go through applyTmdbMatches (the old match's details are cleared).
-function recheckMatches(ctx: StageContext, source: Source, kind: 'movie' | 'series', titles: Db, oldRules: number, nowMs: number): void {
+function recheckMatches(ctx: StageContext, source: Source, kind: 'movie' | 'series', titles: Db, nowMs: number): void {
   const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
   const key = kind === 'movie' ? 'stream_id' : 'series_id';
   const rows = ctx.db.prepare(`select ${key} as id, name, title, year, tmdb_id from ${table} where source_id = ? and tmdb_id is not null and match_attempted is not null and match_attempted != 0 and match_attempted != ?`).all(source.id, nowMs) as (MatchRow & { tmdb_id: number })[];
-  const before = titleMatcher(titles, kind, oldRules);
-  const now = titleMatcher(titles, kind);
+  const before = titleMatcher(titles, kind, RULES_RECHECK.before);
+  const now = titleMatcher(titles, kind, RULES_RECHECK.after);
   let candidates = 0;
   const moves: { id: string; tmdb_id: number; popularity: number; matchAttemptedMs: number }[] = [];
   for (const r of rows) {
@@ -157,7 +157,8 @@ function recheckMatches(ctx: StageContext, source: Source, kind: 'movie' | 'seri
 
 // Matches new rows (never tried) and renamed ones (stamp 0: a provider rename or re-date, see commitStagedVod), and
 // gives the source's unmatched rows one more try when the titles table or the matcher changed since they were tried
-// (the match basis, tmdb-retries.ts). Rows already matched are not touched otherwise. Titles come from the on-disk
+// (the match basis, tmdb-retries.ts). Rows already matched are not touched otherwise, except once for the rule change
+// in RULES_RECHECK (recheckMatches). Titles come from the on-disk
 // cache (tmdb-store.ts): loaded (ensureTitles) only when there are new rows; without them a retry uses the table already
 // on disk, peeked first so nothing is opened when nothing changed. On the TV (prebuiltTitles) the nightly prebuilt
 // file is installed first, while the cache is still closed.
@@ -195,7 +196,7 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
         : [];
       if (retry.length > 0) log(`TMDB match: retrying ${retry.length} unmatched ${kind} rows (titles from ${new Date(meta!.loadedAt).toISOString().slice(0, 10)})`);
       // The matcher's rules changed since these rows were matched: matches the old rules made are checked once.
-      const recheck = newBasis && rulesOf(stored) < MATCH_RULES_VERSION;
+      const recheck = newBasis && needsRulesRecheck(stored);
       const rows = fresh.concat(retry);
       if (rows.length === 0 && !recheck) {
         if (basis !== null) saveMatchBasis(ctx.db, source.id, kind, basis);
@@ -208,7 +209,7 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
         const matched = matchRows(ctx, source, kind, titleMatcher(titles, kind), rows, nowMs);
         log(`TMDB match: ${matched}/${rows.length} ${kind} rows matched (${fresh.length} new or renamed, ${retry.length} retried)`);
       }
-      if (recheck) recheckMatches(ctx, source, kind, titles, rulesOf(stored), nowMs);
+      if (recheck) recheckMatches(ctx, source, kind, titles, nowMs);
       // Only after every batch: a failure part-way keeps the old basis, so the retry happens again next time.
       if (basis !== null) saveMatchBasis(ctx.db, source.id, kind, basis);
     }

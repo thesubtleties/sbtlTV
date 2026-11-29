@@ -1,6 +1,7 @@
 /**
  * What each source's VOD rows were last matched against: the titles table (its loaded_at), the normalisation version
- * and the matcher's rules. When that changes, the source's unmatched rows get one more try (sync-vod.ts matchTmdb).
+ * and the matcher's rules. When that changes, the source's unmatched rows get one more try (sync-vod.ts matchTmdb), and
+ * for the one rule change in RULES_RECHECK its existing matches are re-checked once.
  * Compared for equality only: a prebuilt table's loaded_at is the build's clock, a row's stamp the device's.
  */
 import type { Db } from './platform.js';
@@ -23,6 +24,15 @@ export function readMatchBasis(db: Db, sourceId: string, kind: TitleKind): strin
 
 export function saveMatchBasis(db: Db, sourceId: string, kind: TitleKind, basis: string): void {
   db.prepare('insert into meta(key, value) values (?, ?) on conflict(key) do update set value = excluded.value').run(key(sourceId, kind), basis);
+}
+
+// The rule change whose existing matches get a one-time re-check (sync-vod.ts recheckMatches). The owner decides this
+// per rule change (spec: existing matches move only when the owner says so): a later MATCH_RULES_VERSION bump retries
+// unmatched rows but moves nothing unless this is changed to name it, after a parity list the owner has skimmed.
+export const RULES_RECHECK = { before: 1, after: 2 } as const;
+
+export function needsRulesRecheck(storedBasis: string | null): boolean {
+  return rulesOf(storedBasis) <= RULES_RECHECK.before;
 }
 
 // The matcher rules a stored basis was made with. No basis means matches made before bases were stored: rules 1.
