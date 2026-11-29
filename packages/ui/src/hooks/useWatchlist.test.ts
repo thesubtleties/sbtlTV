@@ -1,6 +1,8 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../db';
+import { applyRecords } from '../services/sync/apply';
+import { watchlistRecord } from '../services/sync/records';
 import { findWatchlistEntry, toggleWatchlist, orderWatchlistRows, buildWatchlistIndex, watchlistEntryIn, watchlistIndexStore } from './useWatchlist';
 
 beforeEach(async () => { await db.watchlist.clear(); });
@@ -58,5 +60,23 @@ describe('the shared watchlist index', () => {
     });
     await toggleWatchlist('movie', { tmdbId: 949, streamId: 's1_m1', name: 'Heat' });
     await changed;
+  });
+});
+
+describe('the shared index follows Sync', () => {
+  const until = (cond: () => boolean) => new Promise<void>((resolve) => {
+    const store = watchlistIndexStore('movie');
+    const stop = store.subscribe(() => { if (cond()) { stop(); resolve(); } });
+    if (cond()) { stop(); resolve(); }
+  });
+  const onList = () => !!watchlistEntryIn(watchlistIndexStore('movie').get(), 'movie', 949, 's1_m1');
+
+  it('a title added on another computer shows on the cards here, and its removal too', async () => {
+    const shown = until(onList);
+    await applyRecords([watchlistRecord('movie', 949, 'Heat', 1000)], async () => []);
+    await shown;
+    const gone = until(() => !onList());
+    await applyRecords([watchlistRecord('movie', 949, 'Heat', 2000, true)], async () => []);
+    await gone;
   });
 });
