@@ -5,7 +5,8 @@
  * counts as an empty list, anything unparseable throws the same diagnostic (no login details).
  */
 import type { Movie, Series } from '@sbtltv/core';
-import { bodyHead, type XtreamClient } from '@sbtltv/local-adapter';
+import { bodyHead, type XtreamClient, type XtreamSeries, type XtreamVodStream } from '@sbtltv/local-adapter';
+import type { VodClient } from './sync-vod.js';
 import type { Platform } from './platform.js';
 import { scanJsonArray } from './json-items.js';
 import { VOD_STAGING_PREFIX } from './vod-staging.js';
@@ -63,9 +64,10 @@ export async function streamXtreamList(f: ListFetch, url: string, onItem: (raw: 
   }
 }
 
-export function xtreamVodLists(client: XtreamClient, f: ListFetch) {
+// Items are passed to the mappers as the panel sent them (any shape); the mappers read the fields they know.
+export function xtreamVodLists(client: XtreamClient, f: ListFetch): Pick<VodClient, 'streamMovies' | 'streamSeries'> {
   return {
-    streamMovies: (onItem: (m: Movie) => void) => streamXtreamList(f, client.vodStreamsUrl(), (raw) => onItem(client.toMovie(raw as never))),
-    streamSeries: (onItem: (s: Series) => void) => streamXtreamList(f, client.seriesUrl(), (raw) => onItem(client.toSeries(raw as never))),
+    streamMovies: (onItem: (m: Movie) => void) => streamXtreamList(f, client.vodStreamsUrl(), (raw) => onItem(client.toMovie(raw as XtreamVodStream))),
+    streamSeries: (onItem: (s: Series) => void) => streamXtreamList(f, client.seriesUrl(), (raw) => onItem(client.toSeries(raw as XtreamSeries))),
   };
 }

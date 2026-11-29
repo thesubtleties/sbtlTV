@@ -109,7 +109,7 @@ export async function syncEpisodes(ctx: StageContext, source: Source, client: Pi
 }
 
 // Matches rows that have never been attempted. match_attempted survives resyncs now
-// (the replaceVod upsert leaves it alone), so this is incremental for real. Titles come from the on-disk cache
+// (the VOD commit leaves it alone), so this is incremental for real. Titles come from the on-disk cache
 // (tmdb-store.ts), opened only when there is something to match; ensureTitles decides when it reloads.
 export async function matchTmdb(ctx: StageContext, source: Source): Promise<void> {
   ctx.progress({ sourceId: source.id, stage: 'tmdb', state: 'started' });

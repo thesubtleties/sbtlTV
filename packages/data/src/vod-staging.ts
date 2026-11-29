@@ -1,17 +1,16 @@
 /**
  * A VOD sync's movies and series, staged on disk as they stream in (like the guide's guide-staging.ts), so a
- * provider's list is never held in memory. Values are stored exactly as replaceVod bound them (name falls back to the
- * title, missing fields as null, empty icon/cover as ''); commitStagedVod (writes.ts) copies them over with the same
- * upserts. Columns have no declared type, so each value keeps the type it was bound with until the real table's
+ * provider's list is never held in memory. Values are stored as they go into the real tables (name falls back to the
+ * title, missing fields as null, empty icon/cover as ''); commitStagedVod (writes.ts) copies them over with set-based
+ * upserts. Files use the vod-staging- prefix, so the data process's start-up sweep removes any a crash left behind. Columns have no declared type, so each value keeps the type it was bound with until the real table's
  * affinity applies, as with a direct insert.
  */
 import type { Movie, Series } from '@sbtltv/core';
 import type { Db, Platform } from './platform.js';
-import { rollbackQuietly } from './sql.js';
+import { named, rollbackQuietly } from './sql.js';
 
 export const VOD_STAGING_PREFIX = 'vod-staging-';
 const BATCH = 2000;
-const named = (...c: Array<string | number | null | undefined>): string => { const v = c.find((x) => x !== null && x !== undefined); return v === undefined ? '' : String(v); };
 
 export interface VodStaging {
   readonly alias: string;
@@ -23,6 +22,7 @@ export interface VodStaging {
   discard(): void;
 }
 
+// `dir` null: a private scratch database SQLite manages itself (tests only; on Android that could sit in RAM).
 export function openVodStaging(db: Db, platform: Platform, dir: string | null): VodStaging {
   const id = platform.uuid().replace(/-/g, '');
   const alias = `vod_${id.slice(0, 12)}`;

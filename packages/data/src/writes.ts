@@ -1,9 +1,9 @@
 import type { Db, Platform } from './platform.js';
-import type { Category, Channel, Movie, Series, Episode, DataTable, VodDetailFields } from '@sbtltv/core';
+import type { Category, Channel, Episode, DataTable, VodDetailFields } from '@sbtltv/core';
 import { redact } from './redact.js';
 import { reindexGuide } from './schema.js';
 import { openStaging, type GuideStaging } from './guide-staging.js';
-import { rollbackQuietly } from './sql.js';
+import { named, rollbackQuietly } from './sql.js';
 import type { VodStaging } from './vod-staging.js';
 
 export interface EpgProgramInput { epg_channel_id: string; startMs: number; endMs: number; title: string; description: string }
@@ -27,15 +27,6 @@ function tx<T>(db: Db, fn: () => T): T {
 const j = (ids: readonly string[]) => JSON.stringify(ids);
 const b = (v: boolean | undefined) => (v ? 1 : 0);
 
-// Providers occasionally send an entry without a name (Xtream returns null).
-// Every name column is NOT NULL, so one such row used to abort the whole sync,
-// retried and failed every few minutes; store it with an empty name instead.
-// Any value the provider did send is kept as text (some panels send numeric
-// names such as 24, which SQLite used to store as '24').
-const named = (...candidates: Array<string | number | null | undefined>): string => {
-  const value = candidates.find((candidate) => candidate !== null && candidate !== undefined);
-  return value === undefined ? '' : String(value);
-};
 
 /**
  * Some providers list a stream once per category it is in, and a category more than

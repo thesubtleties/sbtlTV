@@ -69,8 +69,8 @@ export function openStaging(db: Db, platform: Platform, dir: string | null, sour
   };
 }
 
-// Removes scratch files a crash left in `dir`. Only safe while no guide sync runs (the data process calls it before
-// starting its workers).
+// Removes scratch files a crash left in `dir` (guide and VOD staging, downloaded VOD lists). Only safe while no sync
+// runs (the data process calls it before starting its workers).
 export function sweepStagingFiles(platform: Platform, dir: string): number {
   let n = 0;
   for (const f of platform.files.list(dir)) {

@@ -391,7 +391,7 @@ interface XtreamStream {
   direct_source: string;
 }
 
-interface XtreamVodStream {
+export interface XtreamVodStream {
   stream_id: number;
   name: string;
   title?: string;       // Clean title without year (e.g., "40 Pounds of Trouble")
@@ -407,7 +407,7 @@ interface XtreamVodStream {
   rating?: string;
 }
 
-interface XtreamSeries {
+export interface XtreamSeries {
   series_id: number;
   name: string;
   title?: string;       // Clean title without year

@@ -3,6 +3,7 @@ import { closeSync, createReadStream, createWriteStream, existsSync, openSync, p
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
@@ -79,7 +80,7 @@ export function nodePlatform(): Platform {
           let bytes = 0;
           const counter = new Transform({ transform(chunk: Buffer, _e, cb) { bytes += chunk.length; cb(null, chunk); } });
           try {
-            const body = res.body ? Readable.fromWeb(res.body as never) : Readable.from([]);
+            const body = res.body ? Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>) : Readable.from([]);
             // Owner-only: a provider list carries stream URLs with the login in them.
             await pipeline(body, counter, sizeGuard(maxBytes, label), createWriteStream(dest, { mode: 0o600 }));
           } catch (err) {
