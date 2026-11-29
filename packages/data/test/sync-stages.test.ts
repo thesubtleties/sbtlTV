@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { expect, test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { TITLE_NORM_VERSION, type Source, type DataTable, type SyncProgress, type Movie, type Series, type Category } from '@sbtltv/core';
 import { createSchema } from '../src/schema.js';
 import { nodePlatform } from '../src/node/index.js';
-import { openTitles } from '../src/tmdb-store.js';
+import { openTitles, titlesMeta } from '../src/tmdb-store.js';
+import { matchBasis, readMatchBasis, saveMatchBasis, MATCH_RULES_VERSION } from '../src/tmdb-retries.js';
 import { syncChannels, syncVod, syncEpisodes, matchTmdb, makeXtreamClient, xtreamVodClient, type StageContext, type ChannelClient, type VodClient } from '../src/sync-stages.js';
 
 function ctx(db: DatabaseSync) {
@@ -230,6 +231,8 @@ test('matchTmdb matches new movie and series rows from the titles cache, stamps 
   db.exec("insert into vod_series(series_id, source_id, name) values ('s1_sr1', 's1', 'Lost')");
   const { c, progress } = ctx(db);
   titlesCache(c, Date.now());
+  // Rows already tried against this very table stay alone (a new table or matcher retries them: see the retry tests).
+  { const t = openTitles(c.platform, c.tmdbPath, () => {}); saveMatchBasis(db, 's1', 'movie', matchBasis(titlesMeta(t, 'movie')!)); t.close(); }
   await matchTmdb(c, source);
   const got = db.prepare('select stream_id, tmdb_id, popularity, match_attempted from vod_movies order by stream_id').all().map((r) => ({ ...(r as object) })) as { match_attempted: number | null }[];
   assert.deepEqual(got.map((r) => ({ ...r, match_attempted: r.match_attempted === 5 ? 5 : r.match_attempted !== null })),
@@ -442,4 +445,98 @@ test('one half whose categories failed is skipped while the other half is applie
     assert.deepEqual(ids('vod_movies', 'stream_id'), failing === 'movies' ? ['s1_old'] : ['s1_new'], failing);
     assert.deepEqual(ids('vod_series', 'series_id'), failing === 'series' ? ['s1_olds'] : ['s1_news'], failing);
   }
+});
+
+// Match retries: a source's unmatched rows get one more try when the titles table or the matcher changed since they
+// were tried (the match basis); renamed rows (stamp 0) are matched again; matched rows are otherwise never touched.
+function retryDb() {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into vod_movies(stream_id, source_id, name, title, year, direct_url, tmdb_id, match_attempted) values
+    ('s1_un', 's1', 'Heat (1995)', 'Heat', '1995', 'u', null, 5),
+    ('s1_ours', 's1', 'Heat (1995)', 'Heat', '1995', 'u', 777, 5)`);
+  return db;
+}
+const ids = (db: DatabaseSync) => Object.fromEntries((db.prepare('select stream_id, tmdb_id from vod_movies order by stream_id').all() as { stream_id: string; tmdb_id: number | null }[]).map((r) => [r.stream_id, r.tmdb_id]));
+const setTitlesLoadedAt = (c: StageContext, loadedAt: number) => { const t = openTitles(c.platform, c.tmdbPath, () => {}); t.prepare('update meta set loaded_at = ?').run(loadedAt); t.close(); };
+
+test('first run after the update: unmatched rows are retried once against the current table; matched rows are not touched', async () => {
+  const db = retryDb();
+  const { c, changed } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now());
+  await matchTmdb(c, source);
+  expect(ids(db)).toEqual({ s1_ours: 777, s1_un: 949 });
+  expect(logs.some((m) => m.startsWith('TMDB match: retrying 1 unmatched movie rows'))).toBe(true);
+  expect(changed.length).toBeGreaterThan(0);
+});
+
+test('the same table and matcher again: nothing is selected, nothing reported changed', async () => {
+  const db = retryDb();
+  const { c, changed } = ctx(db);
+  titlesCache(c, Date.now());
+  await matchTmdb(c, source);
+  db.exec("update vod_movies set tmdb_id = null where stream_id = 's1_un'");   // as if it had not matched
+  changed.length = 0;
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  await matchTmdb(c, source);
+  expect(ids(db).s1_un).toBeNull();
+  expect(changed).toEqual([]);
+  expect(logs).toContain('TMDB match: no new movie rows to match');
+});
+
+test('a newer titles table on disk: unmatched rows are retried without loading anything', async () => {
+  const db = retryDb();
+  const { c } = ctx(db);
+  const t0 = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  titlesCache(c, t0);
+  db.exec("update vod_movies set name = 'Nothing Like It', title = null, year = null where stream_id = 's1_un'");
+  await matchTmdb(c, source);                       // basis stored, still unmatched
+  db.exec("update vod_movies set name = 'Heat (1995)', title = 'Heat', year = '1995', match_attempted = 9 where stream_id = 's1_un'");
+  setTitlesLoadedAt(c, t0 + 1000);                  // another source's sync (or the TV's prebuilt) replaced the table
+  await matchTmdb(c, source);                       // offline platform: any load would throw
+  expect(ids(db).s1_un).toBe(949);
+});
+
+test('a matcher rules change retries unmatched rows once', async () => {
+  const db = retryDb();
+  const { c } = ctx(db);
+  titlesCache(c, Date.now());
+  const t = openTitles(c.platform, c.tmdbPath, () => {}); const meta = titlesMeta(t, 'movie')!; t.close();
+  saveMatchBasis(db, 's1', 'movie', `${meta.loadedAt}|${meta.normVersion}|${MATCH_RULES_VERSION + 1}`);
+  await matchTmdb(c, source);
+  expect(ids(db).s1_un).toBe(949);
+  expect(readMatchBasis(db, 's1', 'movie')).toBe(matchBasis(meta));
+});
+
+test('a renamed row we matched gets the new match, or keeps its id when nothing matches', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into vod_movies(stream_id, source_id, name, title, year, direct_url, tmdb_id, match_attempted) values
+    ('s1_hit', 's1', 'Heat (1995)', 'Heat', '1995', 'u', 777, 0),
+    ('s1_miss', 's1', 'Nothing Like It', null, null, 'u', 778, 0)`);
+  const { c } = ctx(db);
+  titlesCache(c, Date.now());
+  await matchTmdb(c, source);
+  expect(ids(db)).toEqual({ s1_hit: 949, s1_miss: 778 });
+  const stamps = (db.prepare('select match_attempted m from vod_movies').all() as { m: number }[]).map((r) => r.m);
+  expect(stamps.every((m) => m > 0)).toBe(true);
+});
+
+test('no titles file and only stamped unmatched rows: nothing is opened or created', async () => {
+  const db = retryDb();
+  const { c } = ctx(db);
+  c.tmdbPath = path.join(mkdtempSync(path.join(tmpdir(), 'tmdb-')), 'tmdb-titles.sqlite');
+  c.platform = { ...c.platform, net: offline };
+  await matchTmdb(c, source);
+  expect(readdirSync(path.dirname(c.tmdbPath))).toEqual([]);
+  expect(readMatchBasis(db, 's1', 'movie')).toBeNull();
+});
+
+test('a retry that finds nothing reports no change', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, direct_url, match_attempted) values ('s1_x', 's1', 'Nothing Like It', 'u', 5)");
+  const { c, changed } = ctx(db);
+  titlesCache(c, Date.now());
+  await matchTmdb(c, source);
+  expect(changed).toEqual([]);
+  expect((db.prepare("select match_attempted m from vod_movies").get() as { m: number }).m).toBeGreaterThan(5);
 });
