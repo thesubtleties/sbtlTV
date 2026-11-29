@@ -401,3 +401,17 @@ test('renamed series follow the same rule', () => {
   const got = Object.fromEntries((db.prepare('select series_id, tmdb_id, match_attempted from vod_series').all() as { series_id: string; tmdb_id: number | null; match_attempted: number | null }[]).map((r) => [r.series_id, [r.tmdb_id, r.match_attempted]]));
   expect(got).toEqual({ a: [4607, 0], b: [null, null], c: [9, null], d: [4607, 5] });
 });
+
+test('an id the provider lists twice under two names is not a rename when the list did not change', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const m = (id: string, name: string) => ({ stream_id: id, source_id: 's1', name, stream_icon: '', category_ids: [], direct_url: 'u' } as Movie);
+  const list = [m('d', 'EN - Heat'), m('d', '4K - Heat'), m('e', 'A'), m('e', 'B')];
+  replaceVod(db, 's1', { movies: list, series: [], categories: [] });
+  db.exec("update vod_movies set tmdb_id = 949, match_attempted = 5 where stream_id = 'd'; update vod_movies set match_attempted = 5 where stream_id = 'e'");
+  replaceVod(db, 's1', { movies: list, series: [], categories: [] });
+  const got = Object.fromEntries((db.prepare('select stream_id, name, tmdb_id, match_attempted from vod_movies').all() as { stream_id: string; name: string; tmdb_id: number | null; match_attempted: number | null }[]).map((r) => [r.stream_id, [r.name, r.tmdb_id, r.match_attempted]]));
+  expect(got).toEqual({ d: ['4K - Heat', 949, 5], e: ['B', null, 5] });
+  // A real change to the last listing still counts.
+  replaceVod(db, 's1', { movies: [m('d', 'EN - Heat'), m('d', '4K - Heat (2)'), m('e', 'A'), m('e', 'B')], series: [], categories: [] });
+  expect((db.prepare("select match_attempted m from vod_movies where stream_id = 'd'").get() as { m: number }).m).toBe(0);
+});

@@ -1,6 +1,7 @@
 // Today's replaceVod (writes.ts at a162a642), copied verbatim except the clock (nowMs), as the reference the staged
 // commit must match row for row (vod-staging.test.ts). Do not edit it to make a test pass. One deliberate change since:
-// the match_attempted rename rule (Plan 4, match retries), applied per item exactly as the commit applies it per row.
+// the match_attempted rename rule (Plan 4, match retries), done here independently: each id's last listing compared
+// with the stored row, one statement per id, before the upserts.
 import type { Movie, Series, DataTable } from '@sbtltv/core';
 import type { Db } from '../src/platform.js';
 import type { VodCategoryInput } from '../src/writes.js';
@@ -32,6 +33,16 @@ export function referenceReplaceVod(db: Db, sourceId: string, input: { movies: M
     // overwritten here; the upsert only touches provider fields. A provider-supplied tmdb_id is
     // stored on insert and never replaces one already on the row. Descriptive fields the
     // provider leaves empty keep whatever is stored (the lazily fetched TMDB plot, cast, genre).
+    const rename = (table: string, key: string, items: { id: string; name: string; title: string | null; year: unknown }[]) => {
+      const last = new Map<string, (typeof items)[number]>();
+      for (const it of items) last.set(it.id, it);
+      const up = db.prepare(`update ${table} set match_attempted = case when tmdb_id is not null then 0 else null end
+        where ${key} = ? and source_id = ? and match_attempted is not null
+          and (cast(? as text) is not name or cast(? as text) is not title or cast(? as text) is not year)`);
+      for (const it of last.values()) up.run(it.id, sourceId, it.name, it.title, (it.year ?? null) as never);
+    };
+    rename('vod_movies', 'stream_id', input.movies.map((m) => ({ id: m.stream_id, name: named(m.name, m.title), title: m.title ?? null, year: m.year })));
+    rename('vod_series', 'series_id', input.series.map((x) => ({ id: x.series_id, name: named(x.name, x.title), title: x.title ?? null, year: x.year })));
     const upM = db.prepare(`
       insert into vod_movies(stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, added)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -41,10 +52,6 @@ export function referenceReplaceVod(db: Db, sourceId: string, input: { movies: M
         director = coalesce(nullif(excluded.director, ''), vod_movies.director), genre = coalesce(nullif(excluded.genre, ''), vod_movies.genre),
         release_date = coalesce(nullif(excluded.release_date, ''), vod_movies.release_date), duration = coalesce(excluded.duration, vod_movies.duration),
         rating = coalesce(nullif(excluded.rating, ''), vod_movies.rating),
-        match_attempted = case
-          when excluded.name is not vod_movies.name or excluded.title is not vod_movies.title or excluded.year is not vod_movies.year
-            then case when vod_movies.tmdb_id is not null and vod_movies.match_attempted is not null then 0 else null end
-          else vod_movies.match_attempted end,
         tmdb_id = coalesce(vod_movies.tmdb_id, excluded.tmdb_id)`);
     const now = nowMs;
     for (const m of input.movies) upM.run(m.stream_id, sourceId, named(m.name, m.title), m.title ?? null, m.year ?? null, m.stream_icon ?? '', m.direct_url, m.plot ?? null, m.cast ?? null, m.director ?? null, m.genre ?? null, m.release_date ?? null, m.duration ?? null, m.rating ?? null, m.tmdb_id ?? null, now);
@@ -57,10 +64,6 @@ export function referenceReplaceVod(db: Db, sourceId: string, input: { movies: M
         plot = coalesce(nullif(excluded.plot, ''), vod_series.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_series."cast"),
         genre = coalesce(nullif(excluded.genre, ''), vod_series.genre), release_date = coalesce(nullif(excluded.release_date, ''), vod_series.release_date),
         rating = coalesce(nullif(excluded.rating, ''), vod_series.rating),
-        match_attempted = case
-          when excluded.name is not vod_series.name or excluded.title is not vod_series.title or excluded.year is not vod_series.year
-            then case when vod_series.tmdb_id is not null and vod_series.match_attempted is not null then 0 else null end
-          else vod_series.match_attempted end,
         tmdb_id = coalesce(vod_series.tmdb_id, excluded.tmdb_id)`);
     for (const s of input.series) upS.run(s.series_id, sourceId, named(s.name, s.title), s.title ?? null, s.year ?? null, s.cover ?? '', s.plot ?? null, s.cast ?? null, s.genre ?? null, s.release_date ?? null, s.rating ?? null, s.tmdb_id ?? null, now);
     const keepSeries = j(input.series.map((s) => s.series_id));
