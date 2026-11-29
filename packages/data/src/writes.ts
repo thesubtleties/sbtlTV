@@ -4,6 +4,7 @@ import { redact } from './redact.js';
 import { reindexGuide } from './schema.js';
 import { openStaging, type GuideStaging } from './guide-staging.js';
 import { named, rollbackQuietly } from './sql.js';
+import { MATCH_BASIS_PREFIX, matchBasisKeys } from './tmdb-retries.js';
 import type { VodStaging } from './vod-staging.js';
 
 export interface EpgProgramInput { epg_channel_id: string; startMs: number; endMs: number; title: string; description: string }
@@ -216,6 +217,8 @@ export function deleteSource(db: Db, sourceId: string): DataTable[] {
     for (const t of ['vod_movies', 'vod_series', 'vod_categories', 'epg_programs', 'epg_links', 'channels', 'categories', 'sources_meta']) {
       db.prepare(`delete from ${t} where source_id = ?`).run(sourceId);
     }
+    // A source added again later starts its TMDB matching clean.
+    for (const k of matchBasisKeys(sourceId)) db.prepare('delete from meta where key = ?').run(k);
     reindexGuide(db);
     return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'epg_programs', 'epg_links', 'channels', 'categories', 'sources_meta'];
   });
@@ -224,6 +227,7 @@ export function deleteSource(db: Db, sourceId: string): DataTable[] {
 export function clearAll(db: Db): DataTable[] {
   return tx(db, () => {
     for (const t of ['vod_episodes', 'vod_item_categories', 'vod_movies', 'vod_series', 'vod_categories', 'epg_programs', 'epg_links', 'channel_categories', 'channels', 'categories', 'sources_meta']) db.exec(`delete from ${t}`);
+    db.prepare("delete from meta where key like ? escape '\\'").run(`${MATCH_BASIS_PREFIX.replace(/_/g, '\\_')}%`);
     reindexGuide(db);
     return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'epg_programs', 'epg_links', 'channels', 'categories', 'sources_meta'];
   });

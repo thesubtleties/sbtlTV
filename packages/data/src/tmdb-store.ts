@@ -83,6 +83,28 @@ export function titlesMeta(db: Db, kind: TitleKind): TitlesMeta | null {
   return row ? { loadedAt: row.loaded_at, origin: row.origin, normVersion: row.norm_version } : null;
 }
 
+// The kind's meta without opening the file for writing: no quick_check, no column added, never created. For deciding
+// whether rows need another try without loading anything; any problem reads as "no table" (the next real load repairs).
+export function peekTitlesMeta(platform: Platform, path: string, kind: TitleKind): TitlesMeta | null {
+  if (!platform.files.exists(path)) return null;
+  let db: Db | null = null;
+  try {
+    db = platform.openDb(path, { readOnly: true, busyTimeoutMs: 1000 });
+    let row: { loaded_at: number; origin: TitleOrigin; norm_version?: number | null } | undefined | null;
+    try {
+      row = db.prepare('select loaded_at, origin, norm_version from meta where kind = ?').get(kind) as typeof row;
+    } catch {
+      // A file from before the normalisation version.
+      row = db.prepare('select loaded_at, origin from meta where kind = ?').get(kind) as typeof row;
+    }
+    return row ? { loadedAt: row.loaded_at, origin: row.origin, normVersion: row.norm_version ?? null } : null;
+  } catch {
+    return null;
+  } finally {
+    try { db?.close(); } catch { /* read-only */ }
+  }
+}
+
 // Titles with years, normalised by this build's rules.
 export function isCurrent(meta: TitlesMeta): boolean {
   return meta.origin === 'enriched' && meta.normVersion === TITLE_NORM_VERSION;
