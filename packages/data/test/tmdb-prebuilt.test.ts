@@ -130,15 +130,63 @@ test('a fresh current table never touches the network', async () => {
   } finally { r.close(); }
 });
 
-test('a manifest not newer than the local table is skipped without downloading the file (job stopped, clock behind)', async () => {
+test('the same release as the local table is not downloaded again (no loop), whatever the clocks say', async () => {
   const t = target(); const r = await release();
   try {
     await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} });
-    r.requests.length = 0;
-    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 3 * DAY, log: (m) => t.logs.push(m) })).toBe('unavailable');
-    expect(r.requests).toEqual([`/r/latest/download/${prebuiltManifestName()}`]);
-    expect(t.logs.join('\n')).toMatch(/no newer prebuilt titles/);
+    for (const nowMs of [BUILT + 3 * DAY, BUILT - 30 * DAY]) {   // a day+ later; a TV clock far behind the build
+      r.requests.length = 0;
+      expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs, log: (m) => t.logs.push(m) })).toBe('current');
+      expect(r.requests).toEqual([`/r/latest/download/${prebuiltManifestName()}`]);
+    }
+    expect(t.logs.at(-1)).toMatch(/prebuilt titles are the latest release/);
     expect(readdirSync(t.tempDir)).toEqual([]);
+  } finally { r.close(); }
+});
+
+test('a withdrawn release is replaced by the one latest points at again, even though it is older', async () => {
+  const t = target();
+  const bad = await release(undefined, BUILT + DAY);
+  await ensurePrebuiltTitles(lan, t.file, { releasesUrl: bad.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + DAY + 1000, log: () => {} });
+  bad.close();
+  const previous = await release();
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: previous.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 3 * DAY, log: () => {} })).toBe('installed');
+    const db = openTitles(P, t.file, () => {});
+    expect(titlesMeta(db, 'movie')?.loadedAt).toBe(BUILT);
+    db.close();
+  } finally { previous.close(); }
+});
+
+test('a release stamped in the future (bad build clock) is replaced by the next build', async () => {
+  const t = target();
+  const future = await release(undefined, BUILT + 365 * DAY);
+  await ensurePrebuiltTitles(lan, t.file, { releasesUrl: future.releasesUrl, tempDir: t.tempDir, nowMs: BUILT, log: () => {} });
+  future.close();
+  const next = await release(undefined, BUILT + DAY);
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: next.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + DAY + 1000, log: () => {} })).toBe('installed');
+  } finally { next.close(); }
+});
+
+test('a locally built table (the TV clock ahead, or a newer local build) is replaced by the prebuilt file', async () => {
+  const t = target();
+  const local = await release(undefined, BUILT + 200 * DAY);   // stands in for a table stamped by a TV clock far ahead
+  await ensurePrebuiltTitles(lan, t.file, { releasesUrl: local.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 200 * DAY, log: () => {} });
+  local.close();
+  const r = await release();
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} })).toBe('installed');
+  } finally { r.close(); }
+});
+
+test('a release more than 7 days old by the TV clock is not installed (the local build is better than a table thrown away)', async () => {
+  const t = target(); const r = await release();
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 7 * DAY, log: (m) => t.logs.push(m) })).toBe('unavailable');
+    expect(t.logs.at(-1)).toMatch(/prebuilt titles are older than 7 days/);
+    expect(r.requests).toEqual([`/r/latest/download/${prebuiltManifestName()}`]);
+    expect(existsSync(t.file)).toBe(false);
   } finally { r.close(); }
 });
 

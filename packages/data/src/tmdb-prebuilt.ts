@@ -6,7 +6,7 @@
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import type { Log, Platform } from './platform.js';
 import { downloadToTempFile } from './epg.js';
-import { isCurrent, isFresh, loadTitlesFile, openTitles, removeTitlesFile, titlesMeta, titleTable } from './tmdb-store.js';
+import { isCurrent, isFresh, loadTitlesFile, openTitles, removeTitlesFile, titlesMeta, titleTable, TMDB_STALE_MAX_MS } from './tmdb-store.js';
 
 export const PREBUILT_FORMAT = 1;
 export const PREBUILT_RELEASES_URL = 'https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases';
@@ -114,10 +114,13 @@ async function verify(platform: Platform, part: string, m: PrebuiltManifest): Pr
   } finally { db.close(); }
 }
 
-// TV only. Replaces the titles file with the nightly prebuilt one when the local tables are older than a day and the
-// release has a newer build of this app's normalisation version. The file comes from the release the manifest names
-// (never "latest" twice: the release can change in between). Never throws; on any failure the old file stays as it
-// was and ensureTitles' fallbacks take over. Must run while the titles file is closed (matchTmdb, before openTitles).
+// TV only. When the local tables are older than a day, installs the release "latest" points at unless the local
+// tables are that very build. "Different", not "newer": a withdrawn release is replaced by the one latest points at
+// again, and a file stamped by a bad clock (the build's or the TV's) is replaced by the next build, so no clock can pin
+// a TV to a file. A release more than 7 days old by the TV clock is skipped (the fallbacks would throw it away).
+// The file comes from the release the manifest names (never "latest" twice: the release can change in between).
+// Never throws; on any failure the tables stay as they were and ensureTitles' fallbacks take over. Must run while the
+// titles file is closed (matchTmdb, before openTitles).
 export async function ensurePrebuiltTitles(platform: Platform, path: string, o: PrebuiltOptions): Promise<PrebuiltResult> {
   const { files } = platform;
   const part = `${path}.part`;
@@ -130,7 +133,8 @@ export async function ensurePrebuiltTitles(platform: Platform, path: string, o: 
     temps.push(manifestFile);
     const m = parseManifest(await readSmallText(platform, manifestFile));
     if (m.normVersion !== TITLE_NORM_VERSION) { o.log(`TMDB match: prebuilt titles are version ${m.normVersion}, this app uses ${TITLE_NORM_VERSION}`); return 'unavailable'; }
-    if (local !== null && m.builtAt <= local) { o.log('TMDB match: no newer prebuilt titles'); return 'unavailable'; }
+    if (local !== null && m.builtAt === local) { o.log('TMDB match: prebuilt titles are the latest release'); return 'current'; }
+    if (o.nowMs - m.builtAt >= TMDB_STALE_MAX_MS) { o.log('TMDB match: prebuilt titles are older than 7 days'); return 'unavailable'; }
     const gz = await downloadToTempFile(platform, `${o.releasesUrl}/download/${m.tag}/${m.asset}`, o.tempDir, o.log, false, { prefix: 'tmdb-prebuilt', maxBytes: m.gzBytes, label: 'TMDB prebuilt download' });
     temps.push(gz, part);
     await platform.gunzip.gunzipFile(gz, part, { maxBytes: m.bytes, label: 'TMDB prebuilt decompression' });
