@@ -63,3 +63,10 @@ test('malformed arrays throw like JSON.parse would (nothing is accepted that JSO
 test('a non-array body larger than the cap is refused', async () => {
   await assert.rejects(scanJsonArray(chunked('{"a":"' + 'x'.repeat(100) + '"}', 10), () => {}, 50), /too large/);
 });
+
+test('a leading byte-order mark is skipped, as response.text() did (list and non-list bodies)', async () => {
+  for (const size of [1, 2, 64]) {
+    assert.deepEqual(await scan('﻿[{"a":1}]', size), { r: { kind: 'array', items: 1 }, items: [{ a: 1 }] });
+    assert.deepEqual((await scan('﻿{"x":1}', size)).r, { kind: 'other', text: '{"x":1}' });
+  }
+});

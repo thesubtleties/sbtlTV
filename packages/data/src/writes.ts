@@ -126,7 +126,8 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
   const S = staging.alias;
   return tx(db, () => {
     if (opts.useMovies) {
-      db.prepare(`delete from vod_item_categories where item_id in (select stream_id from vod_movies where source_id = ?)`).run(sourceId);
+      // item_type matters: a provider's movie and series ids can be equal (s1_1234 for both).
+      db.prepare(`delete from vod_item_categories where item_type = 'movie' and item_id in (select stream_id from vod_movies where source_id = ?)`).run(sourceId);
       db.prepare(`
         insert into vod_movies(stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, added)
         select stream_id, ?, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, ? from ${S}.movies where true order by seq
@@ -141,7 +142,7 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
       db.exec(`insert or ignore into vod_item_categories(item_id, item_type, category_id) select item_id, item_type, category_id from ${S}.links where item_type = 'movie'`);
     }
     if (opts.useSeries) {
-      db.prepare(`delete from vod_item_categories where item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId);
+      db.prepare(`delete from vod_item_categories where item_type = 'series' and item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId);
       db.prepare(`
         insert into vod_series(series_id, source_id, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, added)
         select series_id, ?, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, ? from ${S}.series where true order by seq

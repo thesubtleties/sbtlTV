@@ -13,6 +13,7 @@ export async function scanJsonArray(chunks: AsyncIterable<string>, onItem: (text
   let state: State = 'start';
   let other = '';
   let lead = '';           // whitespace before the first character, kept so a non-list body comes back whole
+  let bomChecked = false;  // a leading byte-order mark is dropped, as response.text() does (PHP panels send one)
   let pending = '';        // the current element's text from earlier chunks
   let depth = 0; let inStr = false; let esc = false;
   let items = 0; let sawComma = false;
@@ -26,6 +27,7 @@ export async function scanJsonArray(chunks: AsyncIterable<string>, onItem: (text
     for (let i = 0; i < chunk.length; i++) {
       const c = chunk.charCodeAt(i);
       if (state === 'start') {
+        if (!bomChecked) { bomChecked = true; if (c === 0xfeff) continue; }
         if (isWs(c)) { lead += chunk[i]; continue; }
         if (c === 0x5b) { state = 'beforeItem'; continue; }
         state = 'other'; other = lead + chunk.slice(i);

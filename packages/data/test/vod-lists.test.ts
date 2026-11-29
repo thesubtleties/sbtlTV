@@ -69,3 +69,7 @@ test('an error thrown by the item callback is not reported as unparseable JSON',
   const s = scripted([{ status: 200, body: '[1,2]' }]);
   await assert.rejects(streamXtreamList(s.f, 'http://x/api', () => { throw new Error('disk full'); }), /^Error: disk full$/);
 });
+
+test('a list that starts with a UTF-8 byte-order mark streams like any other', async () => {
+  assert.deepEqual(await collect(scripted([{ status: 200, body: '﻿[{"a":1}]' }]).f), { n: 1, items: [{ a: 1 }] });
+});
