@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import type { Source, DataTable, SyncProgress, Movie, Series, Category } from '@sbtltv/core';
+import { TITLE_NORM_VERSION, type Source, type DataTable, type SyncProgress, type Movie, type Series, type Category } from '@sbtltv/core';
 import { createSchema } from '../src/schema.js';
 import { nodePlatform } from '../src/node/index.js';
 import { openTitles } from '../src/tmdb-store.js';
@@ -218,7 +218,7 @@ function titlesCache(c: StageContext, loadedAt: number, origin = 'enriched') {
     insert into movie_titles values ('heat', 1, 1986, 99), ('heat', 949, 1995, 50);
     create table series_titles(norm text not null, id integer not null, year integer, popularity real not null);
     insert into series_titles values ('lost', 4607, 2004, 30);
-    insert into meta values ('movie', ${loadedAt}, '${origin}'), ('series', ${loadedAt}, '${origin}')`);
+    insert into meta(kind, loaded_at, origin, norm_version) values ('movie', ${loadedAt}, '${origin}', ${TITLE_NORM_VERSION}), ('series', ${loadedAt}, '${origin}', ${TITLE_NORM_VERSION})`);
   t.close();
 }
 

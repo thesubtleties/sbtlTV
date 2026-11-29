@@ -5,7 +5,8 @@ import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { nodePlatform } from '../src/node/index.js';
-import { openTitles, titlesMeta, isFresh, loadTitles, ensureTitles, titleSources, TMDB_MAX_AGE_MS, type LoadOptions, type TitleSource } from '../src/tmdb-store.js';
+import { TITLE_NORM_VERSION } from '@sbtltv/core';
+import { openTitles, titlesMeta, isFresh, loadTitles, loadTitlesFile, ensureTitles, titleSources, TMDB_MAX_AGE_MS, type LoadOptions, type TitleSource } from '../src/tmdb-store.js';
 import type { Platform } from '../src/platform.js';
 
 const P = nodePlatform();
@@ -39,7 +40,7 @@ test('a load swaps in every usable line in file order, normalised, and records m
   try {
     expect(await loadTitles(P, db, 'movie', { url: `${url}/m.gz`, origin: 'enriched' }, opts)).toBe(2);
     expect(rows(db, 'movie_titles')).toEqual([{ norm: 'the matrix', id: 1, year: 1999, popularity: 80 }, { norm: 'heat', id: 2, year: 1995, popularity: 50 }]);
-    expect(titlesMeta(db, 'movie')).toEqual({ loadedAt: 10 * DAY, origin: 'enriched' });
+    expect(titlesMeta(db, 'movie')).toEqual({ loadedAt: 10 * DAY, origin: 'enriched', normVersion: TITLE_NORM_VERSION });
     expect(db.prepare("select name from sqlite_master where type = 'index' and tbl_name = 'movie_titles'").all().map((r) => (r as { name: string }).name)).toEqual(['movie_titles_norm']);
   } finally { close(); }
 });
@@ -244,5 +245,70 @@ test('the unpacked export is deleted before the swap (lower disk peak), and a fa
     const good = size();
     await expect(loadTitles(P, db, 'movie', { url: `${url}/bad.gz`, origin: 'enriched' }, opts)).rejects.toThrow();
     expect(size()).toBeLessThan(good * 1.2);
+  } finally { close(); }
+});
+
+test('every load stores the normalisation version; a table of another version is not fresh but still serves when the repo is down', async () => {
+  const { db, opts, logs } = setup();
+  const gz = gzipSync(enrichedLines([{ i: 1, t: 'Heat', y: 1995, p: 5 }]));
+  const { url, close } = await serve({ '/m.gz': () => gz });
+  try {
+    await loadTitles(P, db, 'movie', { url: `${url}/m.gz`, origin: 'enriched' }, opts);
+    expect(titlesMeta(db, 'movie')).toEqual({ loadedAt: 10 * DAY, origin: 'enriched', normVersion: TITLE_NORM_VERSION });
+    db.prepare('update meta set norm_version = ? where kind = ?').run(TITLE_NORM_VERSION + 1, 'movie');
+    const down = { enriched: { url: `${url}/gone`, origin: 'enriched' as const }, tmdb: { url: `${url}/gone2`, origin: 'tmdb' as const } };
+    expect(await ensureTitles(P, db, 'movie', down, opts)).toBe('stale');
+    expect(logs.some((l) => l.includes('titles load failed'))).toBe(true);
+  } finally { close(); }
+});
+
+test('an old file without norm_version gets the column on open and reads as no version', () => {
+  const { dir } = setup();
+  const file = path.join(dir, 'old.sqlite');
+  const old = P.openDb(file, { readOnly: false, busyTimeoutMs: 1000 });
+  old.exec("create table meta(kind text primary key, loaded_at integer not null, origin text not null); insert into meta values ('movie', 1, 'enriched')");
+  old.close();
+  const db = openTitles(P, file, () => {});
+  expect(titlesMeta(db, 'movie')).toEqual({ loadedAt: 1, origin: 'enriched', normVersion: null });
+});
+
+test('an enriched table without the current version is reloaded even when it is less than a day old', async () => {
+  const { db, opts } = setup();
+  const gz = gzipSync(enrichedLines([{ i: 1, t: 'Heat', y: 1995, p: 5 }]));
+  let hits = 0;
+  const { url, close } = await serve({ '/m.gz': () => { hits++; return gz; } });
+  try {
+    const src = { enriched: { url: `${url}/m.gz`, origin: 'enriched' as const }, tmdb: { url: `${url}/t.gz`, origin: 'tmdb' as const } };
+    await loadTitles(P, db, 'movie', src.enriched, opts);
+    db.prepare('update meta set norm_version = null').run();
+    expect(await ensureTitles(P, db, 'movie', src, { ...opts, nowMs: opts.nowMs + 1000 })).toBe('loaded');
+    expect(hits).toBe(2);
+    expect(titlesMeta(db, 'movie')?.normVersion).toBe(TITLE_NORM_VERSION);
+  } finally { close(); }
+});
+
+test('loadTitlesFile loads a local gzip export and deletes it', async () => {
+  const { db, opts, tempDir } = setup();
+  const file = path.join(tempDir, 'movies.gz');
+  writeFileSync(file, gzipSync(enrichedLines([{ i: 3, t: 'Up', y: 2009, p: 9 }])));
+  expect(await loadTitlesFile(P, db, 'movie', file, 'enriched', opts)).toBe(1);
+  expect(rows(db, 'movie_titles')).toEqual([{ norm: 'up', id: 3, year: 2009, popularity: 9 }]);
+  expect(readdirSync(tempDir)).toEqual([]);
+});
+
+test('preferCached keeps an enriched table within 7 days instead of building locally', async () => {
+  const { db, opts } = setup();
+  const gz = gzipSync(enrichedLines([{ i: 1, t: 'Heat', y: 1995, p: 5 }]));
+  let hits = 0;
+  const { url, close } = await serve({ '/m.gz': () => { hits++; return gz; } });
+  try {
+    const src = { enriched: { url: `${url}/m.gz`, origin: 'enriched' as const }, tmdb: { url: `${url}/t.gz`, origin: 'tmdb' as const } };
+    await loadTitles(P, db, 'movie', src.enriched, { ...opts, nowMs: 5 * DAY });
+    hits = 0;
+    expect(await ensureTitles(P, db, 'movie', src, { ...opts, nowMs: 8 * DAY, preferCached: true })).toBe('stale');
+    expect(hits).toBe(0);
+    // Past 7 days the local build runs as before.
+    expect(await ensureTitles(P, db, 'movie', src, { ...opts, nowMs: 13 * DAY, preferCached: true })).toBe('loaded');
+    expect(hits).toBe(1);
   } finally { close(); }
 });

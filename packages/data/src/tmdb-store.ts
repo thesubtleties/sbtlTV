@@ -3,7 +3,7 @@
  * gzipped NDJSON exports in batches through a staging table and swapped in by rename, so memory stays at one read
  * chunk plus one batch. A cache only: a damaged file is deleted and rebuilt.
  */
-import { normalizeTitle } from '@sbtltv/core';
+import { normalizeTitle, TITLE_NORM_VERSION } from '@sbtltv/core';
 import { rollbackQuietly } from './sql.js';
 import type { Db, Log, Platform, Statement } from './platform.js';
 import { decompressToFile, downloadToTempFile, type TempFileOptions } from './epg.js';
@@ -42,7 +42,7 @@ export function titleSources(kind: TitleKind, nowMs: number): TitleSources {
   };
 }
 
-function removeFile(platform: Platform, path: string): void {
+export function removeTitlesFile(platform: Platform, path: string): void {
   for (const suffix of ['', '-wal', '-shm', '-journal']) platform.files.remove(path + suffix);
 }
 
@@ -54,6 +54,9 @@ function tryOpen(platform: Platform, path: string): Db {
     // after each swap, so the file stays at one copy of the titles instead of two.
     db.exec('pragma auto_vacuum = incremental');
     db.exec('create table if not exists meta(kind text primary key, loaded_at integer not null, origin text not null)');
+    // Files from before the normalisation version have no column for it: their rows read as null (not current).
+    const cols = (db.prepare('pragma table_info(meta)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('norm_version')) db.exec('alter table meta add column norm_version integer');
     return db;
   } catch (e) {
     try { db.close(); } catch { /* already unusable */ }
@@ -65,15 +68,21 @@ export function openTitles(platform: Platform, path: string, log: Log): Db {
   try {
     return tryOpen(platform, path);
   } catch {
-    removeFile(platform, path);
+    removeTitlesFile(platform, path);
     log('TMDB titles cache was unreadable; removed it, it is rebuilt on the next match');
     return tryOpen(platform, path);
   }
 }
 
-export function titlesMeta(db: Db, kind: TitleKind): { loadedAt: number; origin: TitleOrigin } | null {
-  const row = db.prepare('select loaded_at, origin from meta where kind = ?').get(kind) as { loaded_at: number; origin: TitleOrigin } | undefined | null;
-  return row ? { loadedAt: row.loaded_at, origin: row.origin } : null;
+export interface TitlesMeta { loadedAt: number; origin: TitleOrigin; normVersion: number | null }
+export function titlesMeta(db: Db, kind: TitleKind): TitlesMeta | null {
+  const row = db.prepare('select loaded_at, origin, norm_version from meta where kind = ?').get(kind) as { loaded_at: number; origin: TitleOrigin; norm_version: number | null } | undefined | null;
+  return row ? { loadedAt: row.loaded_at, origin: row.origin, normVersion: row.norm_version } : null;
+}
+
+// Titles with years, normalised by this build's rules.
+export function isCurrent(meta: TitlesMeta): boolean {
+  return meta.origin === 'enriched' && meta.normVersion === TITLE_NORM_VERSION;
 }
 
 // A loaded_at in the future means the clock moved back: reload rather than trust it for days.
@@ -114,23 +123,29 @@ function writeBatch(db: Db, ins: Statement, batch: TitleRow[]): void {
   }
 }
 
-// Loads one kind from `src` and swaps it in. Throws on any failure, leaving the old table and meta as they were.
+// Downloads one kind's export and loads it (loadTitlesFile). Throws on any failure, leaving the old table and meta as
+// they were.
 export async function loadTitles(platform: Platform, db: Db, kind: TitleKind, src: TitleSource, opts: LoadOptions): Promise<number> {
+  const gz = await downloadToTempFile(platform, src.url, opts.tempDir, opts.log, opts.allowLan, DOWNLOAD);
+  return loadTitlesFile(platform, db, kind, gz, src.origin, opts);
+}
+
+// Loads one kind from a local export (gzip or plain NDJSON; `file` is consumed: always deleted) and swaps it in.
+// Throws on any failure, leaving the old table and meta as they were.
+export async function loadTitlesFile(platform: Platform, db: Db, kind: TitleKind, file: string, origin: TitleOrigin, opts: LoadOptions): Promise<number> {
   const table = titleTable(kind);
   const next = `${table}_next`;
-  const temps: string[] = [];
+  const temps: string[] = [file];
   try {
-    const gz = await downloadToTempFile(platform, src.url, opts.tempDir, opts.log, opts.allowLan, DOWNLOAD);
-    temps.push(gz);
-    const { xmlPath } = await decompressToFile(platform, gz, opts.log, DECOMPRESS);
-    temps.push(xmlPath);
+    const { xmlPath } = await decompressToFile(platform, file, opts.log, DECOMPRESS);
+    if (xmlPath !== file) temps.push(xmlPath);
     db.exec(`drop table if exists ${next}`);
     db.exec(`create table ${next}(norm text not null, id integer not null, year integer, popularity real not null)`);
     const ins = db.prepare(`insert into ${next}(norm, id, year, popularity) values (?, ?, ?, ?)`);
     let count = 0;
     let batch: TitleRow[] = [];
     for await (const line of readLines(platform, xmlPath, CHUNK_BYTES, MAX_LINE)) {
-      const row = parseLine(line, kind, src.origin);
+      const row = parseLine(line, kind, origin);
       if (!row) continue;
       batch.push(row);
       if (batch.length >= BATCH_ROWS) { writeBatch(db, ins, batch); count += batch.length; batch = []; }
@@ -144,14 +159,14 @@ export async function loadTitles(platform: Platform, db: Db, kind: TitleKind, sr
       db.exec(`drop table if exists ${table}`);
       db.exec(`alter table ${next} rename to ${table}`);
       db.exec(`create index ${table}_norm on ${table}(norm)`);
-      db.prepare('insert into meta(kind, loaded_at, origin) values (?, ?, ?) on conflict(kind) do update set loaded_at = excluded.loaded_at, origin = excluded.origin').run(kind, opts.nowMs, src.origin);
+      db.prepare('insert into meta(kind, loaded_at, origin, norm_version) values (?, ?, ?, ?) on conflict(kind) do update set loaded_at = excluded.loaded_at, origin = excluded.origin, norm_version = excluded.norm_version').run(kind, opts.nowMs, origin, TITLE_NORM_VERSION);
       db.exec('commit');
     } catch (e) {
       rollbackQuietly(db);
       throw e;
     }
     db.exec('pragma incremental_vacuum');
-    opts.log(`TMDB match: loaded ${count} ${kind} titles (${src.origin})`);
+    opts.log(`TMDB match: loaded ${count} ${kind} titles (${origin})`);
     return count;
   } catch (e) {
     try { db.exec(`drop table if exists ${next}`); db.exec('pragma incremental_vacuum'); } catch { /* the next load drops it */ }
@@ -161,19 +176,26 @@ export async function loadTitles(platform: Platform, db: Db, kind: TitleKind, sr
   }
 }
 
-// Makes the kind's titles usable. Fresh enriched titles are used as they are; otherwise the cache repo is tried. When it
-// can't be reached, a table with years is kept for up to 7 days, and a year-less table for a day. Only past that, or
-// with no table at all, is TMDB's own (year-less) export loaded; failing that too, whatever table there is still serves.
-export async function ensureTitles(platform: Platform, db: Db, kind: TitleKind, sources: TitleSources, opts: LoadOptions): Promise<'fresh' | 'loaded' | 'stale' | 'none'> {
+export interface EnsureOptions extends LoadOptions {
+  /** TV: an enriched table within 7 days is kept rather than built locally (the prebuilt file is retried next sync). */
+  preferCached?: boolean;
+}
+
+// Makes the kind's titles usable. Fresh enriched titles of this build's normalisation version are used as they are;
+// otherwise the cache repo is tried. When it can't be reached, a table with years is kept for up to 7 days (of any
+// version: stale good matches beat year-less ones), and a year-less table for a day. Only past that, or with no table
+// at all, is TMDB's own (year-less) export loaded; failing that too, whatever table there is still serves. With
+// preferCached (TV, after the prebuilt file failed or had nothing newer) a table with years within 7 days is kept
+// without trying the local build.
+export async function ensureTitles(platform: Platform, db: Db, kind: TitleKind, sources: TitleSources, opts: EnsureOptions): Promise<'fresh' | 'loaded' | 'stale' | 'none'> {
   const meta = titlesMeta(db, kind);
-  if (meta && meta.origin === 'enriched' && isFresh(meta.loadedAt, opts.nowMs)) return 'fresh';
+  if (meta && isCurrent(meta) && isFresh(meta.loadedAt, opts.nowMs)) return 'fresh';
+  const useCached = () => { opts.log(`TMDB match: using cached ${kind} titles from ${new Date(meta!.loadedAt).toISOString().slice(0, 10)}`); return 'stale' as const; };
+  const keep = (m: TitlesMeta) => m.loadedAt > opts.nowMs || opts.nowMs - m.loadedAt < (m.origin === 'enriched' ? TMDB_STALE_MAX_MS : TMDB_MAX_AGE_MS);
+  if (opts.preferCached && meta && meta.origin === 'enriched' && keep(meta)) return useCached();
   const fail = (e: unknown) => opts.log(`TMDB match: ${kind} titles load failed: ${e instanceof Error ? e.message : String(e)}`);
   try { await loadTitles(platform, db, kind, sources.enriched, opts); return 'loaded'; } catch (e) { fail(e); }
-  const useCached = () => { opts.log(`TMDB match: using cached ${kind} titles from ${new Date(meta!.loadedAt).toISOString().slice(0, 10)}`); return 'stale' as const; };
-  if (meta) {
-    const keepFor = meta.origin === 'enriched' ? TMDB_STALE_MAX_MS : TMDB_MAX_AGE_MS;
-    if (meta.loadedAt > opts.nowMs || opts.nowMs - meta.loadedAt < keepFor) return useCached();
-  }
+  if (meta && keep(meta)) return useCached();
   try { await loadTitles(platform, db, kind, sources.tmdb, opts); return 'loaded'; } catch (e) { fail(e); }
   return meta ? useCached() : 'none';
 }
