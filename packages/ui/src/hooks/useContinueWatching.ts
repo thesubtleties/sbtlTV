@@ -182,7 +182,8 @@ function useSeriesItems(active: boolean): ContinueItem[] {
     for (const seriesId of seriesNeedingEpisodes(resolvedHeads, episodes)) {
       if (askedForEpisodes.has(seriesId)) continue;
       askedForEpisodes.add(seriesId);
-      void data.query({ type: 'syncEpisodes', seriesId, maxAgeMs: EPISODES_MAX_AGE_MS }).catch(() => {});
+      // auto: the app asks, not the user, so a fetch parked after crashing twice stays parked (job-strikes.ts).
+      void data.query({ type: 'syncEpisodes', seriesId, maxAgeMs: EPISODES_MAX_AGE_MS, auto: true }).catch(() => {});
     }
   }, [resolvedHeads, episodes]);
 
