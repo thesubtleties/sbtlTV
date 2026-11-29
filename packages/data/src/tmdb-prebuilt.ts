@@ -6,16 +6,16 @@
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import type { Log, Platform } from './platform.js';
 import { downloadToTempFile } from './epg.js';
-import { isCurrent, isFresh, loadTitlesFile, openTitles, removeTitlesFile, titlesMeta, titleTable, TMDB_STALE_MAX_MS } from './tmdb-store.js';
+import { isCurrent, isFresh, loadTitlesFile, openTitles, removeTitlesFile, titlesMeta, titleTable, TITLES_SIDECARS, TMDB_STALE_MAX_MS } from './tmdb-store.js';
 
-export const PREBUILT_FORMAT = 1;
+export const PREBUILT_FORMAT = 1 as const;
 export const PREBUILT_RELEASES_URL = 'https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases';
 // Caps from the manifest are checked against these first (today: ~103 MB unpacked, ~54 MB gzipped).
 export const PREBUILT_MAX_BYTES = 512 * 1024 * 1024;
 export const PREBUILT_MAX_GZ_BYTES = 256 * 1024 * 1024;
 
 export interface PrebuiltManifest {
-  format: 1; normVersion: number; builtAt: number; tag: string; asset: string;
+  format: typeof PREBUILT_FORMAT; normVersion: number; builtAt: number; tag: string; asset: string;
   /** SHA-256 (lowercase hex) of the unpacked .sqlite file. */
   sha256: string;
   /** Size of the unpacked file and of the .gz asset. */
@@ -29,28 +29,28 @@ export const prebuiltManifestName = (v = TITLE_NORM_VERSION) => `tmdb-titles-v${
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const posInt = (v: unknown, max = Number.MAX_SAFE_INTEGER): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= max;
 
+function bad(why: string): never {
+  throw new Error(`prebuilt manifest: ${why}`);
+}
+
 // Strict: the tag and asset become URL path segments, the sizes become download caps.
 export function parseManifest(text: string): PrebuiltManifest {
-  const bad = (why: string): never => { throw new Error(`prebuilt manifest: ${why}`); };
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return bad('not JSON'); }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return bad('not an object');
+  try { parsed = JSON.parse(text); } catch { bad('not JSON'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) bad('not an object');
   const m = parsed as Record<string, unknown>;
-  if (m.format !== PREBUILT_FORMAT) bad(`format ${String(m.format)}`);
-  if (!posInt(m.normVersion)) bad('normVersion');
-  if (!posInt(m.builtAt)) bad('builtAt');
-  if (typeof m.tag !== 'string' || !NAME.test(m.tag) || m.tag.includes('..')) bad('tag');
-  if (typeof m.asset !== 'string' || !NAME.test(m.asset) || m.asset.includes('..')) bad('asset');
-  if (typeof m.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(m.sha256)) bad('sha256');
-  if (!posInt(m.bytes, PREBUILT_MAX_BYTES)) bad('bytes');
-  if (!posInt(m.gzBytes, PREBUILT_MAX_GZ_BYTES)) bad('gzBytes');
+  const { format, normVersion, builtAt, tag, asset, sha256, bytes, gzBytes } = m;
   const rows = m.rows as Record<string, unknown> | null | undefined;
+  if (format !== PREBUILT_FORMAT) bad(`format ${String(format)}`);
+  if (!posInt(normVersion)) bad('normVersion');
+  if (!posInt(builtAt)) bad('builtAt');
+  if (typeof tag !== 'string' || !NAME.test(tag) || tag.includes('..')) bad('tag');
+  if (typeof asset !== 'string' || !NAME.test(asset) || asset.includes('..')) bad('asset');
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) bad('sha256');
+  if (!posInt(bytes, PREBUILT_MAX_BYTES)) bad('bytes');
+  if (!posInt(gzBytes, PREBUILT_MAX_GZ_BYTES)) bad('gzBytes');
   if (!rows || typeof rows !== 'object' || !posInt(rows.movie) || !posInt(rows.series)) bad('rows');
-  return {
-    format: 1, normVersion: m.normVersion as number, builtAt: m.builtAt as number, tag: m.tag as string, asset: m.asset as string,
-    sha256: m.sha256 as string, bytes: m.bytes as number, gzBytes: m.gzBytes as number,
-    rows: { movie: rows!.movie as number, series: rows!.series as number },
-  };
+  return { format, normVersion, builtAt, tag, asset, sha256, bytes, gzBytes, rows: { movie: rows.movie, series: rows.series } };
 }
 
 // Builds the file the TV installs: both kinds through the app's own loader (the rows a desktop build gets), stamped
@@ -147,7 +147,7 @@ export async function ensurePrebuiltTitles(platform: Platform, path: string, o: 
     files.remove(gz);
     await verify(platform, part, m);
     // A stale -wal or -journal must never be replayed onto the new file.
-    for (const s of ['-wal', '-shm', '-journal']) files.remove(path + s);
+    for (const s of TITLES_SIDECARS) files.remove(path + s);
     await files.rename(part, path);
     o.log(`TMDB match: installed prebuilt titles from ${new Date(m.builtAt).toISOString().slice(0, 10)} (${m.rows.movie} movies, ${m.rows.series} series)`);
     return 'installed';

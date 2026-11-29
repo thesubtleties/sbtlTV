@@ -3,7 +3,6 @@
 //   node dist/build-titles.mjs --movies tmdb-movies-enriched.ndjson.gz --series tmdb-tvs-enriched.ndjson.gz --out out --tag titles-YYYY-MM-DD-HHMM
 // Writes <out>/tmdb-titles-v<N>.sqlite.gz and <out>/tmdb-titles-v<N>.json (N = TITLE_NORM_VERSION).
 import { copyFileSync, createReadStream, createWriteStream, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { createGzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +10,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import { nodePlatform } from '../src/node/index.js';
-import { buildPrebuiltTitles, parseManifest, prebuiltAssetName, prebuiltManifestName, type PrebuiltManifest } from '../src/tmdb-prebuilt.js';
+import { buildPrebuiltTitles, parseManifest, PREBUILT_FORMAT, prebuiltAssetName, prebuiltManifestName, type PrebuiltManifest } from '../src/tmdb-prebuilt.js';
 
 const { values } = parseArgs({ options: { movies: { type: 'string' }, series: { type: 'string' }, out: { type: 'string' }, tag: { type: 'string' } } });
 const { movies, series, out, tag } = values;
@@ -20,6 +19,7 @@ if (!movies || !series || !out || !tag) {
   process.exit(2);
 }
 
+const platform = nodePlatform();
 const work = mkdtempSync(path.join(tmpdir(), 'build-titles-'));
 try {
   // buildPrebuiltTitles consumes its inputs; the repo's exports stay as they are.
@@ -27,14 +27,14 @@ try {
   copyFileSync(movies, m); copyFileSync(series, s);
   const db = path.join(work, 'tmdb-titles.sqlite');
   const builtAt = Date.now();
-  const rows = await buildPrebuiltTitles(nodePlatform(), { outPath: db, movies: m, series: s, tempDir: work, nowMs: builtAt, log: (l) => console.log(l) });
+  const rows = await buildPrebuiltTitles(platform, { outPath: db, movies: m, series: s, tempDir: work, nowMs: builtAt, log: (l) => console.log(l) });
   mkdirSync(out, { recursive: true });
   const asset = prebuiltAssetName();
   const gzPath = path.join(out, asset);
   await pipeline(createReadStream(db), createGzip({ level: 9 }), createWriteStream(gzPath));
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(db)) hash.update(chunk as Buffer);
-  const manifest: PrebuiltManifest = { format: 1, normVersion: TITLE_NORM_VERSION, builtAt, tag, asset, sha256: hash.digest('hex'), bytes: statSync(db).size, gzBytes: statSync(gzPath).size, rows };
+  // The same digest the TV computes before installing (Platform.files.sha256).
+  const sha256 = await platform.files.sha256(db);
+  const manifest: PrebuiltManifest = { format: PREBUILT_FORMAT, normVersion: TITLE_NORM_VERSION, builtAt, tag, asset, sha256, bytes: statSync(db).size, gzBytes: statSync(gzPath).size, rows };
   parseManifest(JSON.stringify(manifest)); // the app's own check, before anything is published
   writeFileSync(path.join(out, prebuiltManifestName()), JSON.stringify(manifest, null, 2) + '\n');
   console.log(`built ${asset}: ${rows.movie} movies, ${rows.series} series, ${manifest.bytes} bytes, ${manifest.gzBytes} gzipped`);

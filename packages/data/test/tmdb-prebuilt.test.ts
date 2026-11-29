@@ -8,7 +8,7 @@ import path from 'node:path';
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import { nodePlatform } from '../src/node/index.js';
 import { buildPrebuiltTitles, ensurePrebuiltTitles, parseManifest, prebuiltAssetName, prebuiltManifestName, type PrebuiltManifest } from '../src/tmdb-prebuilt.js';
-import { openTitles, titlesMeta } from '../src/tmdb-store.js';
+import { openTitles, titlesMeta, TITLES_SIDECARS } from '../src/tmdb-store.js';
 import type { Db } from '../src/platform.js';
 
 const P = nodePlatform();
@@ -29,7 +29,7 @@ test('buildPrebuiltTitles writes both kinds with current meta, rollback journal,
   const { outPath, rows, movies, series } = await buildFixture(d, 1_700_000_000_000);
   expect(rows).toEqual({ movie: 2, series: 1 });
   expect(existsSync(movies) || existsSync(series)).toBe(false);
-  for (const s of ['-wal', '-shm', '-journal']) expect(existsSync(outPath + s)).toBe(false);
+  for (const s of TITLES_SIDECARS) expect(existsSync(outPath + s)).toBe(false);
   const db = openTitles(P, outPath, () => {});
   expect(titlesMeta(db, 'movie')).toEqual({ loadedAt: 1_700_000_000_000, origin: 'enriched', normVersion: TITLE_NORM_VERSION });
   expect(titlesMeta(db, 'series')).toEqual({ loadedAt: 1_700_000_000_000, origin: 'enriched', normVersion: TITLE_NORM_VERSION });
@@ -256,7 +256,7 @@ test('the real install refuses LAN hosts (allowLan stays false)', async () => {
 
 test('stale sidecars of the old file are removed before the new file goes in (never replayed onto it)', async () => {
   const t = target(); const r = await release();
-  for (const s of ['-wal', '-shm', '-journal']) writeFileSync(t.file + s, 'stale');
+  for (const s of TITLES_SIDECARS) writeFileSync(t.file + s, 'stale');
   try {
     expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} })).toBe('installed');
     expect(readdirSync(t.d)).toEqual(['tmdb-titles.sqlite']);

@@ -42,8 +42,11 @@ export function titleSources(kind: TitleKind, nowMs: number): TitleSources {
   };
 }
 
+// SQLite's files beside a database; a stale one must never meet another file of the same name.
+export const TITLES_SIDECARS = ['-wal', '-shm', '-journal'] as const;
+
 export function removeTitlesFile(platform: Platform, path: string): void {
-  for (const suffix of ['', '-wal', '-shm', '-journal']) platform.files.remove(path + suffix);
+  for (const suffix of ['', ...TITLES_SIDECARS]) platform.files.remove(path + suffix);
 }
 
 function tryOpen(platform: Platform, path: string): Db {
