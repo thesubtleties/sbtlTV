@@ -27,3 +27,19 @@ test('rows of a source that is no longer set up are found; an empty source list 
   expect(deletedSourceIds(db, [src('s1')])).toEqual(['gone']);
   expect(deletedSourceIds(db, [])).toEqual([]);
 });
+
+import { PARKED_MESSAGE, parkedProgress, parkedProgressForKey } from '../src/coordinator.js';
+
+test('a parked job is reported as a failed stage with the parked message', () => {
+  expect(parkedProgress({ kind: 'vod', sourceId: 's1' })).toEqual({ sourceId: 's1', stage: 'vod', state: 'failed', message: PARKED_MESSAGE, parked: true });
+  expect(parkedProgress({ kind: 'episodes', sourceId: 's1', seriesId: 's1_4' })).toEqual({ sourceId: 's1', stage: 'episodes', state: 'failed', message: PARKED_MESSAGE, parked: true, seriesId: 's1_4' });
+  expect(parkedProgress({ kind: 'clearAll' })).toBeNull();
+});
+
+test('keys parked at start-up map back to a stage when they name a source', () => {
+  expect(parkedProgressForKey('vod:s1')).toEqual({ sourceId: 's1', stage: 'vod', state: 'failed', message: PARKED_MESSAGE, parked: true });
+  expect(parkedProgressForKey('channels:s1')?.stage).toBe('channels');
+  expect(parkedProgressForKey('rematch:s1')?.stage).toBe('epg');
+  expect(parkedProgressForKey('episodes:s1_4')).toBeNull();
+  expect(parkedProgressForKey('clearAll')).toBeNull();
+});

@@ -3099,6 +3099,7 @@ app.whenReady().then(async () => {
   dataHost = startDataHost({
     dbPath: path.join(app.getPath('userData'), 'sbtltv-data.sqlite'),
     tempDir: app.getPath('temp'),
+    appVersion: app.getVersion(),
     getSources: () => storage.getSources(),
     getSettings: () => {
       const s = storage.getSettings();

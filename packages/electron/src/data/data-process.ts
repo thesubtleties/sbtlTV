@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import type { MessagePortMain } from 'electron';
 import type { Source, DataSettings, DataEvent, DataTable, ControlMessage, ControlReply, SyncProgress } from '@sbtltv/core';
 
-import { openDatabase, sweepStagingFiles, routeRendererMessage, JobLanes, dueJobs, deletedSourceIds, workerStoppedProgress, type Db, type LaneName, type SyncJob } from '@sbtltv/data';
+import { openDatabase, sweepStagingFiles, routeRendererMessage, JobLanes, dueJobs, deletedSourceIds, workerStoppedProgress,
+  openStrikeStore, parkedProgress, parkedProgressForKey, stageOf, type Db, type LaneName, type SyncJob, type EnqueueOptions, type StrikeStore } from '@sbtltv/data';
 import { nodePlatform } from '@sbtltv/data/node';
 import { needsLogin } from '@sbtltv/core';
 
@@ -28,6 +29,9 @@ let settings: DataSettings | null = null;
 let dbPath = '';
 let tempDir = '';
 let readyTold = false;
+let strikes: StrikeStore | null = null;
+// Jobs found parked at start-up: told to every renderer as its port attaches (none is attached at init).
+const startupParked: SyncProgress[] = [];
 const rendererPorts = new Set<MessagePortMain>();
 let schedulerTimer: NodeJS.Timeout | null = null;
 let stopping = false;
@@ -58,13 +62,29 @@ const lanes = new JobLanes({
     tell({ type: 'sync', progress });
     broadcast({ kind: 'sync', progress });
   },
+  // Two crashes in a row (job-strikes.ts): reported once; a Sync press or an app update retries it.
+  parked: (job) => {
+    log('data', `job ${job.kind}${'sourceId' in job ? ` for ${job.sourceId}` : ''} crashed its worker twice; parked until a manual sync or an app update`);
+    const progress = parkedProgress(job);
+    if (!progress) return;
+    tell({ type: 'sync', progress });
+    broadcast({ kind: 'sync', progress });
+  },
 });
 
-const enqueue = (job: SyncJob): void => { lanes.enqueue(job); };
+const enqueue = (job: SyncJob, opts?: EnqueueOptions): void => {
+  // A manual retry of a job parked at start-up: stop telling new renderers it is parked.
+  if (opts?.manual && 'sourceId' in job) {
+    const stage = stageOf(job);
+    for (let i = startupParked.length - 1; i >= 0; i--) if (startupParked[i].sourceId === job.sourceId && startupParked[i].stage === stage) startupParked.splice(i, 1);
+  }
+  lanes.enqueue(job, opts);
+};
 
 function scheduleDue(): void {
   if (!db || !settings) return;
-  for (const d of dueJobs(db, sources, settings, Date.now())) { log(d.category, d.message); enqueue(d.job); }
+  // Logged only when queued: a job already queued, running or parked (job-strikes.ts) is not a new sync.
+  for (const d of dueJobs(db, sources, settings, Date.now())) { if (lanes.enqueue(d.job)) log(d.category, d.message); }
 }
 
 // Rows for sources that are no longer configured (a delete that arrived while
@@ -149,15 +169,17 @@ function attachRendererPort(port: MessagePortMain): void {
   port.on('close', () => rendererPorts.delete(port));
   port.start();
   port.postMessage({ kind: 'ready' } satisfies DataEvent);
+  for (const progress of startupParked) port.postMessage({ kind: 'sync', progress } satisfies DataEvent);
 }
 
 function shutdown(): void {
   stopping = true;
+  lanes.abandonInFlight();   // a normal quit is not a crash
   if (schedulerTimer) clearInterval(schedulerTimer);
   const alive = (['sync', 'quick'] as LaneName[]).map((lane) => workers[lane]).filter((s) => s.worker);
   for (const s of (['sync', 'quick'] as LaneName[]).map((l) => workers[l])) { if (s.timer) clearTimeout(s.timer); }
   let remaining = alive.length;
-  const finish = () => { try { db?.close(); } catch { /* ignore */ } process.exit(0); };
+  const finish = () => { try { db?.close(); } catch { /* ignore */ } try { strikes?.close(); } catch { /* ignore */ } process.exit(0); };
   if (remaining === 0) { finish(); return; }
   // Workers close their write connections and exit; give them a moment, then go.
   const deadline = setTimeout(finish, 1500);
@@ -174,6 +196,14 @@ parent.on('message', (e) => {
       sources = m.sources; settings = m.settings; dbPath = m.dbPath; tempDir = m.tempDir;
       // Guide staging files a crash left behind; no worker runs yet, so none is in use.
       try { sweepStagingFiles(platform, path.dirname(dbPath)); } catch (e) { log('data', `staging sweep failed: ${e instanceof Error ? e.message : String(e)}`); }
+      // Strikes live next to the data file in their own small file (never waits behind a sync transaction).
+      strikes = openStrikeStore(platform, path.join(path.dirname(dbPath), 'job-state.sqlite'), m.appVersion, (msg) => log('data', msg));
+      for (const key of strikes.recoverInterrupted()) {
+        log('data', `job ${key} was running when the data process stopped`);
+        const progress = strikes.isParked(key) ? parkedProgressForKey(key) : null;
+        if (progress) { startupParked.push(progress); tell({ type: 'sync', progress }); }
+      }
+      lanes.useStrikes(strikes);
       startWorker('sync');
       schedulerTimer = setInterval(scheduleDue, SCHEDULER_INTERVAL_MS);
       break;

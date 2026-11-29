@@ -128,6 +128,7 @@ export interface SyncProgress {
   message?: string;
   counts?: Record<string, number>;
   seriesId?: string;     // episodes stage only
+  parked?: true;         // crashed its worker twice in a row: no automatic retry; `message` says how to retry
 }
 export type DataEvent =
   | { kind: 'changed'; table: DataTable; sourceId: string | null }
@@ -142,7 +143,7 @@ export interface DataSettings {
   debugLoggingEnabled: boolean;
 }
 export type ControlMessage =
-  | { type: 'init'; dbPath: string; tempDir: string; sources: Source[]; settings: DataSettings }
+  | { type: 'init'; dbPath: string; tempDir: string; sources: Source[]; settings: DataSettings; appVersion: string }
   | { type: 'sources'; sources: Source[] }
   | { type: 'settings'; settings: DataSettings }
   | { type: 'deleteSource'; sourceId: string }

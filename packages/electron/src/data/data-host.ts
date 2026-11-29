@@ -12,6 +12,8 @@ import { createLineBuffer } from '../line-buffer.js';
 export interface DataHostOptions {
   dbPath: string;
   tempDir: string;
+  /** Strikes (job-strikes.ts) reset when it changes: an update may fix the crash. */
+  appVersion: string;
   getSources(): Source[];
   getSettings(): DataSettings;
   log(category: string, message: string): void;
@@ -85,7 +87,7 @@ export function startDataHost(opts: DataHostOptions): DataHost {
       opts.log('data', `data process exited with ${code}; restarting in ${delay}ms`);
       restartTimer = setTimeout(spawn, delay);
     });
-    send({ type: 'init', dbPath: opts.dbPath, tempDir: opts.tempDir, sources: opts.getSources(), settings: opts.getSettings() });
+    send({ type: 'init', dbPath: opts.dbPath, tempDir: opts.tempDir, sources: opts.getSources(), settings: opts.getSettings(), appVersion: opts.appVersion });
   }
 
   spawn();
