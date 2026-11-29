@@ -23,12 +23,13 @@ function wlSortKey(tmdbId: number | undefined, streamOrSeriesId: string | undefi
   return tmdbId ? `tmdb_${tmdbId}` : streamOrSeriesId ?? '';
 }
 
-/** A title's entry under its TMDB id or its stream id: the id can change after it was put on the list (a later match,
- *  or a re-match after a provider rename), and the entry keeps the key it was saved under. */
+/** A title's entry: under its TMDB id, or under its stream id when it was saved before the title had a TMDB id (a
+ *  title matched later). An entry saved WITH a TMDB id follows that id: a row re-matched to another title is not it
+ *  (another provider may still hold the saved title, and removing it there would remove it everywhere). */
 export async function findWatchlistEntry(type: 'movie' | 'series', tmdbId?: number, streamId?: string): Promise<StoredWatchlistItem | undefined> {
   if (tmdbId) { const e = await db.watchlist.get(wlId(type, String(tmdbId))); if (e) return e; }
   if (!streamId) return undefined;
-  return (await db.watchlist.get(wlId(type, streamId))) ?? db.watchlist.where('type').equals(type).filter((w) => w.stream_id === streamId).first();
+  return (await db.watchlist.get(wlId(type, streamId))) ?? db.watchlist.where('type').equals(type).filter((w) => w.stream_id === streamId && !w.tmdb_id).first();
 }
 
 // Every poster card asks "on the list?", so the cards share one in-memory index per type: the list is read once and
@@ -36,10 +37,11 @@ export async function findWatchlistEntry(type: 'movie' | 'series', tmdbId?: numb
 export interface WatchlistIndex { byId: Map<string, StoredWatchlistItem>; byStream: Map<string, StoredWatchlistItem> }
 
 export function buildWatchlistIndex(items: StoredWatchlistItem[]): WatchlistIndex {
-  return { byId: new Map(items.map((i) => [i.id, i])), byStream: new Map(items.filter((i) => i.stream_id).map((i) => [i.stream_id!, i])) };
+  // By stream id only the entries saved without a TMDB id (see findWatchlistEntry).
+  return { byId: new Map(items.map((i) => [i.id, i])), byStream: new Map(items.filter((i) => i.stream_id && !i.tmdb_id).map((i) => [i.stream_id!, i])) };
 }
 
-/** findWatchlistEntry over the index: TMDB key, then the stream key, then any entry holding this stream id. */
+/** findWatchlistEntry over the index: TMDB key, then the stream key, then an entry saved without a TMDB id. */
 export function watchlistEntryIn(index: WatchlistIndex, type: 'movie' | 'series', tmdbId?: number, streamId?: string): StoredWatchlistItem | undefined {
   return (tmdbId ? index.byId.get(wlId(type, String(tmdbId))) : undefined)
     ?? (streamId ? index.byId.get(wlId(type, streamId)) ?? index.byStream.get(streamId) : undefined);
@@ -116,9 +118,21 @@ export function useToggleWatchlist() {
 function useWatchlistKeys(type: 'movie' | 'series') {
   const items = useLiveQuery(() => db.watchlist.where('type').equals(type).toArray(), [type]) ?? NO_ITEMS;
   const byTmdb = useMemo(() => items.filter((i) => i.tmdb_id).map((i) => i.tmdb_id!), [items]);
-  // Every entry's own row too, by stream id: an entry saved under an old TMDB id still finds its title after a re-match.
-  const byStream = useMemo(() => items.filter((i) => i.stream_id).map((i) => i.stream_id!), [items]);
-  return { items, byTmdb, byStream };
+  return { items, byTmdb };
+}
+
+/** The entries My List also fetches by stream id: saved without a TMDB id, or saved with one that no enabled source
+ *  holds any more (its row was re-matched, and nobody else has the title). Never one whose TMDB id is found. */
+export function watchlistStreamFallback(items: StoredWatchlistItem[], foundTmdb: Set<number>): string[] {
+  return items.filter((i) => i.stream_id && (!i.tmdb_id || !foundTmdb.has(i.tmdb_id))).map((i) => i.stream_id!);
+}
+
+// The stream-id lookup waits for the TMDB one (so a found title is never fetched twice under two rows).
+function useStreamFallback(items: StoredWatchlistItem[], byTmdb: number[], tmdbRows: { tmdb_id?: number }[] | undefined): string[] | null {
+  return useMemo(() => {
+    if (byTmdb.length > 0 && tmdbRows === undefined) return null;
+    return watchlistStreamFallback(items, new Set((tmdbRows ?? []).map((r) => r.tmdb_id).filter((t): t is number => t != null)));
+  }, [items, byTmdb, tmdbRows]);
 }
 
 /** Rows found by TMDB id (any source) or by an entry's stream id, one per title, in the order they were added. A row is
@@ -142,14 +156,15 @@ export function orderWatchlistRows<T>(items: StoredWatchlistItem[], rows: T[], t
 
 export function useWatchlistMovies() {
   const enabledIds = useEnabledSourceIds();
-  const { items, byTmdb, byStream } = useWatchlistKeys('movie');
+  const { items, byTmdb } = useWatchlistKeys('movie');
   const { data: tmdbMovies } = useDataQuery(
     byTmdb.length > 0 ? { type: 'movies', by: { kind: 'tmdbIds', tmdbIds: byTmdb }, sourceIds: enabledIds } : null,
     ['vod_movies'], [byTmdb.join(','), enabledIds.join(',')],
   );
+  const byStream = useStreamFallback(items, byTmdb, tmdbMovies);
   const { data: streamMovies } = useDataQuery(
-    byStream.length > 0 ? { type: 'movies', by: { kind: 'ids', streamIds: byStream }, sourceIds: enabledIds } : null,
-    ['vod_movies'], [byStream.join(','), enabledIds.join(',')],
+    byStream && byStream.length > 0 ? { type: 'movies', by: { kind: 'ids', streamIds: byStream }, sourceIds: enabledIds } : null,
+    ['vod_movies'], [(byStream ?? []).join(','), enabledIds.join(',')],
   );
   return useMemo(() => {
     if (items.length === 0) return [];
@@ -159,14 +174,15 @@ export function useWatchlistMovies() {
 
 export function useWatchlistSeries() {
   const enabledIds = useEnabledSourceIds();
-  const { items, byTmdb, byStream } = useWatchlistKeys('series');
+  const { items, byTmdb } = useWatchlistKeys('series');
   const { data: tmdbSeries } = useDataQuery(
     byTmdb.length > 0 ? { type: 'series', by: { kind: 'tmdbIds', tmdbIds: byTmdb }, sourceIds: enabledIds } : null,
     ['vod_series'], [byTmdb.join(','), enabledIds.join(',')],
   );
+  const byStream = useStreamFallback(items, byTmdb, tmdbSeries);
   const { data: streamSeries } = useDataQuery(
-    byStream.length > 0 ? { type: 'series', by: { kind: 'ids', seriesIds: byStream }, sourceIds: enabledIds } : null,
-    ['vod_series'], [byStream.join(','), enabledIds.join(',')],
+    byStream && byStream.length > 0 ? { type: 'series', by: { kind: 'ids', seriesIds: byStream }, sourceIds: enabledIds } : null,
+    ['vod_series'], [(byStream ?? []).join(','), enabledIds.join(',')],
   );
   // Note: watchlist entries store the id as stream_id for both movies and series
   return useMemo(() => {

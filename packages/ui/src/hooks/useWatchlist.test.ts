@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../db';
 import { applyRecords } from '../services/sync/apply';
 import { watchlistRecord } from '../services/sync/records';
-import { findWatchlistEntry, toggleWatchlist, orderWatchlistRows, buildWatchlistIndex, watchlistEntryIn, watchlistIndexStore } from './useWatchlist';
+import { findWatchlistEntry, toggleWatchlist, orderWatchlistRows, buildWatchlistIndex, watchlistEntryIn, watchlistIndexStore, watchlistStreamFallback } from './useWatchlist';
 
 beforeEach(async () => { await db.watchlist.clear(); });
 
@@ -14,9 +14,15 @@ describe('a watchlist entry is found by TMDB id or by its stream id', () => {
     expect((await findWatchlistEntry('movie', 949, 's1_m1'))?.id).toBe('movie_s1_m1');
   });
 
-  it('an entry saved under the old match is found after a re-match, and toggling removes it (no second entry)', async () => {
-    await toggleWatchlist('movie', { tmdbId: 777, streamId: 's1_m1', name: 'Heat' });
-    expect((await findWatchlistEntry('movie', 949, 's1_m1'))?.id).toBe('movie_777');
+  it('an entry saved with a TMDB id keeps following that id: a row re-matched to another title is not it', async () => {
+    await toggleWatchlist('movie', { tmdbId: 949, streamId: 's1_x', name: 'Heat' });
+    expect(await findWatchlistEntry('movie', 777, 's1_x')).toBeUndefined();
+    await toggleWatchlist('movie', { tmdbId: 777, streamId: 's1_x', name: 'Other' });   // adds the other title
+    expect((await db.watchlist.toArray()).map((w) => w.id).sort()).toEqual(['movie_777', 'movie_949']);
+  });
+
+  it('removing a title syncs the removal under the id it was saved with', async () => {
+    await toggleWatchlist('movie', { streamId: 's1_m1', name: 'Heat' });
     await toggleWatchlist('movie', { tmdbId: 949, streamId: 's1_m1', name: 'Heat' });
     expect(await db.watchlist.count()).toBe(0);
   });
@@ -43,10 +49,10 @@ describe('watchlist rows keep the order they were added in, whatever key found t
 describe('the shared watchlist index', () => {
   const entry = (id: string, tmdb_id: number | undefined, stream_id: string) => ({ id, type: 'movie' as const, tmdb_id, stream_id, name: id, added: new Date(1) });
 
-  it('finds an entry by TMDB id, by the key it was saved under, or by its stream id after a TMDB id change', () => {
+  it('finds an entry by TMDB id, or an entry saved before the title had one by its stream id', () => {
     const index = buildWatchlistIndex([entry('movie_777', 777, 's1_a'), entry('movie_s1_b', undefined, 's1_b')]);
     expect(watchlistEntryIn(index, 'movie', 777, 'x')?.id).toBe('movie_777');
-    expect(watchlistEntryIn(index, 'movie', 949, 's1_a')?.id).toBe('movie_777');
+    expect(watchlistEntryIn(index, 'movie', 949, 's1_a')).toBeUndefined();   // s1_a was re-matched to another title
     expect(watchlistEntryIn(index, 'movie', 5, 's1_b')?.id).toBe('movie_s1_b');
     expect(watchlistEntryIn(index, 'movie', 6, 's1_c')).toBeUndefined();
     expect(watchlistEntryIn(index, 'movie', undefined, undefined)).toBeUndefined();
@@ -72,11 +78,20 @@ describe('the shared index follows Sync', () => {
   const onList = () => !!watchlistEntryIn(watchlistIndexStore('movie').get(), 'movie', 949, 's1_m1');
 
   it('a title added on another computer shows on the cards here, and its removal too', async () => {
+    await until(() => !onList());                 // the index has caught up with the empty list first
     const shown = until(onList);
     await applyRecords([watchlistRecord('movie', 949, 'Heat', 1000)], async () => []);
     await shown;
     const gone = until(() => !onList());
     await applyRecords([watchlistRecord('movie', 949, 'Heat', 2000, true)], async () => []);
     await gone;
+  });
+});
+
+describe('which entries My List also fetches by stream id', () => {
+  const e = (id: string, tmdb_id: number | undefined, stream_id: string) => ({ id, type: 'movie' as const, tmdb_id, stream_id, name: id, added: new Date(1) });
+  it('entries saved without a TMDB id, and entries whose TMDB id finds no row; never one whose TMDB id is found', () => {
+    const items = [e('movie_s1_a', undefined, 's1_a'), e('movie_949', 949, 's1_x'), e('movie_5', 5, 's1_gone')];
+    expect(watchlistStreamFallback(items, new Set([949]))).toEqual(['s1_a', 's1_gone']);
   });
 });
