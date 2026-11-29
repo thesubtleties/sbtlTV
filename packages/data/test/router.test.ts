@@ -152,3 +152,17 @@ test('guideSearch refuses a query far longer than anyone types', () => {
   routeRendererMessage(db, { id: 1, type: 'guideSearch', query: 'x'.repeat(201), sourceIds: [], nowMs: 1, hideAdult: false }, (r) => replies.push(r), () => {});
   assert.equal(replies[0].ok, false);
 });
+
+test('jobs the user asked for are manual; hover prefetches are not', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  const calls: [SyncJob, { manual?: boolean } | undefined][] = [];
+  const enqueue = (job: SyncJob, opts?: { manual?: boolean }) => { calls.push([job, opts]); };
+  const send = () => {};
+  routeRendererMessage(db, { id: 1, type: 'syncNow', what: 'all', sourceId: 's1' }, send, enqueue);
+  routeRendererMessage(db, { id: 2, type: 'syncEpisodes', seriesId: 's1_5' }, send, enqueue);
+  routeRendererMessage(db, { id: 3, type: 'syncEpisodes', seriesId: 's1_6', prefetch: true }, send, enqueue);
+  routeRendererMessage(db, { id: 4, type: 'rematchEpg', sourceId: 's1' }, send, enqueue);
+  assert.deepEqual(calls.map(([j, o]) => [j.kind, o?.manual ?? false]), [
+    ['channels', true], ['vod', true], ['episodes', true], ['episodes', false], ['rematch', true],
+  ]);
+});
