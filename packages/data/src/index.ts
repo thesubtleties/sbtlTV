@@ -17,5 +17,6 @@ export * from './json-items.js';
 export * from './vod-lists.js';
 export * from './tmdb-store.js';
 export * from './tmdb-match.js';
+export * from './tmdb-prebuilt.js';
 export * from './guide-staging.js';
 export * from './sql.js';
