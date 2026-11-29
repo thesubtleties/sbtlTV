@@ -6,8 +6,8 @@
 import type { Db } from './platform.js';
 import type { TitleKind, TitlesMeta } from './tmdb-store.js';
 
-// Bump when the matcher's rules change (not normalizeTitle: that is TITLE_NORM_VERSION, already in the basis).
-export const MATCH_RULES_VERSION = 1;
+import { MATCH_RULES_VERSION } from './tmdb-match.js';
+export { MATCH_RULES_VERSION };
 export const MATCH_BASIS_PREFIX = 'tmdb_match_basis:';
 
 export function matchBasis(meta: TitlesMeta): string {
