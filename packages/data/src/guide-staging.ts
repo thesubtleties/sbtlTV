@@ -8,6 +8,7 @@
 import type { Db, Platform } from './platform.js';
 import type { EpgProgramInput } from './writes.js';
 import { rollbackQuietly } from './sql.js';
+import { VOD_STAGING_PREFIX } from './vod-staging.js';
 
 export const STAGING_BATCH = 5000;
 const PREFIX = 'guide-staging-';
@@ -73,7 +74,7 @@ export function openStaging(db: Db, platform: Platform, dir: string | null, sour
 export function sweepStagingFiles(platform: Platform, dir: string): number {
   let n = 0;
   for (const f of platform.files.list(dir)) {
-    if (f.startsWith(PREFIX)) { platform.files.remove(platform.files.join(dir, f)); n++; }
+    if (f.startsWith(PREFIX) || f.startsWith(VOD_STAGING_PREFIX)) { platform.files.remove(platform.files.join(dir, f)); n++; }
   }
   return n;
 }

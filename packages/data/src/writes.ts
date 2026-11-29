@@ -4,6 +4,7 @@ import { redact } from './redact.js';
 import { reindexGuide } from './schema.js';
 import { openStaging, type GuideStaging } from './guide-staging.js';
 import { rollbackQuietly } from './sql.js';
+import type { VodStaging } from './vod-staging.js';
 
 export interface EpgProgramInput { epg_channel_id: string; startMs: number; endMs: number; title: string; description: string }
 export interface EpgLinkInput { stream_id: string; epg_channel_id: string; confidence: string; strategy: string }
@@ -170,6 +171,54 @@ export function replaceVod(db: Db, sourceId: string, input: { movies: Movie[]; s
   });
 }
 
+// replaceVod over a staging file (vod-staging.ts): the same upserts, deletes and links, in one transaction, set-based.
+// A half that is not used (its fetch failed, or it came back empty while data exists) is not touched at all, which is
+// what re-applying its stored rows did.
+export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, opts: { useMovies: boolean; useSeries: boolean; categories: VodCategoryInput[]; nowMs: number }): DataTable[] {
+  const S = staging.alias;
+  return tx(db, () => {
+    if (opts.useMovies) {
+      db.prepare(`delete from vod_item_categories where item_id in (select stream_id from vod_movies where source_id = ?)`).run(sourceId);
+      db.prepare(`
+        insert into vod_movies(stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, added)
+        select stream_id, ?, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, ? from ${S}.movies where true order by seq
+        on conflict(stream_id) do update set name = excluded.name, title = excluded.title, year = excluded.year, stream_icon = excluded.stream_icon,
+          direct_url = excluded.direct_url,
+          plot = coalesce(nullif(excluded.plot, ''), vod_movies.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_movies."cast"),
+          director = coalesce(nullif(excluded.director, ''), vod_movies.director), genre = coalesce(nullif(excluded.genre, ''), vod_movies.genre),
+          release_date = coalesce(nullif(excluded.release_date, ''), vod_movies.release_date), duration = coalesce(excluded.duration, vod_movies.duration),
+          rating = coalesce(nullif(excluded.rating, ''), vod_movies.rating),
+          tmdb_id = coalesce(vod_movies.tmdb_id, excluded.tmdb_id)`).run(sourceId, opts.nowMs);
+      db.prepare(`delete from vod_movies where source_id = ? and stream_id not in (select stream_id from ${S}.movies)`).run(sourceId);
+      db.exec(`insert or ignore into vod_item_categories(item_id, item_type, category_id) select item_id, item_type, category_id from ${S}.links where item_type = 'movie'`);
+    }
+    if (opts.useSeries) {
+      db.prepare(`delete from vod_item_categories where item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId);
+      db.prepare(`
+        insert into vod_series(series_id, source_id, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, added)
+        select series_id, ?, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, ? from ${S}.series where true order by seq
+        on conflict(series_id) do update set name = excluded.name, title = excluded.title, year = excluded.year, cover = excluded.cover,
+          plot = coalesce(nullif(excluded.plot, ''), vod_series.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_series."cast"),
+          genre = coalesce(nullif(excluded.genre, ''), vod_series.genre), release_date = coalesce(nullif(excluded.release_date, ''), vod_series.release_date),
+          rating = coalesce(nullif(excluded.rating, ''), vod_series.rating),
+          tmdb_id = coalesce(vod_series.tmdb_id, excluded.tmdb_id)`).run(sourceId, opts.nowMs);
+      db.prepare(`delete from vod_episodes where series_id in (select series_id from vod_series where source_id = ? and series_id not in (select series_id from ${S}.series))`).run(sourceId);
+      db.prepare(`delete from vod_series where source_id = ? and series_id not in (select series_id from ${S}.series)`).run(sourceId);
+      db.exec(`insert or ignore into vod_item_categories(item_id, item_type, category_id) select item_id, item_type, category_id from ${S}.links where item_type = 'series'`);
+    }
+    db.prepare(`delete from vod_categories where source_id = ?`).run(sourceId);
+    const insC = db.prepare(`insert into vod_categories(source_id, category_id, name, type) values (?, ?, ?, ?)`);
+    for (const c of opts.categories) insC.run(sourceId, c.category_id, named(c.name), c.type);
+    const count = (sql: string) => (db.prepare(sql).get(sourceId) as { c: number }).c;
+    const movies = opts.useMovies ? staging.movies : count('select count(*) c from vod_movies where source_id = ?');
+    const series = opts.useSeries ? staging.series : count('select count(*) c from vod_series where source_id = ?');
+    db.prepare(`
+      insert into sources_meta(source_id, last_vod_sync, movie_count, series_count) values (?, ?, ?, ?)
+      on conflict(source_id) do update set last_vod_sync = excluded.last_vod_sync, movie_count = excluded.movie_count, series_count = excluded.series_count`)
+      .run(sourceId, opts.nowMs, movies, series);
+    return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'sources_meta'];
+  });
+}
 // Also stamps the series with when its list was fetched. Only the router reads that
 // column, so vod_series is not reported changed (that would re-query every series row).
 export function replaceEpisodes(db: Db, seriesId: string, episodes: Episode[], fetchedMs: number = Date.now()): DataTable[] {
