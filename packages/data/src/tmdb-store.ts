@@ -185,14 +185,14 @@ export interface EnsureOptions extends LoadOptions {
 // otherwise the cache repo is tried. When it can't be reached, a table with years is kept for up to 7 days (of any
 // version: stale good matches beat year-less ones), and a year-less table for a day. Only past that, or with no table
 // at all, is TMDB's own (year-less) export loaded; failing that too, whatever table there is still serves. With
-// preferCached (TV, after the prebuilt file failed or had nothing newer) a table with years within 7 days is kept
-// without trying the local build.
+// preferCached (TV, after the prebuilt file failed or had nothing new) a table with years of this build's normalisation
+// version within 7 days is kept without trying the local build.
 export async function ensureTitles(platform: Platform, db: Db, kind: TitleKind, sources: TitleSources, opts: EnsureOptions): Promise<'fresh' | 'loaded' | 'stale' | 'none'> {
   const meta = titlesMeta(db, kind);
   if (meta && isCurrent(meta) && isFresh(meta.loadedAt, opts.nowMs)) return 'fresh';
   const useCached = () => { opts.log(`TMDB match: using cached ${kind} titles from ${new Date(meta!.loadedAt).toISOString().slice(0, 10)}`); return 'stale' as const; };
   const keep = (m: TitlesMeta) => m.loadedAt > opts.nowMs || opts.nowMs - m.loadedAt < (m.origin === 'enriched' ? TMDB_STALE_MAX_MS : TMDB_MAX_AGE_MS);
-  if (opts.preferCached && meta && meta.origin === 'enriched' && keep(meta)) return useCached();
+  if (opts.preferCached && meta && isCurrent(meta) && keep(meta)) return useCached();
   const fail = (e: unknown) => opts.log(`TMDB match: ${kind} titles load failed: ${e instanceof Error ? e.message : String(e)}`);
   try { await loadTitles(platform, db, kind, sources.enriched, opts); return 'loaded'; } catch (e) { fail(e); }
   if (meta && keep(meta)) return useCached();

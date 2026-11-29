@@ -312,3 +312,23 @@ test('preferCached keeps an enriched table within 7 days instead of building loc
     expect(hits).toBe(1);
   } finally { close(); }
 });
+
+test('preferCached does not keep a table of another normalisation version: the local build runs, the old table stays the last resort', async () => {
+  const { db, opts } = setup();
+  const gz = gzipSync(enrichedLines([{ i: 1, t: 'Heat', y: 1995, p: 5 }]));
+  let up = true; let hits = 0;
+  const { url, close } = await serve({ '/m.gz': () => { hits++; return up ? gz : 503; } });
+  try {
+    const src = { enriched: { url: `${url}/m.gz`, origin: 'enriched' as const }, tmdb: { url: `${url}/t.gz`, origin: 'tmdb' as const } };
+    await loadTitles(P, db, 'movie', src.enriched, { ...opts, nowMs: 5 * DAY });
+    db.prepare('update meta set norm_version = ?').run(TITLE_NORM_VERSION + 1);
+    hits = 0;
+    expect(await ensureTitles(P, db, 'movie', src, { ...opts, nowMs: 8 * DAY, preferCached: true })).toBe('loaded');
+    expect(hits).toBe(1);
+    expect(titlesMeta(db, 'movie')?.normVersion).toBe(TITLE_NORM_VERSION);
+    // With the export unreachable, the other-version table still serves.
+    db.prepare('update meta set norm_version = ?').run(TITLE_NORM_VERSION + 1);
+    up = false;
+    expect(await ensureTitles(P, db, 'movie', src, { ...opts, nowMs: 9 * DAY, preferCached: true })).toBe('stale');
+  } finally { close(); }
+});
