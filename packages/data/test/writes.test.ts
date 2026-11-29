@@ -415,3 +415,28 @@ test('an id the provider lists twice under two names is not a rename when the li
   replaceVod(db, 's1', { movies: [m('d', 'EN - Heat'), m('d', '4K - Heat (2)'), m('e', 'A'), m('e', 'B')], series: [], categories: [] });
   expect((db.prepare("select match_attempted m from vod_movies where stream_id = 'd'").get() as { m: number }).m).toBe(0);
 });
+
+test('a row matched to a different TMDB id loses the old match\'s details (they are fetched again for the new one)', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into vod_movies(stream_id, source_id, name, direct_url, tmdb_id, plot, "cast", director, genre, backdrop_path, imdb_id, match_attempted) values
+    ('moved', 's1', 'Heat', 'u', 777, 'old plot', 'old cast', 'old dir', 'Drama', '/old.jpg', 'tt1', 0),
+    ('same', 's1', 'Heat', 'u', 949, 'p', 'c', 'd', 'g', '/b.jpg', 'tt2', 0),
+    ('miss', 's1', 'Heat', 'u', 778, 'p', 'c', 'd', 'g', '/b.jpg', 'tt3', 0),
+    ('first', 's1', 'Heat', 'u', null, 'provider plot', null, null, null, null, null, null)`);
+  db.exec(`insert into vod_series(series_id, source_id, name, tmdb_id, plot, "cast", genre, backdrop_path, match_attempted) values ('s', 's1', 'Lost', 1, 'p', 'c', 'g', '/b.jpg', 0)`);
+  applyTmdbMatches(db, 'movie', [
+    { id: 'moved', tmdb_id: 949, popularity: 5, matchAttemptedMs: 9 },
+    { id: 'same', tmdb_id: 949, popularity: 5, matchAttemptedMs: 9 },
+    { id: 'miss', matchAttemptedMs: 9 },
+    { id: 'first', tmdb_id: 949, popularity: 5, matchAttemptedMs: 9 },
+  ]);
+  applyTmdbMatches(db, 'series', [{ id: 's', tmdb_id: 4607, popularity: 3, matchAttemptedMs: 9 }]);
+  const rows = Object.fromEntries((db.prepare('select stream_id, tmdb_id, plot, "cast", director, genre, backdrop_path, imdb_id from vod_movies').all() as Record<string, unknown>[]).map((r) => [r.stream_id, [r.tmdb_id, r.plot, r.cast, r.director, r.genre, r.backdrop_path, r.imdb_id]]));
+  expect(rows).toEqual({
+    moved: [949, null, null, null, null, null, null],
+    same: [949, 'p', 'c', 'd', 'g', '/b.jpg', 'tt2'],
+    miss: [778, 'p', 'c', 'd', 'g', '/b.jpg', 'tt3'],
+    first: [949, 'provider plot', null, null, null, null, null],
+  });
+  expect({ ...(db.prepare('select tmdb_id, plot, "cast", genre, backdrop_path from vod_series').get() as object) }).toEqual({ tmdb_id: 4607, plot: null, cast: null, genre: null, backdrop_path: null });
+});

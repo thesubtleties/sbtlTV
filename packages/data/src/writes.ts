@@ -196,12 +196,18 @@ export function replaceEpisodes(db: Db, seriesId: string, episodes: Episode[], f
   });
 }
 
+// A row matched to a different TMDB id (a re-match after a rename) drops the old match's details: the plot, cast,
+// genre, director and backdrop fetched lazily for it. They are fetched again for the new id when the item is shown, and
+// the next VOD sync writes back whatever the provider itself supplies (its non-empty fields always win).
 export function applyTmdbMatches(db: Db, kind: 'movie' | 'series', matches: { id: string; tmdb_id?: number; popularity?: number; matchAttemptedMs: number }[]): DataTable[] {
   const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
   const key = kind === 'movie' ? 'stream_id' : 'series_id';
+  const details = ['plot', '"cast"', 'genre', 'backdrop_path', 'imdb_id', ...(kind === 'movie' ? ['director'] : [])];
+  const moved = '$id is not null and tmdb_id is not null and tmdb_id != $id';
   return tx(db, () => {
-    const up = db.prepare(`update ${table} set tmdb_id = coalesce(?, tmdb_id), popularity = coalesce(?, popularity), match_attempted = ? where ${key} = ?`);
-    for (const m of matches) up.run(m.tmdb_id ?? null, m.popularity ?? null, m.matchAttemptedMs, m.id);
+    const up = db.prepare(`update ${table} set ${details.map((c) => `${c} = case when ${moved} then null else ${c} end`).join(', ')},
+      tmdb_id = coalesce($id, tmdb_id), popularity = coalesce($popularity, popularity), match_attempted = $stamp where ${key} = $key`);
+    for (const m of matches) up.run({ $id: m.tmdb_id ?? null, $popularity: m.popularity ?? null, $stamp: m.matchAttemptedMs, $key: m.id });
     return [table];
   });
 }
