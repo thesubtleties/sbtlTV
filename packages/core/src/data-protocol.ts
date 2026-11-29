@@ -66,7 +66,8 @@ export type DataRequest =
   // auto: the app asked on its own (Continue Watching), not the user: it does not unpark a parked fetch.
   | { id: number; type: 'syncEpisodes'; seriesId: string; maxAgeMs?: number; prefetch?: boolean; auto?: boolean }
   | { id: number; type: 'rematchEpg'; sourceId: string }
-  | { id: number; type: 'updateVodDetails'; kind: 'movie' | 'series'; itemId: string; fields: VodDetailFields }
+  /** tmdbId: the id the details were fetched for; they are dropped if the row has since moved to another match. */
+  | { id: number; type: 'updateVodDetails'; kind: 'movie' | 'series'; itemId: string; fields: VodDetailFields; tmdbId?: number }
   | { id: number; type: 'importPlaylist'; sourceId: string; content: string }   // an M3U file the user picked
   | { id: number; type: 'clearAll' };
 

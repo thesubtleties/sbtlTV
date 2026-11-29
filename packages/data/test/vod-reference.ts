@@ -1,5 +1,7 @@
 // Today's replaceVod (writes.ts at a162a642), copied verbatim except the clock (nowMs), as the reference the staged
-// commit must match row for row (vod-staging.test.ts). Do not edit it to make a test pass.
+// commit must match row for row (vod-staging.test.ts). Do not edit it to make a test pass. One deliberate change since:
+// the match_attempted rename rule (Plan 4, match retries), done here independently: each id's last listing compared
+// with the stored row, one statement per id, before the upserts.
 import type { Movie, Series, DataTable } from '@sbtltv/core';
 import type { Db } from '../src/platform.js';
 import type { VodCategoryInput } from '../src/writes.js';
@@ -27,10 +29,20 @@ export function referenceReplaceVod(db: Db, sourceId: string, input: { movies: M
     // Category links go first, while the source's current items are still known:
     // a link left behind by a vanished movie would keep an emptied category visible.
     db.prepare(`delete from vod_item_categories where item_id in (select stream_id from vod_movies where source_id = ?) or item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId, sourceId);
-    // Enrichment columns (imdb_id, backdrop_path, popularity, match_attempted, added) are never
+    // Enrichment columns (imdb_id, backdrop_path, popularity, added) are never (match_attempted: see rename above)
     // overwritten here; the upsert only touches provider fields. A provider-supplied tmdb_id is
     // stored on insert and never replaces one already on the row. Descriptive fields the
     // provider leaves empty keep whatever is stored (the lazily fetched TMDB plot, cast, genre).
+    const rename = (table: string, key: string, items: { id: string; name: string; title: string | null; year: unknown }[]) => {
+      const last = new Map<string, (typeof items)[number]>();
+      for (const it of items) last.set(it.id, it);
+      const up = db.prepare(`update ${table} set match_attempted = case when tmdb_id is not null then 0 else null end
+        where ${key} = ? and source_id = ? and match_attempted is not null
+          and (cast(? as text) is not name or cast(? as text) is not title or cast(? as text) is not year)`);
+      for (const it of last.values()) up.run(it.id, sourceId, it.name, it.title, (it.year ?? null) as never);
+    };
+    rename('vod_movies', 'stream_id', input.movies.map((m) => ({ id: m.stream_id, name: named(m.name, m.title), title: m.title ?? null, year: m.year })));
+    rename('vod_series', 'series_id', input.series.map((x) => ({ id: x.series_id, name: named(x.name, x.title), title: x.title ?? null, year: x.year })));
     const upM = db.prepare(`
       insert into vod_movies(stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, added)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

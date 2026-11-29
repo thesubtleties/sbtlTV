@@ -27,7 +27,7 @@ async function syncGuide(c: StageContext, source: Source, channels: Channel[], p
 export async function runJob(c: StageContext, sources: Source[], job: SyncJob): Promise<void> {
   if (job.kind === 'deleteSource') { c.changed(deleteSource(c.db, job.sourceId), job.sourceId); return; }
   if (job.kind === 'clearAll') { c.changed(clearAll(c.db), null); return; }
-  if (job.kind === 'vodDetails') { c.changed(updateVodDetails(c.db, job.itemKind, job.itemId, job.fields), null); return; }
+  if (job.kind === 'vodDetails') { c.changed(updateVodDetails(c.db, job.itemKind, job.itemId, job.fields, job.tmdbId), null); return; }
   const source = sources.find((s) => s.id === job.sourceId);
   if (!source) {
     c.log('sync', `Job ${job.kind} for unknown source ${job.sourceId} skipped`);

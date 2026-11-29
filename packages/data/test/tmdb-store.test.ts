@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
 import { createServer } from 'node:http';
-import { mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { nodePlatform } from '../src/node/index.js';
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
-import { openTitles, titlesMeta, isFresh, loadTitles, loadTitlesFile, ensureTitles, titleSources, TMDB_MAX_AGE_MS, type LoadOptions, type TitleSource } from '../src/tmdb-store.js';
+import { openTitles, peekTitlesMeta, titlesMeta, isFresh, loadTitles, loadTitlesFile, ensureTitles, titleSources, TMDB_MAX_AGE_MS, type LoadOptions, type TitleSource } from '../src/tmdb-store.js';
 import type { Platform } from '../src/platform.js';
 
 const P = nodePlatform();
@@ -331,4 +331,35 @@ test('preferCached does not keep a table of another normalisation version: the l
     up = false;
     expect(await ensureTitles(P, db, 'movie', src, { ...opts, nowMs: 9 * DAY, preferCached: true })).toBe('stale');
   } finally { close(); }
+});
+
+test('peekTitlesMeta reads meta without creating, checking or changing the file', async () => {
+  const { dir } = setup();
+  const missing = path.join(dir, 'none.sqlite');
+  expect(peekTitlesMeta(P, missing, 'movie')).toBeNull();
+  expect(existsSync(missing)).toBe(false);
+  const { db, opts } = setup();
+  const gz = gzipSync(enrichedLines([{ i: 1, t: 'Heat', y: 1995, p: 5 }]));
+  const { url, close } = await serve({ '/m.gz': () => gz });
+  try { await loadTitles(P, db, 'movie', { url: `${url}/m.gz`, origin: 'enriched' }, opts); } finally { close(); }
+  const file = (db.prepare('pragma database_list').get() as { file: string }).file;
+  db.close();
+  const before = readFileSync(file); const mtime = statSync(file).mtimeMs;
+  expect(peekTitlesMeta(P, file, 'movie')).toEqual({ loadedAt: 10 * DAY, origin: 'enriched', normVersion: TITLE_NORM_VERSION });
+  expect(peekTitlesMeta(P, file, 'series')).toBeNull();
+  expect(readFileSync(file).equals(before)).toBe(true);
+  expect(statSync(file).mtimeMs).toBe(mtime);
+});
+
+test('peekTitlesMeta: an old file without norm_version reads as no version; a junk file reads as nothing and stays as it was', () => {
+  const { dir } = setup();
+  const old = path.join(dir, 'old.sqlite');
+  const o = P.openDb(old, { readOnly: false, busyTimeoutMs: 1000 });
+  o.exec("create table meta(kind text primary key, loaded_at integer not null, origin text not null); insert into meta values ('movie', 7, 'enriched')");
+  o.close();
+  expect(peekTitlesMeta(P, old, 'movie')).toEqual({ loadedAt: 7, origin: 'enriched', normVersion: null });
+  const junk = path.join(dir, 'junk.sqlite');
+  writeFileSync(junk, 'not a database at all');
+  expect(peekTitlesMeta(P, junk, 'movie')).toBeNull();
+  expect(readFileSync(junk, 'utf8')).toBe('not a database at all');
 });

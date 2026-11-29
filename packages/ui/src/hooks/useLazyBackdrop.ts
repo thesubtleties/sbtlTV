@@ -97,7 +97,7 @@ export function useLazyBackdrop(
 
           // Cache to DB
           if (backdropPath) {
-            await data.query({ type: 'updateVodDetails', kind: 'movie', itemId: item.stream_id, fields: { backdrop_path: backdropPath } });
+            await data.query({ type: 'updateVodDetails', kind: 'movie', itemId: item.stream_id, fields: { backdrop_path: backdropPath }, tmdbId: item.tmdb_id! });
           }
         } else {
           const details = await tmdbDetails(apiKey, 'series', item.tmdb_id!);
@@ -106,7 +106,7 @@ export function useLazyBackdrop(
 
           // Cache to DB
           if (backdropPath) {
-            await data.query({ type: 'updateVodDetails', kind: 'series', itemId: item.series_id, fields: { backdrop_path: backdropPath } });
+            await data.query({ type: 'updateVodDetails', kind: 'series', itemId: item.series_id, fields: { backdrop_path: backdropPath }, tmdbId: item.tmdb_id! });
           }
         }
 

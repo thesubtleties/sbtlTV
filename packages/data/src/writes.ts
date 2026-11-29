@@ -4,6 +4,7 @@ import { redact } from './redact.js';
 import { reindexGuide } from './schema.js';
 import { openStaging, type GuideStaging } from './guide-staging.js';
 import { named, rollbackQuietly } from './sql.js';
+import { MATCH_BASIS_PREFIX, matchBasisKeys } from './tmdb-retries.js';
 import type { VodStaging } from './vod-staging.js';
 
 export interface EpgProgramInput { epg_channel_id: string; startMs: number; endMs: number; title: string; description: string }
@@ -113,7 +114,11 @@ export function replaceEpg(db: Db, sourceId: string, epgSource: string, input: {
 // A VOD sync's staged lists (vod-staging.ts) applied in one transaction, set-based: the provider's fields are upserted,
 // rows it no longer lists are deleted (with a vanished series' episodes), and category links are rebuilt. A half that is
 // not used (its fetch failed, or it came back empty while data exists) is not touched at all.
-// Enrichment columns (imdb_id, backdrop_path, popularity, match_attempted, added) are never overwritten; a
+// A renamed or re-dated row (name, title or year changed) gets another TMDB match: an unmatched row is new again
+// (match_attempted null); a row our matcher matched keeps its id and is marked 0 ("retry, keep the id until a new
+// match"); a provider-supplied id (never stamped) is left alone. Compared with the id's LAST listing (what is stored),
+// not entry by entry: a provider listing one id twice under two names is not renamed on every sync.
+// Enrichment columns (imdb_id, backdrop_path, popularity, added) are never overwritten; a
 // provider-supplied tmdb_id is stored on insert and never replaces one already on the row; descriptive fields the
 // provider leaves empty keep what is stored (the lazily fetched TMDB plot, cast, genre).
 // `where true` lets SQLite parse an upsert after a SELECT; `order by seq` applies duplicates in list order (the last
@@ -126,6 +131,12 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
     if (opts.useMovies) {
       // item_type matters: a provider's movie and series ids can be equal (s1_1234 for both).
       db.prepare(`delete from vod_item_categories where item_type = 'movie' and item_id in (select stream_id from vod_movies where source_id = ?)`).run(sourceId);
+      // Before the upsert: a row whose last listing (the one that ends up stored) has another name, title or year.
+      db.prepare(`
+        update vod_movies set match_attempted = case when vod_movies.tmdb_id is not null then 0 else null end
+        from (select stream_id as id, name, title, year from ${S}.movies where seq in (select max(seq) from ${S}.movies group by stream_id)) f
+        where vod_movies.source_id = ? and vod_movies.stream_id = f.id and vod_movies.match_attempted is not null
+          and (cast(f.name as text) is not vod_movies.name or cast(f.title as text) is not vod_movies.title or cast(f.year as text) is not vod_movies.year)`).run(sourceId);
       db.prepare(`
         insert into vod_movies(stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, added)
         select stream_id, ?, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, ? from ${S}.movies where true order by seq
@@ -141,6 +152,12 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
     }
     if (opts.useSeries) {
       db.prepare(`delete from vod_item_categories where item_type = 'series' and item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId);
+      // Before the upsert: a row whose last listing (the one that ends up stored) has another name, title or year.
+      db.prepare(`
+        update vod_series set match_attempted = case when vod_series.tmdb_id is not null then 0 else null end
+        from (select series_id as id, name, title, year from ${S}.series where seq in (select max(seq) from ${S}.series group by series_id)) f
+        where vod_series.source_id = ? and vod_series.series_id = f.id and vod_series.match_attempted is not null
+          and (cast(f.name as text) is not vod_series.name or cast(f.title as text) is not vod_series.title or cast(f.year as text) is not vod_series.year)`).run(sourceId);
       db.prepare(`
         insert into vod_series(series_id, source_id, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, added)
         select series_id, ?, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, ? from ${S}.series where true order by seq
@@ -179,23 +196,31 @@ export function replaceEpisodes(db: Db, seriesId: string, episodes: Episode[], f
   });
 }
 
+// A row matched to a different TMDB id (a re-match after a rename) drops the old match's details: plot, cast, genre,
+// director, backdrop and imdb_id, whether TMDB or the provider supplied them. They are fetched again for the new id when the item is shown, and
+// the next VOD sync writes back whatever the provider itself supplies (its non-empty fields always win).
 export function applyTmdbMatches(db: Db, kind: 'movie' | 'series', matches: { id: string; tmdb_id?: number; popularity?: number; matchAttemptedMs: number }[]): DataTable[] {
   const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
   const key = kind === 'movie' ? 'stream_id' : 'series_id';
+  const details = ['plot', '"cast"', 'genre', 'backdrop_path', 'imdb_id', ...(kind === 'movie' ? ['director'] : [])];
+  const moved = '$id is not null and tmdb_id is not null and tmdb_id != $id';
   return tx(db, () => {
-    const up = db.prepare(`update ${table} set tmdb_id = coalesce(?, tmdb_id), popularity = coalesce(?, popularity), match_attempted = ? where ${key} = ?`);
-    for (const m of matches) up.run(m.tmdb_id ?? null, m.popularity ?? null, m.matchAttemptedMs, m.id);
+    const up = db.prepare(`update ${table} set ${details.map((c) => `${c} = case when ${moved} then null else ${c} end`).join(', ')},
+      tmdb_id = coalesce($id, tmdb_id), popularity = coalesce($popularity, popularity), match_attempted = $stamp where ${key} = $key`);
+    for (const m of matches) up.run({ $id: m.tmdb_id ?? null, $popularity: m.popularity ?? null, $stamp: m.matchAttemptedMs, $key: m.id });
     return [table];
   });
 }
 
 // Details fetched lazily from TMDB (plot, genre, cast, backdrop_path, and director for movies) fill empty columns only.
-export function updateVodDetails(db: Db, kind: 'movie' | 'series', itemId: string, fields: VodDetailFields): DataTable[] {
+// With tmdbId (the id they were fetched for) they are dropped when the row has since moved to another match: they
+// would otherwise stay on the new match for good (fill-empty never replaces them).
+export function updateVodDetails(db: Db, kind: 'movie' | 'series', itemId: string, fields: VodDetailFields, tmdbId?: number): DataTable[] {
   const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
   const key = kind === 'movie' ? 'stream_id' : 'series_id';
   const director = kind === 'movie' ? `, director = coalesce(nullif(director, ''), ?)` : '';
-  const params = [fields.plot ?? null, fields.genre ?? null, fields.cast ?? null, fields.backdrop_path ?? null, ...(kind === 'movie' ? [fields.director ?? null] : []), itemId];
-  db.prepare(`update ${table} set plot = coalesce(nullif(plot, ''), ?), genre = coalesce(nullif(genre, ''), ?), "cast" = coalesce(nullif("cast", ''), ?), backdrop_path = coalesce(nullif(backdrop_path, ''), ?)${director} where ${key} = ?`).run(...params);
+  const params = [fields.plot ?? null, fields.genre ?? null, fields.cast ?? null, fields.backdrop_path ?? null, ...(kind === 'movie' ? [fields.director ?? null] : []), itemId, ...(tmdbId !== undefined ? [tmdbId] : [])];
+  db.prepare(`update ${table} set plot = coalesce(nullif(plot, ''), ?), genre = coalesce(nullif(genre, ''), ?), "cast" = coalesce(nullif("cast", ''), ?), backdrop_path = coalesce(nullif(backdrop_path, ''), ?)${director} where ${key} = ?${tmdbId !== undefined ? ' and tmdb_id = ?' : ''}`).run(...params);
   return [table];
 }
 
@@ -216,6 +241,8 @@ export function deleteSource(db: Db, sourceId: string): DataTable[] {
     for (const t of ['vod_movies', 'vod_series', 'vod_categories', 'epg_programs', 'epg_links', 'channels', 'categories', 'sources_meta']) {
       db.prepare(`delete from ${t} where source_id = ?`).run(sourceId);
     }
+    // A source added again later starts its TMDB matching clean.
+    for (const k of matchBasisKeys(sourceId)) db.prepare('delete from meta where key = ?').run(k);
     reindexGuide(db);
     return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'epg_programs', 'epg_links', 'channels', 'categories', 'sources_meta'];
   });
@@ -224,6 +251,7 @@ export function deleteSource(db: Db, sourceId: string): DataTable[] {
 export function clearAll(db: Db): DataTable[] {
   return tx(db, () => {
     for (const t of ['vod_episodes', 'vod_item_categories', 'vod_movies', 'vod_series', 'vod_categories', 'epg_programs', 'epg_links', 'channel_categories', 'channels', 'categories', 'sources_meta']) db.exec(`delete from ${t}`);
+    db.prepare("delete from meta where key like ? escape '\\'").run(`${MATCH_BASIS_PREFIX.replace(/_/g, '\\_')}%`);
     reindexGuide(db);
     return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'epg_programs', 'epg_links', 'channels', 'categories', 'sources_meta'];
   });
