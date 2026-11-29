@@ -7,7 +7,7 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { checkProviderUrl, redactUrl } from '@sbtltv/core';
 import type { Db, Platform } from '../platform.js';
 
@@ -60,6 +60,12 @@ export function nodePlatform(): Platform {
       size: (p) => statSync(p).size,
       readHead: (p, n) => { const fd = openSync(p, 'r'); try { const b = Buffer.alloc(n); const got = readSync(fd, b, 0, n, 0); return new Uint8Array(b.subarray(0, got)); } finally { closeSync(fd); } },
       readText: (p, chunkBytes) => createReadStream(p, { encoding: 'utf-8', highWaterMark: chunkBytes }) as AsyncIterable<string>,
+      rename: (from, to) => fsp.rename(from, to),
+      sha256: async (p) => {
+        const h = createHash('sha256');
+        for await (const chunk of createReadStream(p)) h.update(chunk as Buffer);
+        return h.digest('hex');
+      },
     },
     net: {
       // The same request as local-adapter's guardedFetch(url, { cache: 'no-store' }), whose guard is

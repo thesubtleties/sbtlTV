@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -169,4 +170,24 @@ test('fetchToFile makes the same fetch call as guardedFetch(url, { cache: "no-st
     assert.deepEqual(inits[0], inits[1]);
     assert.deepEqual(inits[0], { cache: 'no-store', redirect: 'manual' });
   } finally { setUrlGuard(null); vi.unstubAllGlobals(); }
+});
+
+test('files.sha256 streams the file and returns lowercase hex', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sha-'));
+  const f = path.join(dir, 'f.bin');
+  const data = Buffer.alloc(3 * 1024 * 1024 + 7, 0xab); // more than one read chunk
+  writeFileSync(f, data);
+  expect(await p.files.sha256(f)).toBe(createHash('sha256').update(data).digest('hex'));
+});
+
+test('files.sha256 rejects for a missing file', async () => {
+  await expect(p.files.sha256('/nonexistent/sbtl-sha')).rejects.toThrow();
+});
+
+test('files.rename replaces an existing target', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ren-'));
+  writeFileSync(path.join(dir, 'a'), 'new'); writeFileSync(path.join(dir, 'b'), 'old');
+  await p.files.rename(path.join(dir, 'a'), path.join(dir, 'b'));
+  expect(readFileSync(path.join(dir, 'b'), 'utf8')).toBe('new');
+  expect(existsSync(path.join(dir, 'a'))).toBe(false);
 });

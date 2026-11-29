@@ -10,6 +10,9 @@ export interface StageContext {
   tempDir: string;
   /** The TMDB titles cache file (tmdb-titles.sqlite next to the data file); opened only while matching. */
   tmdbPath: string;
+  /** TV only: install the nightly prebuilt titles file before matching (tmdb-prebuilt.ts) and keep a table within
+   * 7 days over a local build. Desktop leaves it unset and builds the tables itself. */
+  prebuiltTitles?: { releasesUrl: string };
   /** Where guide and VOD syncs keep their scratch files (staging databases, downloaded lists): next to the data file. */
   stagingDir: string;
   allowLanSources: boolean;

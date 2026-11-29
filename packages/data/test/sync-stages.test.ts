@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import type { Source, DataTable, SyncProgress, Movie, Series, Category } from '@sbtltv/core';
+import { TITLE_NORM_VERSION, type Source, type DataTable, type SyncProgress, type Movie, type Series, type Category } from '@sbtltv/core';
 import { createSchema } from '../src/schema.js';
 import { nodePlatform } from '../src/node/index.js';
 import { openTitles } from '../src/tmdb-store.js';
@@ -218,7 +218,7 @@ function titlesCache(c: StageContext, loadedAt: number, origin = 'enriched') {
     insert into movie_titles values ('heat', 1, 1986, 99), ('heat', 949, 1995, 50);
     create table series_titles(norm text not null, id integer not null, year integer, popularity real not null);
     insert into series_titles values ('lost', 4607, 2004, 30);
-    insert into meta values ('movie', ${loadedAt}, '${origin}'), ('series', ${loadedAt}, '${origin}')`);
+    insert into meta(kind, loaded_at, origin, norm_version) values ('movie', ${loadedAt}, '${origin}', ${TITLE_NORM_VERSION}), ('series', ${loadedAt}, '${origin}', ${TITLE_NORM_VERSION})`);
   t.close();
 }
 
@@ -249,6 +249,45 @@ test('matchTmdb matches from a stale table while the cache repo is unreachable',
   assert.equal((db.prepare("select tmdb_id from vod_movies").get() as { tmdb_id: number }).tmdb_id, 949);
   assert.ok(logs.some((m) => m.startsWith('TMDB match: using cached movie titles')));
   assert.equal(progress.at(-1)?.state, 'finished');
+});
+
+test('matchTmdb with prebuiltTitles tries the prebuilt file before opening the cache, then keeps a table within 7 days instead of building locally', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, title, year, direct_url) values ('s1_m1', 's1', 'Heat (1995)', 'Heat', '1995', 'u')");
+  db.exec("insert into vod_series(series_id, source_id, name) values ('s1_sr1', 's1', 'Lost')");
+  const { c, progress } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now() - 3 * 24 * 60 * 60 * 1000);
+  c.prebuiltTitles = { releasesUrl: 'https://example.invalid/r' }; // the offline platform fails the manifest fetch
+  await matchTmdb(c, source);
+  assert.equal(logs.filter((m) => m === 'TMDB match: prebuilt titles unavailable: offline').length, 1, 'one prebuilt attempt per match');
+  assert.ok(logs.indexOf('TMDB match: prebuilt titles unavailable: offline') < logs.findIndex((m) => m.startsWith('TMDB match: using cached movie titles')));
+  assert.ok(logs.some((m) => m.startsWith('TMDB match: using cached series titles')));
+  assert.ok(!logs.some((m) => m.includes('titles load failed')), 'no local build attempted');
+  assert.equal((db.prepare("select tmdb_id from vod_movies").get() as { tmdb_id: number }).tmdb_id, 949);
+  assert.equal((db.prepare("select tmdb_id from vod_series").get() as { tmdb_id: number }).tmdb_id, 4607);
+  assert.equal(progress.at(-1)?.state, 'finished');
+});
+
+test('matchTmdb without prebuiltTitles never asks for the prebuilt file (desktop)', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, title, year, direct_url) values ('s1_m1', 's1', 'Heat (1995)', 'Heat', '1995', 'u')");
+  const { c } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now() - 3 * 24 * 60 * 60 * 1000);
+  await matchTmdb(c, source);
+  assert.ok(!logs.some((m) => m.includes('prebuilt')));
+  assert.ok(logs.some((m) => m === 'TMDB match: movie titles load failed: offline'), 'desktop still tries its local build');
+});
+
+test('matchTmdb with prebuiltTitles and nothing new to match never asks for the prebuilt file', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const { c } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  c.prebuiltTitles = { releasesUrl: 'https://example.invalid/r' };
+  c.platform = { ...c.platform, net: offline };
+  await matchTmdb(c, source);
+  assert.ok(!logs.some((m) => m.includes('prebuilt')));
 });
 
 test('matchTmdb with nothing new to match never opens the titles cache', async () => {

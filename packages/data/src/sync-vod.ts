@@ -2,6 +2,7 @@ import type { Source, Category, Movie, Series, Season } from '@sbtltv/core';
 import { extractMatchParams } from '@sbtltv/core';
 import type { XtreamClient } from '@sbtltv/local-adapter';
 import { openTitles, ensureTitles, titleSources } from './tmdb-store.js';
+import { ensurePrebuiltTitles } from './tmdb-prebuilt.js';
 import { titleMatcher } from './tmdb-match.js';
 import type { Db } from './platform.js';
 import type { StageContext } from './sync-channels.js';
@@ -110,7 +111,8 @@ export async function syncEpisodes(ctx: StageContext, source: Source, client: Pi
 
 // Matches rows that have never been attempted. match_attempted survives resyncs now
 // (the VOD commit leaves it alone), so this is incremental for real. Titles come from the on-disk cache
-// (tmdb-store.ts), opened only when there is something to match; ensureTitles decides when it reloads.
+// (tmdb-store.ts), opened only when there is something to match; ensureTitles decides when it reloads. On the TV
+// (prebuiltTitles) the nightly prebuilt file is installed first, while the cache is still closed.
 export async function matchTmdb(ctx: StageContext, source: Source): Promise<void> {
   ctx.progress({ sourceId: source.id, stage: 'tmdb', state: 'started' });
   let titles: Db | null = null;
@@ -121,9 +123,14 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
       const rows = ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and tmdb_id is null and match_attempted is null`).all(source.id) as { id: string; name: string; title: string | null; year: string | null }[];
       if (rows.length === 0) { ctx.log('vod', `TMDB match: no new ${kind} rows to match`); continue; }
       ctx.log('vod', `TMDB match: ${rows.length} new ${kind} rows`);
-      titles ??= openTitles(ctx.platform, ctx.tmdbPath, (m) => ctx.log('vod', m));
       const nowMs = Date.now();
-      const state = await ensureTitles(ctx.platform, titles, kind, titleSources(kind, nowMs), { tempDir: ctx.tempDir, allowLan: false, log: (m) => ctx.log('vod', m), nowMs });
+      const log = (m: string) => ctx.log('vod', m);
+      if (!titles) {
+        // The prebuilt file replaces the whole cache, so it goes in before the cache is opened.
+        if (ctx.prebuiltTitles) await ensurePrebuiltTitles(ctx.platform, ctx.tmdbPath, { releasesUrl: ctx.prebuiltTitles.releasesUrl, tempDir: ctx.tempDir, nowMs, log });
+        titles = openTitles(ctx.platform, ctx.tmdbPath, log);
+      }
+      const state = await ensureTitles(ctx.platform, titles, kind, titleSources(kind, nowMs), { tempDir: ctx.tempDir, allowLan: false, log, nowMs, preferCached: !!ctx.prebuiltTitles });
       if (state === 'none') throw new Error(`TMDB ${kind} titles unavailable`);
       const match = titleMatcher(titles, kind);
       let matched = 0;
