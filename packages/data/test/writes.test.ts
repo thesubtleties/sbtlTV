@@ -440,3 +440,25 @@ test('a row matched to a different TMDB id loses the old match\'s details (they 
   });
   expect({ ...(db.prepare('select tmdb_id, plot, "cast", genre, backdrop_path from vod_series').get() as object) }).toEqual({ tmdb_id: 4607, plot: null, cast: null, genre: null, backdrop_path: null });
 });
+
+test('a numeric year from the provider is not a rename on every sync', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const m = { stream_id: 'n', source_id: 's1', name: 'Heat', year: 1995 as unknown as string, stream_icon: '', category_ids: [], direct_url: 'u' } as Movie;
+  replaceVod(db, 's1', { movies: [m], series: [], categories: [] });
+  db.exec("update vod_movies set tmdb_id = 949, match_attempted = 5");
+  replaceVod(db, 's1', { movies: [m], series: [], categories: [] });
+  expect((db.prepare('select match_attempted m from vod_movies').get() as { m: number }).m).toBe(5);
+});
+
+test('series: the last listing decides, and a new year or title counts as a rename', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const s = (id: string, name: string, extra: Partial<Series> = {}) => ({ series_id: id, source_id: 's1', name, cover: '', category_ids: [], ...extra } as Series);
+  const list = [s('d', 'EN - Lost'), s('d', '4K - Lost'), s('y', 'Dark', { year: '2017' }), s('t', 'Lost')];
+  replaceVod(db, 's1', { movies: [], series: list, categories: [] });
+  db.exec("update vod_series set tmdb_id = 9, match_attempted = 5");
+  replaceVod(db, 's1', { movies: [], series: list, categories: [] });
+  const stamps = () => Object.fromEntries((db.prepare('select series_id, match_attempted m from vod_series').all() as { series_id: string; m: number }[]).map((r) => [r.series_id, r.m]));
+  expect(stamps()).toEqual({ d: 5, y: 5, t: 5 });
+  replaceVod(db, 's1', { movies: [], series: [s('d', 'EN - Lost'), s('d', '4K - Lost'), s('y', 'Dark', { year: '2018' }), s('t', 'Lost', { title: 'Lost' })], categories: [] });
+  expect(stamps()).toEqual({ d: 5, y: 0, t: 0 });
+});

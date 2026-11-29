@@ -141,7 +141,9 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
         meta = titles ? titlesMeta(titles, kind) : peekTitlesMeta(ctx.platform, ctx.tmdbPath, kind);
         if (!meta || !isCurrent(meta)) { log(`TMDB match: no new ${kind} rows to match`); continue; }
       }
-      const basis = meta ? matchBasis(meta) : null;
+      // Retries (and the basis they are judged by) need a current table: one without years (TMDB's own export) or of
+      // another normalisation version still matches the new rows, but unmatched rows wait for a proper table.
+      const basis = meta && isCurrent(meta) ? matchBasis(meta) : null;
       let retry: Row[] = [];
       if (basis !== null && basis !== readMatchBasis(ctx.db, source.id, kind)) {
         retry = ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and tmdb_id is null and match_attempted is not null and match_attempted != 0`).all(source.id) as Row[];
@@ -153,7 +155,7 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
         log(`TMDB match: no new ${kind} rows to match`);
         continue;
       }
-      if (fresh.length > 0) log(`TMDB match: ${fresh.length} new ${kind} rows`);
+      if (fresh.length > 0) log(`TMDB match: ${fresh.length} new or renamed ${kind} rows`);
       titles ??= openTitles(ctx.platform, ctx.tmdbPath, log);
       const match = titleMatcher(titles, kind);
       let matched = 0;
@@ -172,7 +174,7 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
       }
       // Only after every batch: a failure part-way keeps the old basis, so the retry happens again next time.
       if (basis !== null) saveMatchBasis(ctx.db, source.id, kind, basis);
-      log(`TMDB match: ${matched}/${rows.length} ${kind} rows matched (${fresh.length} new, ${retry.length} retried)`);
+      log(`TMDB match: ${matched}/${rows.length} ${kind} rows matched (${fresh.length} new or renamed, ${retry.length} retried)`);
     }
     ctx.progress({ sourceId: source.id, stage: 'tmdb', state: 'finished' });
   } catch (e) {

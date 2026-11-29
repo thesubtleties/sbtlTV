@@ -540,3 +540,46 @@ test('a retry that finds nothing reports no change', async () => {
   expect(changed).toEqual([]);
   expect((db.prepare("select match_attempted m from vod_movies").get() as { m: number }).m).toBeGreaterThan(5);
 });
+
+test('a fallback to a table without years (or of another version) matches the new rows but retries nothing and keeps the old basis', async () => {
+  const db = retryDb();
+  db.exec("insert into vod_movies(stream_id, source_id, name, direct_url) values ('s1_new', 's1', 'Lost', 'u')");
+  const { c } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now() - 3600_000, 'tmdb');          // year-less TMDB export, under a day old: kept as is
+  await matchTmdb(c, source);
+  expect(ids(db).s1_un).toBeNull();                         // not retried against the weaker table
+  expect(logs.some((m) => m.startsWith('TMDB match: retrying'))).toBe(false);
+  expect(readMatchBasis(db, 's1', 'movie')).toBeNull();     // the next current table still retries
+});
+
+
+test('a retry that fails part-way keeps the old basis, so it runs again next time', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const ins = db.prepare("insert into vod_movies(stream_id, source_id, name, direct_url, match_attempted) values (?, 's1', 'Heat', 'u', 5)");
+  for (let i = 0; i < 600; i++) ins.run(`s1_${String(i).padStart(3, '0')}`);
+  db.exec("create trigger boom before update on vod_movies when new.stream_id = 's1_550' begin select raise(abort, 'boom'); end");
+  const { c, progress } = ctx(db);
+  titlesCache(c, Date.now());
+  await matchTmdb(c, source);
+  expect(progress.at(-1)?.state).toBe('failed');
+  expect(readMatchBasis(db, 's1', 'movie')).toBeNull();
+});
+
+test('without new rows, a table on disk that is not fresh is used as it is (no load), and only when it is current', async () => {
+  const db = retryDb();
+  const { c } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now() - 2 * 24 * 60 * 60 * 1000);   // current, but not fresh: a load would be tried (and fail offline)
+  await matchTmdb(c, source);
+  expect(ids(db).s1_un).toBe(949);
+  expect(logs.some((m) => m.includes('titles load failed'))).toBe(false);
+  // Another normalisation version on disk: no retry until a current table is there.
+  const db2 = retryDb();
+  const c2 = ctx(db2).c;
+  titlesCache(c2, Date.now());
+  const t = openTitles(c2.platform, c2.tmdbPath, () => {}); t.prepare('update meta set norm_version = ?').run(TITLE_NORM_VERSION + 1); t.close();
+  await matchTmdb(c2, source);
+  expect(ids(db2).s1_un).toBeNull();
+  expect(readMatchBasis(db2, 's1', 'movie')).toBeNull();
+});
