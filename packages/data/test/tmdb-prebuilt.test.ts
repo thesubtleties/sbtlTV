@@ -79,17 +79,18 @@ const DAY = 24 * 60 * 60 * 1000;
 const BUILT = 100 * DAY;
 
 // A fake releases host: /r/latest/download/<manifest> and /r/download/<tag>/<asset>, logging every request.
-async function release(edit: (m: PrebuiltManifest, gz: Buffer) => { m?: PrebuiltManifest; gz?: Buffer } = () => ({})) {
-  const { outPath, rows } = await buildFixture(dir(), BUILT);
+async function release(edit: (m: PrebuiltManifest, gz: Buffer) => { m?: PrebuiltManifest; gz?: Buffer } = () => ({}), builtAt = BUILT) {
+  const { outPath, rows } = await buildFixture(dir(), builtAt);
   const raw = readFileSync(outPath);
   let gz: Buffer = gzipSync(raw);
-  let m: PrebuiltManifest = { format: 1, normVersion: TITLE_NORM_VERSION, builtAt: BUILT, tag: 'titles-x', asset: prebuiltAssetName(), sha256: createHash('sha256').update(raw).digest('hex'), bytes: raw.length, gzBytes: gz.length, rows };
+  let m: PrebuiltManifest = { format: 1, normVersion: TITLE_NORM_VERSION, builtAt, tag: 'titles-x', asset: prebuiltAssetName(), sha256: createHash('sha256').update(raw).digest('hex'), bytes: raw.length, gzBytes: gz.length, rows };
+  const served = `/r/download/${m.tag}/${m.asset}`;
   const e = edit(m, gz); m = e.m ?? m; gz = e.gz ?? gz;
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(req.url ?? '');
     if (req.url === `/r/latest/download/${prebuiltManifestName()}`) { res.writeHead(200); res.end(JSON.stringify(m)); return; }
-    if (req.url === `/r/download/${m.tag}/${m.asset}`) { res.writeHead(200); res.end(gz); return; }
+    if (req.url === served) { res.writeHead(200); res.end(gz); return; }
     res.writeHead(404); res.end();
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
@@ -142,23 +143,24 @@ test('a manifest not newer than the local table is skipped without downloading t
 });
 
 test.each([
-  ['a checksum mismatch', (m: PrebuiltManifest) => ({ m: { ...m, sha256: 'b'.repeat(64) } })],
-  ['a truncated gzip', (_m: PrebuiltManifest, gz: Buffer) => ({ gz: gz.subarray(0, gz.length >> 1) })],
-  ['another normalisation version', (m: PrebuiltManifest) => ({ m: { ...m, normVersion: TITLE_NORM_VERSION + 1 } })],
-  ['rows that disagree with the file', (m: PrebuiltManifest) => ({ m: { ...m, rows: { movie: 99, series: 1 } } })],
-  ['a file bigger than the manifest says', (m: PrebuiltManifest) => ({ m: { ...m, bytes: m.bytes - 1 } })],
-  ['a download bigger than the manifest says', (m: PrebuiltManifest) => ({ m: { ...m, gzBytes: m.gzBytes - 1 } })],
-  ['a missing asset', (m: PrebuiltManifest) => ({ m: { ...m, asset: 'gone.sqlite.gz' } })],
-])('%s leaves the old file untouched and no temp files', async (_why, edit) => {
+  ['a checksum mismatch', (m: PrebuiltManifest) => ({ m: { ...m, sha256: 'b'.repeat(64) } }), /checksum mismatch/],
+  ['a truncated gzip', (_m: PrebuiltManifest, gz: Buffer) => ({ gz: gz.subarray(0, gz.length >> 1) }), /unexpected end of file/],
+  ['another normalisation version', (m: PrebuiltManifest) => ({ m: { ...m, normVersion: TITLE_NORM_VERSION + 1 } }), /prebuilt titles are version/],
+  ['rows that disagree with the file', (m: PrebuiltManifest) => ({ m: { ...m, rows: { movie: 99, series: 1 } } }), /movie rows 2 != 99/],
+  ['a file bigger than the manifest says', (m: PrebuiltManifest) => ({ m: { ...m, bytes: m.bytes - 1 } }), /decompression exceeds/],
+  ['a download bigger than the manifest says', (m: PrebuiltManifest) => ({ m: { ...m, gzBytes: m.gzBytes - 1 } }), /download exceeds/],
+  ['a missing asset', (m: PrebuiltManifest) => ({ m: { ...m, asset: 'gone.sqlite.gz' } }), /HTTP 404/],
+])('%s leaves the old file untouched and no temp files', async (_why, edit, reason) => {
   const t = target();
   // An old, good table first.
   const good = await release();
   expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: good.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} })).toBe('installed');
   good.close();
   const before = dump(t.file);
-  const r = await release((m, gz) => { const e: { m?: PrebuiltManifest; gz?: Buffer } = edit(m, gz); return { ...e, m: { ...(e.m ?? m), builtAt: BUILT + DAY } }; });
+  const r = await release(edit, BUILT + DAY);
   try {
     expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 2 * DAY, log: (m) => t.logs.push(m) })).toBe('unavailable');
+    expect(t.logs.at(-1)).toMatch(reason);
     expect(dump(t.file)).toEqual(before);
     expect(readdirSync(t.tempDir)).toEqual([]);
     expect(readdirSync(t.d)).toEqual(['tmdb-titles.sqlite']);
