@@ -31,6 +31,10 @@ export interface Files {
   /** The file as UTF-8 text, in chunks of about `chunkBytes`. A character split across a chunk boundary must arrive
    * whole in one chunk (a streaming decoder); the XMLTV parser only joins strings and can't repair a broken one. */
   readText(p: string, chunkBytes: number): AsyncIterable<string>;
+  /** Replaces `to` with `from` (both in the same folder); atomic where the system allows. */
+  rename(from: string, to: string): Promise<void>;
+  /** The file's SHA-256 as lowercase hex, read in chunks (never held whole). Rejects when the file can't be read. */
+  sha256(p: string): Promise<string>;
 }
 export interface Net {
   /** Streams a URL to `dest`: identity encoding, no-cache, LAN guard on every hop, at most 5 redirects, `maxBytes` cap
