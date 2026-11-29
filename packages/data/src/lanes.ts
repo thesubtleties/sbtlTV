@@ -22,7 +22,7 @@ export interface LaneHooks {
 export interface EnqueueOptions { manual?: boolean }
 
 // Until the coordinator hands over its store: today's behaviour, never park.
-const noStrikes: StrikeStore = { started() {}, finished() {}, abandon() {}, crashed: () => 0, isParked: () => false, unpark() {}, recoverInterrupted: () => [], close() {} };
+const noStrikes: StrikeStore = { started() {}, finished() {}, abandon() {}, crashed: () => 0, isParked: () => false, listParked: () => [], unpark() {}, recoverInterrupted: () => [], close() {} };
 
 // A hover prefetch still waiting after this is dropped: the user has moved on,
 // and a backed-up lane should not reach the provider for cards left long ago.

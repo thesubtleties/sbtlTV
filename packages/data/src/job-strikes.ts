@@ -29,6 +29,8 @@ export interface StrikeStore {
   /** The job's worker died: one more strike. Returns the strikes in a row now. */
   crashed(key: string): number;
   isParked(key: string): boolean;
+  /** Every parked job, sorted (start-up reports them all: a park is not silent across runs). */
+  listParked(): string[];
   unpark(key: string): void;
   /** At start-up: jobs still marked running died with the process. Each gets a strike; returns their keys. */
   recoverInterrupted(): string[];
@@ -44,6 +46,7 @@ export function memoryStrikes(): StrikeStore {
     abandon: (k) => { const r = rows.get(k); if (r) r.inFlight = false; },
     crashed: (k) => { const r = row(k); r.inFlight = false; r.strikes++; return r.strikes; },
     isParked: (k) => (rows.get(k)?.strikes ?? 0) >= STRIKES_TO_PARK,
+    listParked: () => [...rows].filter(([, r]) => r.strikes >= STRIKES_TO_PARK).map(([k]) => k).sort(),
     unpark: (k) => { rows.delete(k); },
     recoverInterrupted: () => {
       const out: string[] = [];
@@ -66,6 +69,9 @@ class FileStrikes implements StrikeStore {
   isParked(k: string): boolean {
     const r = this.db.prepare('select strikes from job_strikes where key = ?').get(k) as { strikes: number } | undefined;
     return (r?.strikes ?? 0) >= STRIKES_TO_PARK;
+  }
+  listParked(): string[] {
+    return (this.db.prepare('select key from job_strikes where strikes >= ? order by key').all(STRIKES_TO_PARK) as { key: string }[]).map((r) => r.key);
   }
   unpark(k: string): void { this.finished(k); }
   recoverInterrupted(): string[] {
@@ -112,7 +118,7 @@ function guarded(inner: StrikeStore, log: Log): StrikeStore {
   };
   return {
     started: (k) => call((s) => s.started(k)), finished: (k) => call((s) => s.finished(k)), abandon: (k) => call((s) => s.abandon(k)),
-    crashed: (k) => call((s) => s.crashed(k)), isParked: (k) => call((s) => s.isParked(k)), unpark: (k) => call((s) => s.unpark(k)),
+    crashed: (k) => call((s) => s.crashed(k)), isParked: (k) => call((s) => s.isParked(k)), listParked: () => call((s) => s.listParked()), unpark: (k) => call((s) => s.unpark(k)),
     recoverInterrupted: () => call((s) => s.recoverInterrupted()), close: () => call((s) => s.close()),
   };
 }

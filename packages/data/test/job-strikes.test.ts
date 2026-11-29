@@ -36,6 +36,16 @@ for (const [name, make] of [['memory', () => memoryStrikes()], ['file', () => op
     s.close();
   });
 
+  test(`${name}: listParked names only parked jobs`, () => {
+    const s = make();
+    s.started('vod:a'); s.crashed('vod:a'); s.started('vod:a'); s.crashed('vod:a');   // parked
+    s.started('channels:a'); s.crashed('channels:a');                                // one strike: not parked
+    assert.deepEqual(s.listParked(), ['vod:a']);
+    s.unpark('vod:a');
+    assert.deepEqual(s.listParked(), []);
+    s.close();
+  });
+
   test(`${name}: abandon clears the running mark without a strike`, () => {
     const s = make();
     s.started('vod:a'); s.abandon('vod:a');

@@ -198,9 +198,12 @@ parent.on('message', (e) => {
       try { sweepStagingFiles(platform, path.dirname(dbPath)); } catch (e) { log('data', `staging sweep failed: ${e instanceof Error ? e.message : String(e)}`); }
       // Strikes live next to the data file in their own small file (never waits behind a sync transaction).
       strikes = openStrikeStore(platform, path.join(path.dirname(dbPath), 'job-state.sqlite'), m.appVersion, (msg) => log('data', msg));
-      for (const key of strikes.recoverInterrupted()) {
-        log('data', `job ${key} was running when the data process stopped`);
-        const progress = strikes.isParked(key) ? parkedProgressForKey(key) : null;
+      for (const key of strikes.recoverInterrupted()) log('data', `job ${key} was running when the data process stopped`);
+      // Every parked job is reported on every start, not only the one parked just now: otherwise a source whose sync
+      // stopped retrying goes quiet after one toast while its guide ages.
+      for (const key of strikes.listParked()) {
+        log('data', `job ${key} is parked after crashing twice; waiting for a manual sync or an app update`);
+        const progress = parkedProgressForKey(key);
         if (progress) { startupParked.push(progress); tell({ type: 'sync', progress }); }
       }
       lanes.useStrikes(strikes);
