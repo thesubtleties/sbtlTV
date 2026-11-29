@@ -1,9 +1,10 @@
 import type { Db, Platform } from './platform.js';
-import type { Category, Channel, Movie, Series, Episode, DataTable, VodDetailFields } from '@sbtltv/core';
+import type { Category, Channel, Episode, DataTable, VodDetailFields } from '@sbtltv/core';
 import { redact } from './redact.js';
 import { reindexGuide } from './schema.js';
 import { openStaging, type GuideStaging } from './guide-staging.js';
-import { rollbackQuietly } from './sql.js';
+import { named, rollbackQuietly } from './sql.js';
+import type { VodStaging } from './vod-staging.js';
 
 export interface EpgProgramInput { epg_channel_id: string; startMs: number; endMs: number; title: string; description: string }
 export interface EpgLinkInput { stream_id: string; epg_channel_id: string; confidence: string; strategy: string }
@@ -26,15 +27,6 @@ function tx<T>(db: Db, fn: () => T): T {
 const j = (ids: readonly string[]) => JSON.stringify(ids);
 const b = (v: boolean | undefined) => (v ? 1 : 0);
 
-// Providers occasionally send an entry without a name (Xtream returns null).
-// Every name column is NOT NULL, so one such row used to abort the whole sync,
-// retried and failed every few minutes; store it with an empty name instead.
-// Any value the provider did send is kept as text (some panels send numeric
-// names such as 24, which SQLite used to store as '24').
-const named = (...candidates: Array<string | number | null | undefined>): string => {
-  const value = candidates.find((candidate) => candidate !== null && candidate !== undefined);
-  return value === undefined ? '' : String(value);
-};
 
 /**
  * Some providers list a stream once per category it is in, and a category more than
@@ -118,55 +110,60 @@ export function replaceEpg(db: Db, sourceId: string, epgSource: string, input: {
   }
 }
 
-export function replaceVod(db: Db, sourceId: string, input: { movies: Movie[]; series: Series[]; categories: VodCategoryInput[] }): DataTable[] {
+// A VOD sync's staged lists (vod-staging.ts) applied in one transaction, set-based: the provider's fields are upserted,
+// rows it no longer lists are deleted (with a vanished series' episodes), and category links are rebuilt. A half that is
+// not used (its fetch failed, or it came back empty while data exists) is not touched at all.
+// Enrichment columns (imdb_id, backdrop_path, popularity, match_attempted, added) are never overwritten; a
+// provider-supplied tmdb_id is stored on insert and never replaces one already on the row; descriptive fields the
+// provider leaves empty keep what is stored (the lazily fetched TMDB plot, cast, genre).
+// `where true` lets SQLite parse an upsert after a SELECT; `order by seq` applies duplicates in list order (the last
+// one wins, as one upsert per item did).
+export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, opts: { useMovies: boolean; useSeries: boolean; categories: VodCategoryInput[]; nowMs: number }): { tables: DataTable[]; removedMovies: number } {
+  const S = staging.alias;
+  staging.flush();   // an item still buffered would otherwise count as gone (and its row be deleted)
   return tx(db, () => {
-    // Category links go first, while the source's current items are still known:
-    // a link left behind by a vanished movie would keep an emptied category visible.
-    db.prepare(`delete from vod_item_categories where item_id in (select stream_id from vod_movies where source_id = ?) or item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId, sourceId);
-    // Enrichment columns (imdb_id, backdrop_path, popularity, match_attempted, added) are never
-    // overwritten here; the upsert only touches provider fields. A provider-supplied tmdb_id is
-    // stored on insert and never replaces one already on the row. Descriptive fields the
-    // provider leaves empty keep whatever is stored (the lazily fetched TMDB plot, cast, genre).
-    const upM = db.prepare(`
-      insert into vod_movies(stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, added)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      on conflict(stream_id) do update set name = excluded.name, title = excluded.title, year = excluded.year, stream_icon = excluded.stream_icon,
-        direct_url = excluded.direct_url,
-        plot = coalesce(nullif(excluded.plot, ''), vod_movies.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_movies."cast"),
-        director = coalesce(nullif(excluded.director, ''), vod_movies.director), genre = coalesce(nullif(excluded.genre, ''), vod_movies.genre),
-        release_date = coalesce(nullif(excluded.release_date, ''), vod_movies.release_date), duration = coalesce(excluded.duration, vod_movies.duration),
-        rating = coalesce(nullif(excluded.rating, ''), vod_movies.rating),
-        tmdb_id = coalesce(vod_movies.tmdb_id, excluded.tmdb_id)`);
-    const now = Date.now();
-    for (const m of input.movies) upM.run(m.stream_id, sourceId, named(m.name, m.title), m.title ?? null, m.year ?? null, m.stream_icon ?? '', m.direct_url, m.plot ?? null, m.cast ?? null, m.director ?? null, m.genre ?? null, m.release_date ?? null, m.duration ?? null, m.rating ?? null, m.tmdb_id ?? null, now);
-    db.prepare(`delete from vod_movies where source_id = ? and stream_id not in (select value from json_each(?))`).run(sourceId, j(input.movies.map((m) => m.stream_id)));
-
-    const upS = db.prepare(`
-      insert into vod_series(series_id, source_id, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, added)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      on conflict(series_id) do update set name = excluded.name, title = excluded.title, year = excluded.year, cover = excluded.cover,
-        plot = coalesce(nullif(excluded.plot, ''), vod_series.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_series."cast"),
-        genre = coalesce(nullif(excluded.genre, ''), vod_series.genre), release_date = coalesce(nullif(excluded.release_date, ''), vod_series.release_date),
-        rating = coalesce(nullif(excluded.rating, ''), vod_series.rating),
-        tmdb_id = coalesce(vod_series.tmdb_id, excluded.tmdb_id)`);
-    for (const s of input.series) upS.run(s.series_id, sourceId, named(s.name, s.title), s.title ?? null, s.year ?? null, s.cover ?? '', s.plot ?? null, s.cast ?? null, s.genre ?? null, s.release_date ?? null, s.rating ?? null, s.tmdb_id ?? null, now);
-    const keepSeries = j(input.series.map((s) => s.series_id));
-    db.prepare(`delete from vod_episodes where series_id in (select series_id from vod_series where source_id = ? and series_id not in (select value from json_each(?)))`).run(sourceId, keepSeries);
-    db.prepare(`delete from vod_series where source_id = ? and series_id not in (select value from json_each(?))`).run(sourceId, keepSeries);
-
-    const insIC = db.prepare(`insert or ignore into vod_item_categories(item_id, item_type, category_id) values (?, ?, ?)`);
-    for (const m of input.movies) for (const c of m.category_ids) insIC.run(m.stream_id, 'movie', c);
-    for (const s of input.series) for (const c of s.category_ids) insIC.run(s.series_id, 'series', c);
-
+    let removedMovies = 0;
+    if (opts.useMovies) {
+      // item_type matters: a provider's movie and series ids can be equal (s1_1234 for both).
+      db.prepare(`delete from vod_item_categories where item_type = 'movie' and item_id in (select stream_id from vod_movies where source_id = ?)`).run(sourceId);
+      db.prepare(`
+        insert into vod_movies(stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, added)
+        select stream_id, ?, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, ? from ${S}.movies where true order by seq
+        on conflict(stream_id) do update set name = excluded.name, title = excluded.title, year = excluded.year, stream_icon = excluded.stream_icon,
+          direct_url = excluded.direct_url,
+          plot = coalesce(nullif(excluded.plot, ''), vod_movies.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_movies."cast"),
+          director = coalesce(nullif(excluded.director, ''), vod_movies.director), genre = coalesce(nullif(excluded.genre, ''), vod_movies.genre),
+          release_date = coalesce(nullif(excluded.release_date, ''), vod_movies.release_date), duration = coalesce(excluded.duration, vod_movies.duration),
+          rating = coalesce(nullif(excluded.rating, ''), vod_movies.rating),
+          tmdb_id = coalesce(vod_movies.tmdb_id, excluded.tmdb_id)`).run(sourceId, opts.nowMs);
+      removedMovies = Number(db.prepare(`delete from vod_movies where source_id = ? and stream_id not in (select stream_id from ${S}.movies)`).run(sourceId).changes);
+      db.exec(`insert or ignore into vod_item_categories(item_id, item_type, category_id) select item_id, item_type, category_id from ${S}.links where item_type = 'movie'`);
+    }
+    if (opts.useSeries) {
+      db.prepare(`delete from vod_item_categories where item_type = 'series' and item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId);
+      db.prepare(`
+        insert into vod_series(series_id, source_id, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, added)
+        select series_id, ?, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, ? from ${S}.series where true order by seq
+        on conflict(series_id) do update set name = excluded.name, title = excluded.title, year = excluded.year, cover = excluded.cover,
+          plot = coalesce(nullif(excluded.plot, ''), vod_series.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_series."cast"),
+          genre = coalesce(nullif(excluded.genre, ''), vod_series.genre), release_date = coalesce(nullif(excluded.release_date, ''), vod_series.release_date),
+          rating = coalesce(nullif(excluded.rating, ''), vod_series.rating),
+          tmdb_id = coalesce(vod_series.tmdb_id, excluded.tmdb_id)`).run(sourceId, opts.nowMs);
+      db.prepare(`delete from vod_episodes where series_id in (select series_id from vod_series where source_id = ? and series_id not in (select series_id from ${S}.series))`).run(sourceId);
+      db.prepare(`delete from vod_series where source_id = ? and series_id not in (select series_id from ${S}.series)`).run(sourceId);
+      db.exec(`insert or ignore into vod_item_categories(item_id, item_type, category_id) select item_id, item_type, category_id from ${S}.links where item_type = 'series'`);
+    }
     db.prepare(`delete from vod_categories where source_id = ?`).run(sourceId);
     const insC = db.prepare(`insert into vod_categories(source_id, category_id, name, type) values (?, ?, ?, ?)`);
-    for (const c of input.categories) insC.run(sourceId, c.category_id, named(c.name), c.type);
-
+    for (const c of opts.categories) insC.run(sourceId, c.category_id, named(c.name), c.type);
+    const count = (sql: string) => (db.prepare(sql).get(sourceId) as { c: number }).c;
+    const movies = opts.useMovies ? staging.movies : count('select count(*) c from vod_movies where source_id = ?');
+    const series = opts.useSeries ? staging.series : count('select count(*) c from vod_series where source_id = ?');
     db.prepare(`
       insert into sources_meta(source_id, last_vod_sync, movie_count, series_count) values (?, ?, ?, ?)
       on conflict(source_id) do update set last_vod_sync = excluded.last_vod_sync, movie_count = excluded.movie_count, series_count = excluded.series_count`)
-      .run(sourceId, now, input.movies.length, input.series.length);
-    return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'sources_meta'];
+      .run(sourceId, opts.nowMs, movies, series);
+    return { tables: ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'sources_meta'], removedMovies };
   });
 }
 

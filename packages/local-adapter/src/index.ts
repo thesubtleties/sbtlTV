@@ -13,6 +13,8 @@ export type {
   XtreamServerInfo,
   XtreamUserInfo,
   XtreamAuthResponse,
+  XtreamVodStream,
+  XtreamSeries,
 } from './xtream-client';
 
 // Node-side URL guard (installed by the data process)

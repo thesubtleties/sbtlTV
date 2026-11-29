@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { seedFixture } from './fixtures.js';
 import { openStaging } from '../src/guide-staging.js';
 import { runQuery } from '../src/queries.js';
-import { commitStagedEpg, replaceChannels, replaceEpg, replaceVod, replaceEpisodes, applyTmdbMatches, updateVodDetails, deleteSource, clearAll, setSourceError } from '../src/writes.js';
+import { commitStagedEpg, commitStagedVod, replaceChannels, replaceEpg, replaceEpisodes, applyTmdbMatches, updateVodDetails, deleteSource, clearAll, setSourceError } from '../src/writes.js';
 
 const count = (db: DatabaseSync, sql: string) => (db.prepare(sql).get() as { c: number }).c;
 
@@ -165,6 +165,20 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db.js';
 import { nodePlatform } from '../src/node/index.js';
+import { openVodStaging } from '../src/vod-staging.js';
+import type { Movie, Series } from '@sbtltv/core';
+import type { VodCategoryInput } from '../src/writes.js';
+
+// What syncVod now does with full lists: stage them, then commit (replaceVod's behaviour, pinned by these tests).
+function replaceVod(db: DatabaseSync, sourceId: string, input: { movies: Movie[]; series: Series[]; categories: VodCategoryInput[] }) {
+  const st = openVodStaging(db, nodePlatform(), null);
+  try {
+    for (const m of input.movies) st.addMovie(m);
+    for (const x of input.series) st.addSeries(x);
+    st.flush();
+    return commitStagedVod(db, sourceId, st, { useMovies: true, useSeries: true, categories: input.categories, nowMs: Date.now() }).tables;
+  } finally { st.discard(); }
+}
 
 test('a reader on a second connection sees the old rows until the writer commits', () => {
   const p = path.join(mkdtempSync(path.join(tmpdir(), 'sbtltv-atomic-')), 'data.sqlite');
