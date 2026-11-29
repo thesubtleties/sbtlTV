@@ -28,7 +28,7 @@ test('rows of a source that is no longer set up are found; an empty source list 
   expect(deletedSourceIds(db, [])).toEqual([]);
 });
 
-import { PARKED_MESSAGE, PARKED_EPISODES_MESSAGE, parkedProgress, parkedProgressForKey, parkedReports, recoverStrikes, changedSourceIds } from '../src/coordinator.js';
+import { PARKED_MESSAGE, PARKED_EPISODES_MESSAGE, parkedProgress, parkedProgressForKey, parkedReports, recoverStrikes, changedSourceIds, orphanStrikeSources } from '../src/coordinator.js';
 import { memoryStrikes } from '../src/job-strikes.js';
 
 test('a parked job is reported as a failed stage with the parked message', () => {
@@ -70,4 +70,10 @@ test('changedSourceIds names sources whose settings changed, not new or removed 
   expect(changedSourceIds([a, b], [{ ...(a as object), url: 'u9' } as never, b])).toEqual(['a']);
   expect(changedSourceIds([a], [a, b])).toEqual([]);
   expect(changedSourceIds([a, b], [b])).toEqual([]);
+});
+
+test('strikes of sources that are no longer configured are orphans; an empty source list orphans nothing', () => {
+  const s = parkedStore(['vod:s1', 'vod:gone', 'episodes:gone_3']);
+  expect(orphanStrikeSources(s, ['s1'])).toEqual(['gone']);
+  expect(orphanStrikeSources(s, [])).toEqual([]);
 });

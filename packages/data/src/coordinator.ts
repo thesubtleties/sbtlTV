@@ -49,6 +49,16 @@ export function parkedReports(store: StrikeStore, configuredSourceIds: string[])
     .map(parkedProgress).filter((p): p is SyncProgress => p !== null);
 }
 
+// Sources with parked jobs that are no longer configured (deleted while the app was closed, with no rows left to
+// reconcile). Nothing when no sources are handed over, so a transient empty list never clears anything.
+export function orphanStrikeSources(store: StrikeStore, configuredSourceIds: string[]): string[] {
+  if (configuredSourceIds.length === 0) return [];
+  const ids = new Set(configuredSourceIds);
+  const out = new Set<string>();
+  for (const key of store.listParked()) { const j = jobFromKey(key); if (j && !ids.has(j.sourceId)) out.add(j.sourceId); }
+  return [...out].sort();
+}
+
 // Start-up: a job still marked running died with the process (job-strikes.ts recoverInterrupted).
 export function recoverStrikes(store: StrikeStore, log: (message: string) => void): void {
   for (const key of store.recoverInterrupted()) log(`job ${key} was running when the data process stopped`);

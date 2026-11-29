@@ -12,7 +12,7 @@ import type { MessagePortMain } from 'electron';
 import type { Source, DataSettings, DataEvent, DataTable, ControlMessage, ControlReply, SyncProgress } from '@sbtltv/core';
 
 import { openDatabase, sweepStagingFiles, routeRendererMessage, JobLanes, dueJobs, deletedSourceIds, workerStoppedProgress,
-  openStrikeStore, parkedProgress, parkedReports, recoverStrikes, changedSourceIds, jobKey, type Db, type LaneName, type SyncJob, type EnqueueOptions, type StrikeStore } from '@sbtltv/data';
+  openStrikeStore, parkedProgress, parkedReports, recoverStrikes, changedSourceIds, orphanStrikeSources, jobKey, type Db, type LaneName, type SyncJob, type EnqueueOptions, type StrikeStore } from '@sbtltv/data';
 import { nodePlatform } from '@sbtltv/data/node';
 import { needsLogin } from '@sbtltv/core';
 
@@ -88,6 +88,7 @@ function scheduleDue(): void {
 function reconcileSources(): void {
   if (!db) return;
   for (const id of deletedSourceIds(db, sources)) { log('data', `removing rows of deleted source ${id}`); forgetSource(id); enqueue({ kind: 'deleteSource', sourceId: id }); }
+  if (strikes) for (const id of orphanStrikeSources(strikes, sources.map((s) => s.id))) forgetSource(id);
 }
 
 // The read connection is (re)opened whenever the bulk worker comes up: a
