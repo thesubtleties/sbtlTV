@@ -14,6 +14,13 @@ const LANG_PREFIX = new RegExp(`^(${LANG_CODES})\\s*[-–—]\\s*`, 'i');
 const LANG_SUFFIX = new RegExp(`\\s*[\\(\\[](${LANG_CODES})[\\)\\]]\\s*$`, 'i');
 
 /**
+ * Bumped whenever normalizeTitle's output changes for any input. A titles table loaded under another version is not
+ * fresh (desktop reloads it; the TV ignores a prebuilt file of another version). tmdb-norm-version.test.ts fails on
+ * any output change until this is bumped.
+ */
+export const TITLE_NORM_VERSION = 1;
+
+/**
  * Normalize title for matching (provider titles and TMDB export titles alike)
  * Strips provider prefixes (ES -, 4K-ES -, etc.) and language suffixes ((ES), [EN], etc.)
  */
