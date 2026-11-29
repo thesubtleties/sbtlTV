@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import { createSchema } from '../src/schema.js';
-import { matchBasis, readMatchBasis, saveMatchBasis, MATCH_RULES_VERSION } from '../src/tmdb-retries.js';
+import { matchBasis, readMatchBasis, saveMatchBasis, rulesOf, MATCH_RULES_VERSION } from '../src/tmdb-retries.js';
 import { deleteSource, clearAll } from '../src/writes.js';
 
 const meta = (loadedAt: number, normVersion: number | null = TITLE_NORM_VERSION) => ({ loadedAt, origin: 'enriched' as const, normVersion });
@@ -30,4 +30,11 @@ test('removing a source drops its basis (a re-added source starts clean); clear 
   clearAll(db);
   expect(readMatchBasis(db, 's2', 'movie')).toBeNull();
   expect((db.prepare("select value from meta where key = 'schema_version'").get() as { value: string } | undefined)?.value).toBeTruthy();
+});
+
+test('rulesOf reads the matcher rules out of a stored basis; no basis (or junk) is rules 1', () => {
+  expect(rulesOf(`5|1|${MATCH_RULES_VERSION}`)).toBe(MATCH_RULES_VERSION);
+  expect(rulesOf('5|1|1')).toBe(1);
+  expect(rulesOf(null)).toBe(1);
+  expect(rulesOf('junk')).toBe(1);
 });

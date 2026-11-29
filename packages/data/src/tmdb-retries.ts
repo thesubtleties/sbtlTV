@@ -25,6 +25,12 @@ export function saveMatchBasis(db: Db, sourceId: string, kind: TitleKind, basis:
   db.prepare('insert into meta(key, value) values (?, ?) on conflict(key) do update set value = excluded.value').run(key(sourceId, kind), basis);
 }
 
+// The matcher rules a stored basis was made with. No basis means matches made before bases were stored: rules 1.
+export function rulesOf(basis: string | null): number {
+  const n = Number(basis?.split('|')[2]);
+  return Number.isInteger(n) && n > 0 ? n : 1;
+}
+
 export function matchBasisKeys(sourceId: string): string[] {
   return [key(sourceId, 'movie'), key(sourceId, 'series')];
 }
