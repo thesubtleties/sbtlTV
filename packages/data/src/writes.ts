@@ -114,7 +114,10 @@ export function replaceEpg(db: Db, sourceId: string, epgSource: string, input: {
 // A VOD sync's staged lists (vod-staging.ts) applied in one transaction, set-based: the provider's fields are upserted,
 // rows it no longer lists are deleted (with a vanished series' episodes), and category links are rebuilt. A half that is
 // not used (its fetch failed, or it came back empty while data exists) is not touched at all.
-// Enrichment columns (imdb_id, backdrop_path, popularity, match_attempted, added) are never overwritten; a
+// A renamed or re-dated row (name, title or year changed) gets another TMDB match: an unmatched row is new again
+// (match_attempted null); a row our matcher matched keeps its id and is marked 0 ("retry, keep the id until a new
+// match"); a provider-supplied id (never stamped) is left alone. All set expressions read the row as it was.
+// Enrichment columns (imdb_id, backdrop_path, popularity, added) are never overwritten; a
 // provider-supplied tmdb_id is stored on insert and never replaces one already on the row; descriptive fields the
 // provider leaves empty keep what is stored (the lazily fetched TMDB plot, cast, genre).
 // `where true` lets SQLite parse an upsert after a SELECT; `order by seq` applies duplicates in list order (the last
@@ -136,6 +139,10 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
           director = coalesce(nullif(excluded.director, ''), vod_movies.director), genre = coalesce(nullif(excluded.genre, ''), vod_movies.genre),
           release_date = coalesce(nullif(excluded.release_date, ''), vod_movies.release_date), duration = coalesce(excluded.duration, vod_movies.duration),
           rating = coalesce(nullif(excluded.rating, ''), vod_movies.rating),
+          match_attempted = case
+            when excluded.name is not vod_movies.name or excluded.title is not vod_movies.title or excluded.year is not vod_movies.year
+              then case when vod_movies.tmdb_id is not null and vod_movies.match_attempted is not null then 0 else null end
+            else vod_movies.match_attempted end,
           tmdb_id = coalesce(vod_movies.tmdb_id, excluded.tmdb_id)`).run(sourceId, opts.nowMs);
       removedMovies = Number(db.prepare(`delete from vod_movies where source_id = ? and stream_id not in (select stream_id from ${S}.movies)`).run(sourceId).changes);
       db.exec(`insert or ignore into vod_item_categories(item_id, item_type, category_id) select item_id, item_type, category_id from ${S}.links where item_type = 'movie'`);
@@ -149,6 +156,10 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
           plot = coalesce(nullif(excluded.plot, ''), vod_series.plot), "cast" = coalesce(nullif(excluded."cast", ''), vod_series."cast"),
           genre = coalesce(nullif(excluded.genre, ''), vod_series.genre), release_date = coalesce(nullif(excluded.release_date, ''), vod_series.release_date),
           rating = coalesce(nullif(excluded.rating, ''), vod_series.rating),
+          match_attempted = case
+            when excluded.name is not vod_series.name or excluded.title is not vod_series.title or excluded.year is not vod_series.year
+              then case when vod_series.tmdb_id is not null and vod_series.match_attempted is not null then 0 else null end
+            else vod_series.match_attempted end,
           tmdb_id = coalesce(vod_series.tmdb_id, excluded.tmdb_id)`).run(sourceId, opts.nowMs);
       db.prepare(`delete from vod_episodes where series_id in (select series_id from vod_series where source_id = ? and series_id not in (select series_id from ${S}.series))`).run(sourceId);
       db.prepare(`delete from vod_series where source_id = ? and series_id not in (select series_id from ${S}.series)`).run(sourceId);

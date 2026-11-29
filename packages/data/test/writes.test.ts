@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { expect, test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { seedFixture } from './fixtures.js';
+import { createSchema } from '../src/schema.js';
 import { openStaging } from '../src/guide-staging.js';
 import { runQuery } from '../src/queries.js';
 import { commitStagedEpg, commitStagedVod, replaceChannels, replaceEpg, replaceEpisodes, applyTmdbMatches, updateVodDetails, deleteSource, clearAll, setSourceError } from '../src/writes.js';
@@ -363,4 +364,40 @@ test('staging never waits for another connection\'s write lock (the quick lane s
     expect(() => s.flush()).not.toThrow();
     s.discard();
   } finally { a.exec('rollback'); }
+});
+
+// A provider rename or re-date gives the row another TMDB match: an unmatched row is simply new again; a row our matcher
+// matched (stamped) is marked 0 = "retry, keep the id until a new match"; a provider-supplied id (never stamped) stays.
+function stampsAfter(rows: { id: string; tmdb: number | null; stamp: number | null; name?: string; title?: string | null; year?: string | null }[], edit: (m: Movie) => Movie) {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const ins = db.prepare("insert into vod_movies(stream_id, source_id, name, title, year, direct_url, tmdb_id, match_attempted) values (?, 's1', ?, ?, ?, 'u', ?, ?)");
+  for (const r of rows) ins.run(r.id, r.name ?? 'Heat', r.title ?? null, r.year ?? null, r.tmdb, r.stamp);
+  const listed = rows.map((r) => edit({ stream_id: r.id, source_id: 's1', name: r.name ?? 'Heat', title: r.title ?? undefined, year: r.year ?? undefined, stream_icon: '', category_ids: [], direct_url: 'u' } as Movie));
+  replaceVod(db, 's1', { movies: listed, series: [], categories: [] });
+  return Object.fromEntries((db.prepare('select stream_id, tmdb_id, match_attempted from vod_movies').all() as { stream_id: string; tmdb_id: number | null; match_attempted: number | null }[]).map((r) => [r.stream_id, [r.tmdb_id, r.match_attempted]]));
+}
+const rename = (m: Movie) => ({ ...m, name: `${m.name} (Extended)` });
+
+test('a renamed unmatched row is new again; a renamed row we matched keeps its id and is marked for a retry', () => {
+  expect(stampsAfter([{ id: 'u', tmdb: null, stamp: 5 }, { id: 'ours', tmdb: 949, stamp: 5 }], rename)).toEqual({ u: [null, null], ours: [949, 0] });
+});
+
+test('a provider-supplied id is never marked for a retry, renamed or not', () => {
+  expect(stampsAfter([{ id: 'p', tmdb: 77, stamp: null }], rename)).toEqual({ p: [77, null] });
+});
+
+test('a new year, or a title appearing, counts as a change; a row the provider left as it was keeps its stamp', () => {
+  expect(stampsAfter([{ id: 'y', tmdb: 949, stamp: 5, year: '1995' }], (m) => ({ ...m, year: '1996' }))).toEqual({ y: [949, 0] });
+  expect(stampsAfter([{ id: 't', tmdb: null, stamp: 5 }], (m) => ({ ...m, title: 'Heat' }))).toEqual({ t: [null, null] });
+  expect(stampsAfter([{ id: 'same', tmdb: 949, stamp: 5, title: 'Heat', year: '1995' }], (m) => m)).toEqual({ same: [949, 5] });
+  expect(stampsAfter([{ id: 'icon', tmdb: 949, stamp: 5 }], (m) => ({ ...m, stream_icon: 'http://new/icon.png', plot: 'new plot' }))).toEqual({ icon: [949, 5] });
+});
+
+test('renamed series follow the same rule', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_series(series_id, source_id, name, tmdb_id, match_attempted) values ('a', 's1', 'Lost', 4607, 5), ('b', 's1', 'Lost', null, 5), ('c', 's1', 'Lost', 9, null), ('d', 's1', 'Lost', 4607, 5)");
+  const s = (id: string, name: string) => ({ series_id: id, source_id: 's1', name, cover: '', category_ids: [] } as Series);
+  replaceVod(db, 's1', { movies: [], series: [s('a', 'Lost (US)'), s('b', 'Lost (US)'), s('c', 'Lost (US)'), s('d', 'Lost')], categories: [] });
+  const got = Object.fromEntries((db.prepare('select series_id, tmdb_id, match_attempted from vod_series').all() as { series_id: string; tmdb_id: number | null; match_attempted: number | null }[]).map((r) => [r.series_id, [r.tmdb_id, r.match_attempted]]));
+  expect(got).toEqual({ a: [4607, 0], b: [null, null], c: [9, null], d: [4607, 5] });
 });
