@@ -6,7 +6,7 @@ import type { SyncJob } from '../src/router.js';
 function harness() {
   const sent: [LaneName, SyncJob][] = [];
   const failed: SyncJob[] = [];
-  const lanes = new JobLanes({ send: (lane, job) => sent.push([lane, job]), failed: (job) => failed.push(job) });
+  const lanes = new JobLanes({ send: (lane, job) => sent.push([lane, job]), failed: (job) => failed.push(job), parked: () => {} });
   return { lanes, sent, failed };
 }
 
@@ -176,7 +176,7 @@ test('a normal shutdown abandons running jobs without a strike', () => {
   const { lanes, store } = strikeHarness();
   lanes.enqueue({ kind: 'vod', sourceId: 'a' });
   lanes.enqueue({ kind: 'episodes', sourceId: 'a', seriesId: 'a_1' });
-  lanes.abandonInFlight();
+  lanes.stop();
   assert.deepEqual(store.recoverInterrupted(), []);
 });
 
@@ -186,4 +186,21 @@ test('without useStrikes the lanes behave as before (retry forever)', () => {
   lanes.enqueue({ kind: 'vod', sourceId: 'a' });
   for (let i = 0; i < 5; i++) { lanes.crashed('sync'); lanes.setReady('sync'); }
   assert.equal(sent.length, 6);
+});
+
+test('a job is marked running before it is handed to the worker (a process crash then counts it)', () => {
+  const { lanes, store } = strikeHarness();
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' });
+  assert.deepEqual(store.recoverInterrupted(), ['vod:a']);
+});
+
+test('after stop() nothing new starts: a late finish does not pump the next job', () => {
+  const { lanes, sent, store } = strikeHarness();
+  lanes.enqueue({ kind: 'channels', sourceId: 'a' });
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' });           // queued behind channels
+  lanes.stop();
+  lanes.finished('sync');                                   // the running job's late job-finished
+  assert.deepEqual(sent.map(([, j]) => j.kind), ['channels']);
+  assert.equal(lanes.enqueue({ kind: 'vod', sourceId: 'b' }), false);
+  assert.deepEqual(store.recoverInterrupted(), []);         // channels abandoned, vod never started
 });

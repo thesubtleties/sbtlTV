@@ -1,7 +1,6 @@
 import type { Db } from './platform.js';
 import { isDataRequest, type DataReply, type DataRequest, type VodDetailFields } from '@sbtltv/core';
 import { runQuery } from './queries.js';
-import type { EnqueueOptions } from './lanes.js';
 
 export type SyncJob =
   | { kind: 'channels'; sourceId: string }
@@ -12,6 +11,9 @@ export type SyncJob =
   | { kind: 'importPlaylist'; sourceId: string; content: string }
   | { kind: 'deleteSource'; sourceId: string }
   | { kind: 'clearAll' };
+
+/** manual: the user asked for this job (a Sync press, opening a series): it runs even when parked. */
+export interface EnqueueOptions { manual?: boolean }
 
 // Whether two jobs would do the same work (a scheduler pass and a Sync button,
 // or two scheduler passes): the lanes collapse such a job against the queue and

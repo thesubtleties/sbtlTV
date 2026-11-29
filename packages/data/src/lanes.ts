@@ -5,8 +5,8 @@
  * multi-minute guide parse on the bulk lane. Each lane's worker holds its own
  * write connection; SQLite serialises the actual writes with its busy timeout.
  */
-import { isSameJob, type SyncJob } from './router.js';
-import { jobKey, STRIKES_TO_PARK, type StrikeStore } from './job-strikes.js';
+import { isSameJob, type EnqueueOptions, type SyncJob } from './router.js';
+import { jobKey, noStrikes, STRIKES_TO_PARK, type StrikeStore } from './job-strikes.js';
 
 export type LaneName = 'sync' | 'quick';
 
@@ -14,15 +14,9 @@ export interface LaneHooks {
   send(lane: LaneName, job: SyncJob): void;
   failed(job: SyncJob): void;
   /** The job crashed its worker STRIKES_TO_PARK times in a row and will not be retried automatically. */
-  parked?(job: SyncJob): void;
+  parked(job: SyncJob): void;
   now?(): number;
 }
-
-/** manual: the user asked for this job (a Sync press, opening a series): it runs even when parked. */
-export interface EnqueueOptions { manual?: boolean }
-
-// Until the coordinator hands over its store: today's behaviour, never park.
-const noStrikes: StrikeStore = { started() {}, finished() {}, abandon() {}, crashed: () => 0, isParked: () => false, listParked: () => [], unpark() {}, recoverInterrupted: () => [], close() {} };
 
 // A hover prefetch still waiting after this is dropped: the user has moved on,
 // and a backed-up lane should not reach the provider for cards left long ago.
@@ -51,6 +45,7 @@ export class JobLanes {
   private queuedAt = new WeakMap<SyncJob, number>();
 
   private strikes: StrikeStore = noStrikes;
+  private stopped = false;
 
   constructor(private hooks: LaneHooks) {}
 
@@ -66,6 +61,7 @@ export class JobLanes {
   // Returns false when an identical job is already queued or running on the lane, or the job is parked (and the
   // request is not manual).
   enqueue(job: SyncJob, opts: EnqueueOptions = {}): boolean {
+    if (this.stopped) return false;
     const key = jobKey(job);
     if (key && this.strikes.isParked(key)) {
       if (!opts.manual) return false;
@@ -124,7 +120,7 @@ export class JobLanes {
       const job = lane.inFlight;
       lane.inFlight = null;
       const key = jobKey(job);
-      if (key && this.strikes.crashed(key) >= STRIKES_TO_PARK) { this.hooks.parked?.(job); return; }
+      if (key && this.strikes.crashed(key) >= STRIKES_TO_PARK) { this.hooks.parked(job); return; }
       this.hooks.failed(job);
       // A hover warm-up retries behind what the user opened, unless a newer one waits.
       if (!isPrefetch(job)) lane.queue.unshift(job);
@@ -144,8 +140,10 @@ export class JobLanes {
     for (const job of moved) this.enqueue(job);
   }
 
-  // A normal shutdown: running jobs stop without a strike.
-  abandonInFlight(): void {
+  // A normal shutdown: running jobs stop without a strike, and nothing new starts (a late job-finished during the
+  // shutdown would otherwise start the next job and leave it marked running).
+  stop(): void {
+    this.stopped = true;
     for (const lane of Object.values(this.lanes)) {
       const key = lane.inFlight && jobKey(lane.inFlight);
       if (key) this.strikes.abandon(key);
@@ -159,7 +157,7 @@ export class JobLanes {
 
   private pump(name: LaneName): void {
     const lane = this.lanes[name];
-    if (!lane.ready || lane.dead || lane.inFlight) return;
+    if (this.stopped || !lane.ready || lane.dead || lane.inFlight) return;
     const now = this.now();
     lane.queue = lane.queue.filter((q) => !isPrefetch(q) || now - (this.queuedAt.get(q) ?? now) < PREFETCH_EXPIRY_MS);
     if (lane.queue.length === 0) return;

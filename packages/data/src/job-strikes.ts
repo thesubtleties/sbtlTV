@@ -4,20 +4,35 @@
  * sync holds a long write transaction on the data file. Any failure here falls back to memory: the store must never
  * stop a job from running (that is today's behaviour, retry forever).
  */
-import type { Db, Log, Platform } from './platform.js';
+import type { Log, Platform } from './platform.js';
 import type { SyncJob } from './router.js';
 
 export const STRIKES_TO_PARK = 2;
 
-// Ids only, never names. Jobs that carry data (an imported playlist, detail fields) are new work every time: no key.
+type KeyedJob = Extract<SyncJob, { kind: 'channels' | 'vod' | 'rematch' | 'episodes' }>;
+
+// Ids only, never names. Jobs that carry data (an imported playlist, detail fields) are new work every time, and
+// source cleanup (deleteSource, clearAll) is tiny and must always run: no key, never parked.
 export function jobKey(job: SyncJob): string | null {
   switch (job.kind) {
-    case 'channels': case 'vod': case 'rematch': case 'deleteSource': return `${job.kind}:${job.sourceId}`;
+    case 'channels': case 'vod': case 'rematch': return `${job.kind}:${job.sourceId}`;
     case 'episodes': return `episodes:${job.seriesId}`;
-    case 'clearAll': return 'clearAll';
     default: return null;
   }
 }
+
+// The inverse of jobKey. A series id is `${sourceId}_${providerId}` (source ids are uuids, never containing '_').
+export function jobFromKey(key: string): KeyedJob | null {
+  const i = key.indexOf(':');
+  if (i < 0) return null;
+  const kind = key.slice(0, i); const id = key.slice(i + 1);
+  if (!id) return null;
+  if (kind === 'channels' || kind === 'vod' || kind === 'rematch') return { kind, sourceId: id };
+  if (kind === 'episodes') { const u = id.indexOf('_'); return u > 0 ? { kind, sourceId: id.slice(0, u), seriesId: id } : null; }
+  return null;
+}
+
+const keyOfSource = (key: string, sourceId: string) => { const j = jobFromKey(key); return j !== null && j.sourceId === sourceId; };
 
 export interface StrikeStore {
   /** The job is about to run. */
@@ -29,13 +44,24 @@ export interface StrikeStore {
   /** The job's worker died: one more strike. Returns the strikes in a row now. */
   crashed(key: string): number;
   isParked(key: string): boolean;
-  /** Every parked job, sorted (start-up reports them all: a park is not silent across runs). */
+  /** Every parked job, sorted. */
   listParked(): string[];
   unpark(key: string): void;
-  /** At start-up: jobs still marked running died with the process. Each gets a strike; returns their keys. */
+  /** A source was deleted or its settings changed: forget its jobs (parked or not). */
+  clearSource(sourceId: string): void;
+  /**
+   * At start-up: jobs still marked running died with the process. A job that was running alone gets a strike; when
+   * several were running, the culprit is unknown and none is struck. Returns the keys struck.
+   */
   recoverInterrupted(): string[];
   close(): void;
 }
+
+// Until a coordinator hands over its store: today's behaviour, never park.
+export const noStrikes: StrikeStore = {
+  started() {}, finished() {}, abandon() {}, crashed: () => 0, isParked: () => false, listParked: () => [], unpark() {},
+  clearSource() {}, recoverInterrupted: () => [], close() {},
+};
 
 export function memoryStrikes(): StrikeStore {
   const rows = new Map<string, { strikes: number; inFlight: boolean }>();
@@ -48,17 +74,20 @@ export function memoryStrikes(): StrikeStore {
     isParked: (k) => (rows.get(k)?.strikes ?? 0) >= STRIKES_TO_PARK,
     listParked: () => [...rows].filter(([, r]) => r.strikes >= STRIKES_TO_PARK).map(([k]) => k).sort(),
     unpark: (k) => { rows.delete(k); },
+    clearSource: (id) => { for (const k of [...rows.keys()]) if (keyOfSource(k, id)) rows.delete(k); },
     recoverInterrupted: () => {
-      const out: string[] = [];
-      for (const [k, r] of rows) if (r.inFlight) { r.inFlight = false; r.strikes++; out.push(k); }
-      return out.sort();
+      const running = [...rows].filter(([, r]) => r.inFlight);
+      for (const [, r] of running) r.inFlight = false;
+      if (running.length !== 1) return [];
+      running[0][1].strikes++;
+      return [running[0][0]];
     },
     close: () => {},
   };
 }
 
 class FileStrikes implements StrikeStore {
-  constructor(private db: Db) {}
+  constructor(private db: ReturnType<Platform['openDb']>) {}
   started(k: string): void { this.db.prepare('insert into job_strikes(key, strikes, in_flight) values (?, 0, 1) on conflict(key) do update set in_flight = 1').run(k); }
   finished(k: string): void { this.db.prepare('delete from job_strikes where key = ?').run(k); }
   abandon(k: string): void { this.db.prepare('update job_strikes set in_flight = 0 where key = ?').run(k); }
@@ -74,10 +103,15 @@ class FileStrikes implements StrikeStore {
     return (this.db.prepare('select key from job_strikes where strikes >= ? order by key').all(STRIKES_TO_PARK) as { key: string }[]).map((r) => r.key);
   }
   unpark(k: string): void { this.finished(k); }
+  clearSource(id: string): void {
+    const keys = (this.db.prepare('select key from job_strikes').all() as { key: string }[]).map((r) => r.key).filter((k) => keyOfSource(k, id));
+    for (const k of keys) this.finished(k);
+  }
   recoverInterrupted(): string[] {
     const keys = (this.db.prepare('select key from job_strikes where in_flight = 1 order by key').all() as { key: string }[]).map((r) => r.key);
-    if (keys.length) this.db.exec('update job_strikes set strikes = strikes + 1, in_flight = 0 where in_flight = 1');
-    return keys;
+    if (keys.length === 1) this.db.prepare('update job_strikes set strikes = strikes + 1, in_flight = 0 where key = ?').run(keys[0]);
+    else if (keys.length > 1) this.db.exec('update job_strikes set in_flight = 0 where in_flight = 1');
+    return keys.length === 1 ? keys : [];
   }
   close(): void { this.db.close(); }
 }
@@ -85,6 +119,10 @@ class FileStrikes implements StrikeStore {
 function openFile(platform: Platform, path: string, appVersion: string): StrikeStore {
   const db = platform.openDb(path, { readOnly: false, busyTimeoutMs: 1000 });
   try {
+    // WAL + NORMAL: a strike write costs no fsync on the data process thread, and still survives a process crash
+    // (only a power cut can lose the last write, which only loses a strike count).
+    db.exec('pragma journal_mode = wal');
+    db.exec('pragma synchronous = normal');
     db.exec('create table if not exists job_strikes(key text primary key, strikes integer not null, in_flight integer not null)');
     db.exec('create table if not exists meta(key text primary key, value text not null)');
     const v = db.prepare("select value from meta where key = 'app_version'").get() as { value: string } | undefined;
@@ -118,7 +156,8 @@ function guarded(inner: StrikeStore, log: Log): StrikeStore {
   };
   return {
     started: (k) => call((s) => s.started(k)), finished: (k) => call((s) => s.finished(k)), abandon: (k) => call((s) => s.abandon(k)),
-    crashed: (k) => call((s) => s.crashed(k)), isParked: (k) => call((s) => s.isParked(k)), listParked: () => call((s) => s.listParked()), unpark: (k) => call((s) => s.unpark(k)),
+    crashed: (k) => call((s) => s.crashed(k)), isParked: (k) => call((s) => s.isParked(k)), listParked: () => call((s) => s.listParked()),
+    unpark: (k) => call((s) => s.unpark(k)), clearSource: (id) => call((s) => s.clearSource(id)),
     recoverInterrupted: () => call((s) => s.recoverInterrupted()), close: () => call((s) => s.close()),
   };
 }
@@ -127,7 +166,7 @@ export function openStrikeStore(platform: Platform, path: string, appVersion: st
   try { return guarded(openFile(platform, path, appVersion), log); } catch (e) {
     log(`job state file unusable (${message(e)}); recreating it`);
     try {
-      for (const p of [path, `${path}-wal`, `${path}-shm`]) platform.files.remove(p);
+      for (const p of [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]) platform.files.remove(p);
       return guarded(openFile(platform, path, appVersion), log);
     } catch (e2) {
       log(`job state file still unusable (${message(e2)}); strikes kept in memory`);
