@@ -80,7 +80,8 @@ export function nodePlatform(): Platform {
           const counter = new Transform({ transform(chunk: Buffer, _e, cb) { bytes += chunk.length; cb(null, chunk); } });
           try {
             const body = res.body ? Readable.fromWeb(res.body as never) : Readable.from([]);
-            await pipeline(body, counter, sizeGuard(maxBytes, label), createWriteStream(dest));
+            // Owner-only: a provider list carries stream URLs with the login in them.
+            await pipeline(body, counter, sizeGuard(maxBytes, label), createWriteStream(dest, { mode: 0o600 }));
           } catch (err) {
             await fsp.unlink(dest).catch(() => {});
             throw err;

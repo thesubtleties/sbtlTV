@@ -20,7 +20,7 @@ export interface VodClient {
 }
 
 export function xtreamVodClient(client: XtreamClient, ctx: StageContext): VodClient {
-  const lists = xtreamVodLists(client, { platform: ctx.platform, tempDir: ctx.tempDir, allowLan: ctx.allowLanSources });
+  const lists = xtreamVodLists(client, { platform: ctx.platform, tempDir: ctx.stagingDir, allowLan: ctx.allowLanSources });
   return {
     getVodCategories: () => client.getVodCategories(),
     getSeriesCategories: () => client.getSeriesCategories(),

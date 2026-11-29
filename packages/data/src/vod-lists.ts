@@ -8,7 +8,10 @@ import type { Movie, Series } from '@sbtltv/core';
 import { bodyHead, type XtreamClient } from '@sbtltv/local-adapter';
 import type { Platform } from './platform.js';
 import { scanJsonArray } from './json-items.js';
+import { VOD_STAGING_PREFIX } from './vod-staging.js';
 
+// tempDir: where the downloaded list goes; syncVod passes the staging folder, so a crash's leftover is swept at start
+// (vod-staging- prefix) and the file sits with the data file's permissions, not in a shared temp folder.
 export interface ListFetch { platform: Platform; tempDir: string; allowLan: boolean; sleep?(ms: number): Promise<void> }
 
 export const LIST_MAX_BYTES = 2048 * 1024 * 1024;
@@ -33,7 +36,7 @@ function emptyText(platform: Platform, file: string, bytes: number): boolean {
 
 export async function streamXtreamList(f: ListFetch, url: string, onItem: (raw: unknown) => void): Promise<number> {
   const { platform } = f;
-  const file = platform.files.join(f.tempDir, `provider-list-${platform.uuid()}.json`);
+  const file = platform.files.join(f.tempDir, `${VOD_STAGING_PREFIX}list-${platform.uuid()}.json`);
   try {
     for (let attempt = 1; ; attempt++) {
       const r = await platform.net.fetchToFile(url, file, { maxBytes: LIST_MAX_BYTES, allowLan: f.allowLan, label: 'Provider list' });
@@ -55,7 +58,8 @@ export async function streamXtreamList(f: ListFetch, url: string, onItem: (raw: 
       }
     }
   } finally {
-    platform.files.remove(file);
+    // A file still held open (Windows) must not turn a good list into a failure; the sweep removes it later.
+    try { platform.files.remove(file); } catch { /* swept at the next start */ }
   }
 }
 

@@ -85,3 +85,14 @@ test('two empty answers in a row: one retry, then the unparseable error, as befo
   await assert.rejects(collect(s.f), /unparseable JSON \(HTTP 200, 0 bytes\)/);
   assert.deepEqual(s.slept, [1500]);
 });
+
+test('the list is downloaded next to the staging file under the swept prefix, and a failed delete does not fail the list', async () => {
+  const base = nodePlatform(); const dests: string[] = [];
+  const dir = mkdtempSync(path.join(tmpdir(), 'list-'));
+  const platform: Platform = { ...base,
+    files: { ...base.files, remove: () => { throw new Error('EBUSY'); } },
+    net: { ...base.net, async fetchToFile(_url, dest) { dests.push(dest); writeFileSync(dest, '[1]'); return { status: 200, statusText: 'OK', bytes: 3 }; } } };
+  assert.equal(await streamXtreamList({ platform, tempDir: dir, allowLan: false }, 'http://x/api', () => {}), 1);
+  assert.equal(path.dirname(dests[0]), dir);
+  assert.match(path.basename(dests[0]), /^vod-staging-list-.+\.json$/);
+});

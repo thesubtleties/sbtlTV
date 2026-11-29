@@ -5,7 +5,7 @@ import type { Source, DataTable, SyncProgress, Movie, Series, Category } from '@
 import { createSchema } from '../src/schema.js';
 import { nodePlatform } from '../src/node/index.js';
 import { openTitles } from '../src/tmdb-store.js';
-import { syncChannels, syncVod, syncEpisodes, matchTmdb, type StageContext, type ChannelClient, type VodClient } from '../src/sync-stages.js';
+import { syncChannels, syncVod, syncEpisodes, matchTmdb, makeXtreamClient, xtreamVodClient, type StageContext, type ChannelClient, type VodClient } from '../src/sync-stages.js';
 
 function ctx(db: DatabaseSync) {
   const changed: [DataTable[], string | null][] = [];
@@ -99,7 +99,7 @@ test('syncChannels stores an imported playlist from its content and skips it whe
 });
 
 import { createServer } from 'node:http';
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -367,4 +367,40 @@ test('the staging file is gone after a sync, also after a failed one', async () 
   await syncVod(c, source, vodFake({ movies: [], movieCats: [], series: [], seriesCats: [] }));
   await syncVod(c, source, vodFake({ movies: new Error('x'), movieCats: [], series: new Error('y'), seriesCats: [] }));
   assert.deepEqual(nodePlatform().files.list(c.stagingDir).filter((f) => f.startsWith('vod-staging-')), []);
+});
+
+test('the VOD client downloads its lists into the staging folder with the source LAN setting', async () => {
+  for (const allowLan of [false, true]) {
+    const db = new DatabaseSync(':memory:'); createSchema(db);
+    const { c } = ctx(db);
+    const seen: { dir: string; allowLan: boolean; action: string | null }[] = [];
+    const base = nodePlatform();
+    c.platform = { ...base, net: { ...base.net, async fetchToFile(url, dest, opts) {
+      seen.push({ dir: path.dirname(dest), allowLan: opts.allowLan, action: new URL(url).searchParams.get('action') });
+      writeFileSync(dest, url.includes('get_series') ? '[{"series_id":3,"name":"Lost"}]' : '[{"stream_id":9,"name":"Heat","container_extension":"mkv"}]');
+      return { status: 200, statusText: 'OK', bytes: 10 };
+    } } };
+    c.allowLanSources = allowLan;
+    const vod = xtreamVodClient(makeXtreamClient(source)!, c);
+    const movies: Movie[] = []; const series: Series[] = [];
+    await vod.streamMovies((m) => movies.push(m)); await vod.streamSeries((s) => series.push(s));
+    assert.deepEqual(seen, [{ dir: c.stagingDir, allowLan, action: 'get_vod_streams' }, { dir: c.stagingDir, allowLan, action: 'get_series' }]);
+    assert.deepEqual([movies[0].stream_id, movies[0].direct_url, series[0].series_id], ['s1_9', 'http://x/movie/u/p/9.mkv', 's1_3']);
+  }
+});
+
+test('one half whose categories failed is skipped while the other half is applied (not a crashed sync)', async () => {
+  for (const failing of ['movies', 'series'] as const) {
+    const db = new DatabaseSync(':memory:'); createSchema(db);
+    db.exec("insert into vod_movies(stream_id, source_id, name, direct_url) values ('s1_old', 's1', 'Old', 'u'); insert into vod_series(series_id, source_id, name) values ('s1_olds', 's1', 'OldS')");
+    const { c, progress } = ctx(db);
+    const movies = [{ stream_id: 's1_new', name: 'New', stream_icon: '', category_ids: [], direct_url: 'u', source_id: 's1' }] as Movie[];
+    const series = [{ series_id: 's1_news', name: 'NewS', cover: '', category_ids: [], source_id: 's1' }] as Series[];
+    const out = await syncVod(c, source, vodFake({ movies, series, movieCats: failing === 'movies' ? new Error('cats down') : [], seriesCats: failing === 'series' ? new Error('cats down') : [] }));
+    assert.equal(progress.at(-1)?.state, 'finished', failing);
+    assert.deepEqual(out, { movies: 1, series: 1 });
+    const ids = (t: string, k: string) => db.prepare(`select ${k} id from ${t} order by 1`).all().map((r: any) => r.id);
+    assert.deepEqual(ids('vod_movies', 'stream_id'), failing === 'movies' ? ['s1_old'] : ['s1_new'], failing);
+    assert.deepEqual(ids('vod_series', 'series_id'), failing === 'series' ? ['s1_olds'] : ['s1_news'], failing);
+  }
 });

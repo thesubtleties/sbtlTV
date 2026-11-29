@@ -35,7 +35,7 @@ function randomMovies(): Movie[] {
 // Series ids include s1_1, which is also a movie id: Xtream numbers movies and series separately.
 function randomSeries(): Series[] {
   return Array.from({ length: Math.floor(rnd() * 6) }, () => ({
-    series_id: pick(['s1_a', 's1_c', 's1_1']), source_id: 's1', name: pick(['Show', 'New']), title: maybe('T'), year: maybe('2001'),
+    series_id: pick(['s1_a', 's1_c', 's1_1']), source_id: 's1', name: pick(['Show', 'New', undefined]), title: maybe('T'), year: maybe('2001'),
     cover: pick(['', 'c2']), plot: maybe(''), cast: maybe('c'), genre: maybe('g'), release_date: maybe('d'), rating: maybe('5'),
     tmdb_id: maybe(9), category_ids: pick([[], ['s1_series_1']]),
   })) as Series[];
@@ -101,4 +101,31 @@ test('the commit flushes what is still buffered, and reports how many movies it 
   assert.deepEqual(b.prepare("select stream_id from vod_movies where source_id = 's1' order by 1").all().map((r: any) => r.stream_id), ['s1_1']);
   assert.equal(out.removedMovies, 1);   // s1_gone
   assert.ok(out.tables.includes('vod_movies'));
+});
+
+test('a list longer than one staging batch (2,000 rows) equals replaceVod too', () => {
+  const movies = Array.from({ length: 4321 }, (_, i) => ({ stream_id: `s1_${i % 3000}`, source_id: 's1', name: `M${i}`, stream_icon: '', direct_url: `u${i}`,
+    plot: i % 2 ? '' : `p${i}`, category_ids: i % 5 ? ['s1_vod_1'] : [] })) as Movie[];
+  const categories: VodCategoryInput[] = [{ category_id: 's1_vod_1', name: 'Action', type: 'movie' }];
+  const a = new DatabaseSync(':memory:'); seed(a); referenceReplaceVod(a, 's1', { movies, series: [], categories }, NOW);
+  const b = new DatabaseSync(':memory:'); seed(b);
+  const st = openVodStaging(b, nodePlatform(), null);
+  for (const m of movies) st.addMovie(m);
+  try { commitStagedVod(b, 's1', st, { useMovies: true, useSeries: true, categories, nowMs: NOW }); } finally { st.discard(); }
+  assert.deepEqual(dump(b), dump(a));
+});
+
+test('movies skipped, series applied: exactly as re-applying the stored movies did', () => {
+  const series = randomSeries();
+  const a = new DatabaseSync(':memory:'); seed(a);
+  const storedMovies = (db: DatabaseSync) => db.prepare(`select stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id,
+    (select json_group_array(category_id) from vod_item_categories ic where ic.item_id = m.stream_id and ic.item_type = 'movie') as cats from vod_movies m where source_id = 's1'`).all()
+    .map((r: any) => ({ ...r, stream_icon: r.stream_icon ?? '', category_ids: JSON.parse(r.cats) })) as unknown as Movie[];
+  const categories: VodCategoryInput[] = [{ category_id: 's1_vod_1', name: 'Action', type: 'movie' }, { category_id: 's1_series_1', name: 'Drama', type: 'series' }];
+  referenceReplaceVod(a, 's1', { movies: storedMovies(a), series, categories }, NOW);
+  const b = new DatabaseSync(':memory:'); seed(b);
+  const st = openVodStaging(b, nodePlatform(), null);
+  for (const x of series) st.addSeries(x);
+  try { commitStagedVod(b, 's1', st, { useMovies: false, useSeries: true, categories, nowMs: NOW }); } finally { st.discard(); }
+  assert.deepEqual(dump(b), dump(a));
 });

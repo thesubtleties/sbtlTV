@@ -1,10 +1,11 @@
 import { createServer, type Server } from 'node:http';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { guardedFetch, setUrlGuard } from '@sbtltv/local-adapter';
 import { nodePlatform } from '../src/node/index.js';
 
 const p = nodePlatform();
@@ -111,7 +112,7 @@ test('fetchToFile reports a non-2xx status and writes nothing', async () => {
 });
 
 test('fetchToFile refuses a LAN address when LAN sources are not allowed (before connecting)', async () => {
-  await assert.rejects(nodePlatform().net.fetchToFile('http://192.168.1.10/x', dest(), { maxBytes: 1e6, allowLan: false, label: 'List' }));
+  await assert.rejects(nodePlatform().net.fetchToFile('http://192.168.1.10/x', dest(), { maxBytes: 1e6, allowLan: false, label: 'List' }), /local network access is disabled/);
 });
 
 test('fetchToFile follows redirects (each hop guarded) and stops after 5', async () => {
@@ -137,4 +138,35 @@ test('fetchToFile enforces the size cap and removes the partial file', async () 
     await assert.rejects(nodePlatform().net.fetchToFile(`${s.url}/big`, out, { maxBytes: 1000, allowLan: true, label: 'Provider list' }), /Provider list exceeds/);
     assert.equal(existsSync(out), false);
   } finally { s.close(); }
+});
+
+test('fetchToFile writes the body readable by the owner only (provider lists carry stream URLs with logins)', async () => {
+  if (process.platform === 'win32') return;
+  const s = await serveOnce((_req, res) => { res.writeHead(200); res.end('[1]'); });
+  try {
+    const out = dest();
+    await nodePlatform().net.fetchToFile(`${s.url}/x`, out, { maxBytes: 1e6, allowLan: true, label: 'List' });
+    assert.equal(statSync(out).mode & 0o077, 0);
+  } finally { s.close(); }
+});
+
+test('fetchToFile checks every redirect hop: a public URL that redirects to the LAN is refused', async () => {
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => { calls.push(url); return new Response(null, { status: 302, headers: { location: 'http://192.168.1.10/list' } }); });
+  try {
+    await assert.rejects(nodePlatform().net.fetchToFile('http://provider.example/api', dest(), { maxBytes: 1e6, allowLan: false, label: 'List' }), /local network access is disabled/);
+    assert.deepEqual(calls, ['http://provider.example/api']);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+test('fetchToFile makes the same fetch call as guardedFetch(url, { cache: "no-store" }) (desktop requests unchanged)', async () => {
+  const inits: unknown[] = [];
+  vi.stubGlobal('fetch', async (_url: string, init: unknown) => { inits.push(init); return new Response('[]', { status: 200 }); });
+  try {
+    await nodePlatform().net.fetchToFile('http://provider.example/api', dest(), { maxBytes: 1e6, allowLan: false, label: 'List' });
+    setUrlGuard(() => {});
+    await guardedFetch('http://provider.example/api', { cache: 'no-store' });
+    assert.deepEqual(inits[0], inits[1]);
+    assert.deepEqual(inits[0], { cache: 'no-store', redirect: 'manual' });
+  } finally { setUrlGuard(null); vi.unstubAllGlobals(); }
 });
