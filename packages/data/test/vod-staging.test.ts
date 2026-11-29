@@ -90,3 +90,15 @@ test("a half that is not used keeps its links even when its ids equal the other 
     assert.deepEqual(keptLinks, before.filter((r: any) => r.item_type === kept), `use movies ${useMovies}, series ${useSeries}`);
   }
 });
+
+test('the commit flushes what is still buffered, and reports how many movies it removed', () => {
+  const b = new DatabaseSync(':memory:'); seed(b);
+  const st = openVodStaging(b, nodePlatform(), null);
+  st.addMovie({ stream_id: 's1_1', source_id: 's1', name: 'Kept', stream_icon: '', direct_url: 'u', category_ids: [] } as Movie);
+  // no flush: the commit must not see an empty staging table (that would delete every movie of the source)
+  let out;
+  try { out = commitStagedVod(b, 's1', st, { useMovies: true, useSeries: false, categories: [], nowMs: NOW }); } finally { st.discard(); }
+  assert.deepEqual(b.prepare("select stream_id from vod_movies where source_id = 's1' order by 1").all().map((r: any) => r.stream_id), ['s1_1']);
+  assert.equal(out.removedMovies, 1);   // s1_gone
+  assert.ok(out.tables.includes('vod_movies'));
+});

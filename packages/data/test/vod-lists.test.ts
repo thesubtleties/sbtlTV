@@ -73,3 +73,15 @@ test('an error thrown by the item callback is not reported as unparseable JSON',
 test('a list that starts with a UTF-8 byte-order mark streams like any other', async () => {
   assert.deepEqual(await collect(scripted([{ status: 200, body: '﻿[{"a":1}]' }]).f), { n: 1, items: [{ a: 1 }] });
 });
+
+test('a 200 whose body is only a byte-order mark counts as empty and is retried, as response.text() made it', async () => {
+  const s = scripted([{ status: 200, body: '﻿' }, { status: 200, body: '[7]' }]);
+  assert.deepEqual(await collect(s.f), { n: 1, items: [7] });
+  assert.deepEqual(s.slept, [1500]);
+});
+
+test('two empty answers in a row: one retry, then the unparseable error, as before', async () => {
+  const s = scripted([{ status: 200, body: '' }, { status: 200, body: '' }, { status: 200, body: '[1]' }]);
+  await assert.rejects(collect(s.f), /unparseable JSON \(HTTP 200, 0 bytes\)/);
+  assert.deepEqual(s.slept, [1500]);
+});

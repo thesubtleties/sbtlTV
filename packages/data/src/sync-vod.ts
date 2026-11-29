@@ -65,11 +65,8 @@ export async function syncVod(ctx: StageContext, source: Source, client: VodClie
       ...(useMovies ? movieCats!.map((c) => ({ category_id: c.category_id, name: c.category_name, type: 'movie' as const })) : existingCats.filter((c) => c.type === 'movie')),
       ...(useSeries ? seriesCats!.map((c) => ({ category_id: c.category_id, name: c.category_name, type: 'series' as const })) : existingCats.filter((c) => c.type === 'series')),
     ];
-    const removedMovies = useMovies
-      ? existingMovies - (ctx.db.prepare(`select count(*) c from vod_movies where source_id = ? and stream_id in (select stream_id from ${st.alias}.movies)`).get(source.id) as { c: number }).c
-      : 0;
     const t0 = Date.now();
-    const tables = commitStagedVod(ctx.db, source.id, st, { useMovies, useSeries, categories, nowMs: Date.now() });
+    const { tables, removedMovies } = commitStagedVod(ctx.db, source.id, st, { useMovies, useSeries, categories, nowMs: Date.now() });
     ctx.changed(tables, source.id);
     const movieCount = useMovies ? movies! : existingMovies;
     const seriesCount = useSeries ? series! : existingSeries;

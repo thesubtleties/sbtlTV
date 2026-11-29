@@ -70,3 +70,11 @@ test('a leading byte-order mark is skipped, as response.text() did (list and non
     assert.deepEqual((await scan('﻿{"x":1}', size)).r, { kind: 'other', text: '{"x":1}' });
   }
 });
+
+test('up to two leading byte-order marks are skipped, as response.text() does', async () => {
+  assert.deepEqual((await scan('﻿﻿[1]', 1)).r, { kind: 'array', items: 1 });
+});
+
+test('a tab before the opening bracket is whitespace', async () => {
+  assert.deepEqual((await scan('\t[1,2]', 1)).r, { kind: 'array', items: 2 });
+});

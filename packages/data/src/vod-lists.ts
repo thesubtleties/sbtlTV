@@ -22,6 +22,15 @@ function head(platform: Platform, file: string): string {
   try { return new TextDecoder().decode(bytes); } catch { return String.fromCharCode(...bytes); }
 }
 
+// What response.text() would have called empty: no bytes, or only the byte-order marks it strips (up to two).
+function emptyText(platform: Platform, file: string, bytes: number): boolean {
+  if (bytes === 0) return true;
+  if (bytes !== 3 && bytes !== 6) return false;
+  const b = platform.files.readHead(file, bytes);
+  for (let i = 0; i < b.length; i += 3) if (b[i] !== 0xef || b[i + 1] !== 0xbb || b[i + 2] !== 0xbf) return false;
+  return true;
+}
+
 export async function streamXtreamList(f: ListFetch, url: string, onItem: (raw: unknown) => void): Promise<number> {
   const { platform } = f;
   const file = platform.files.join(f.tempDir, `provider-list-${platform.uuid()}.json`);
@@ -29,7 +38,7 @@ export async function streamXtreamList(f: ListFetch, url: string, onItem: (raw: 
     for (let attempt = 1; ; attempt++) {
       const r = await platform.net.fetchToFile(url, file, { maxBytes: LIST_MAX_BYTES, allowLan: f.allowLan, label: 'Provider list' });
       if (r.status < 200 || r.status >= 300) throw new Error(`Xtream API error: ${r.status} ${r.statusText}`);
-      if (r.bytes === 0 && attempt === 1) { await (f.sleep ?? delay)(1500); continue; }
+      if (attempt === 1 && emptyText(platform, file, r.bytes)) { await (f.sleep ?? delay)(1500); continue; }
       try {
         const res = await scanJsonArray(platform.files.readText(file, CHUNK), (text) => {
           let value: unknown;

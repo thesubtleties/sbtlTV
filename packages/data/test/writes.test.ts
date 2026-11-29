@@ -176,7 +176,7 @@ function replaceVod(db: DatabaseSync, sourceId: string, input: { movies: Movie[]
     for (const m of input.movies) st.addMovie(m);
     for (const x of input.series) st.addSeries(x);
     st.flush();
-    return commitStagedVod(db, sourceId, st, { useMovies: true, useSeries: true, categories: input.categories, nowMs: Date.now() });
+    return commitStagedVod(db, sourceId, st, { useMovies: true, useSeries: true, categories: input.categories, nowMs: Date.now() }).tables;
   } finally { st.discard(); }
 }
 

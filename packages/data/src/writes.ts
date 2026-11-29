@@ -119,12 +119,19 @@ export function replaceEpg(db: Db, sourceId: string, epgSource: string, input: {
   }
 }
 
-// replaceVod over a staging file (vod-staging.ts): the same upserts, deletes and links, in one transaction, set-based.
-// A half that is not used (its fetch failed, or it came back empty while data exists) is not touched at all, which is
-// what re-applying its stored rows did.
-export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, opts: { useMovies: boolean; useSeries: boolean; categories: VodCategoryInput[]; nowMs: number }): DataTable[] {
+// A VOD sync's staged lists (vod-staging.ts) applied in one transaction, set-based: the provider's fields are upserted,
+// rows it no longer lists are deleted (with a vanished series' episodes), and category links are rebuilt. A half that is
+// not used (its fetch failed, or it came back empty while data exists) is not touched at all.
+// Enrichment columns (imdb_id, backdrop_path, popularity, match_attempted, added) are never overwritten; a
+// provider-supplied tmdb_id is stored on insert and never replaces one already on the row; descriptive fields the
+// provider leaves empty keep what is stored (the lazily fetched TMDB plot, cast, genre).
+// `where true` lets SQLite parse an upsert after a SELECT; `order by seq` applies duplicates in list order (the last
+// one wins, as one upsert per item did).
+export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, opts: { useMovies: boolean; useSeries: boolean; categories: VodCategoryInput[]; nowMs: number }): { tables: DataTable[]; removedMovies: number } {
   const S = staging.alias;
+  staging.flush();   // an item still buffered would otherwise count as gone (and its row be deleted)
   return tx(db, () => {
+    let removedMovies = 0;
     if (opts.useMovies) {
       // item_type matters: a provider's movie and series ids can be equal (s1_1234 for both).
       db.prepare(`delete from vod_item_categories where item_type = 'movie' and item_id in (select stream_id from vod_movies where source_id = ?)`).run(sourceId);
@@ -138,7 +145,7 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
           release_date = coalesce(nullif(excluded.release_date, ''), vod_movies.release_date), duration = coalesce(excluded.duration, vod_movies.duration),
           rating = coalesce(nullif(excluded.rating, ''), vod_movies.rating),
           tmdb_id = coalesce(vod_movies.tmdb_id, excluded.tmdb_id)`).run(sourceId, opts.nowMs);
-      db.prepare(`delete from vod_movies where source_id = ? and stream_id not in (select stream_id from ${S}.movies)`).run(sourceId);
+      removedMovies = Number(db.prepare(`delete from vod_movies where source_id = ? and stream_id not in (select stream_id from ${S}.movies)`).run(sourceId).changes);
       db.exec(`insert or ignore into vod_item_categories(item_id, item_type, category_id) select item_id, item_type, category_id from ${S}.links where item_type = 'movie'`);
     }
     if (opts.useSeries) {
@@ -165,9 +172,10 @@ export function commitStagedVod(db: Db, sourceId: string, staging: VodStaging, o
       insert into sources_meta(source_id, last_vod_sync, movie_count, series_count) values (?, ?, ?, ?)
       on conflict(source_id) do update set last_vod_sync = excluded.last_vod_sync, movie_count = excluded.movie_count, series_count = excluded.series_count`)
       .run(sourceId, opts.nowMs, movies, series);
-    return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'sources_meta'];
+    return { tables: ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'sources_meta'], removedMovies };
   });
 }
+
 // Also stamps the series with when its list was fetched. Only the router reads that
 // column, so vod_series is not reported changed (that would re-query every series row).
 export function replaceEpisodes(db: Db, seriesId: string, episodes: Episode[], fetchedMs: number = Date.now()): DataTable[] {
