@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -77,4 +78,63 @@ test('files: readHead, readText in chunks, remove of a missing file is fine', as
 test('files.removeAsync reports a failed delete instead of hiding it (the guide cleanup logs it)', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'd-'));
   await expect(p.files.removeAsync(dir)).rejects.toThrow();   // a directory can't be unlinked
+});
+
+function serveOnce(handler: Parameters<typeof createServer>[1]): Promise<{ url: string; close: () => void }> {
+  return new Promise((resolve) => {
+    const server = createServer(handler);
+    server.listen(0, '127.0.0.1', () => { const { port } = server.address() as { port: number }; resolve({ url: `http://127.0.0.1:${port}`, close: () => server.close() }); });
+  });
+}
+const dest = () => path.join(mkdtempSync(path.join(tmpdir(), 'ftf-')), 'body.json');
+
+test('fetchToFile streams a body to a file, gzip decoded like fetch does', async () => {
+  const body = JSON.stringify([{ a: 'é' }, { b: 2 }]);
+  const s = await serveOnce((_req, res) => { res.writeHead(200, { 'content-encoding': 'gzip', 'content-type': 'application/json' }); res.end(gzipSync(body)); });
+  try {
+    const out = dest();
+    const r = await nodePlatform().net.fetchToFile(`${s.url}/list`, out, { maxBytes: 1e6, allowLan: true, label: 'List' });
+    assert.equal(r.status, 200);
+    assert.equal(r.bytes, Buffer.byteLength(body));
+    assert.equal(readFileSync(out, 'utf8'), body);
+  } finally { s.close(); }
+});
+
+test('fetchToFile reports a non-2xx status and writes nothing', async () => {
+  const s = await serveOnce((_req, res) => { res.writeHead(503, 'Busy'); res.end('nope'); });
+  try {
+    const out = dest();
+    const r = await nodePlatform().net.fetchToFile(`${s.url}/x`, out, { maxBytes: 1e6, allowLan: true, label: 'List' });
+    assert.deepEqual(r, { status: 503, statusText: 'Busy', bytes: 0 });
+    assert.equal(existsSync(out), false);
+  } finally { s.close(); }
+});
+
+test('fetchToFile refuses a LAN address when LAN sources are not allowed (before connecting)', async () => {
+  await assert.rejects(nodePlatform().net.fetchToFile('http://192.168.1.10/x', dest(), { maxBytes: 1e6, allowLan: false, label: 'List' }));
+});
+
+test('fetchToFile follows redirects (each hop guarded) and stops after 5', async () => {
+  let hits = 0;
+  const s = await serveOnce((req, res) => {
+    hits++;
+    if (req.url === '/final') { res.writeHead(200); res.end('[1]'); return; }
+    if (req.url === '/hop') { res.writeHead(302, { location: '/final' }); res.end(); return; }
+    res.writeHead(302, { location: '/loop' }); res.end();
+  });
+  try {
+    const out = dest();
+    assert.equal((await nodePlatform().net.fetchToFile(`${s.url}/hop`, out, { maxBytes: 1e6, allowLan: true, label: 'List' })).status, 200);
+    assert.equal(readFileSync(out, 'utf8'), '[1]');
+    await assert.rejects(nodePlatform().net.fetchToFile(`${s.url}/loop`, dest(), { maxBytes: 1e6, allowLan: true, label: 'List' }), /too many redirects \(5\)/);
+  } finally { s.close(); }
+});
+
+test('fetchToFile enforces the size cap and removes the partial file', async () => {
+  const s = await serveOnce((_req, res) => { res.writeHead(200); res.end('x'.repeat(5000)); });
+  try {
+    const out = dest();
+    await assert.rejects(nodePlatform().net.fetchToFile(`${s.url}/big`, out, { maxBytes: 1000, allowLan: true, label: 'Provider list' }), /Provider list exceeds/);
+    assert.equal(existsSync(out), false);
+  } finally { s.close(); }
 });

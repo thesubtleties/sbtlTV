@@ -199,7 +199,7 @@ test('syncEpisodes keeps a stored list when the provider sends none, leaves it u
 });
 
 // The TMDB tests never reach the network: a download means the cache logic slipped, and fails loudly here.
-const offline = { async downloadToFile(): Promise<never> { throw new Error('offline'); } };
+const offline = { async downloadToFile(): Promise<never> { throw new Error('offline'); }, async fetchToFile(): Promise<never> { throw new Error('offline'); } };
 function titlesCache(c: StageContext, loadedAt: number, origin = 'enriched') {
   c.tmdbPath = path.join(mkdtempSync(path.join(tmpdir(), 'tmdb-')), 'tmdb-titles.sqlite');
   c.tempDir = mkdtempSync(path.join(tmpdir(), 'tmdb-tmp-'));
@@ -258,7 +258,7 @@ test('matchTmdb fails the stage cleanly when no titles can be had', async () => 
   c.tmdbPath = path.join(mkdtempSync(path.join(tmpdir(), 'tmdb-')), 'tmdb-titles.sqlite');
   c.tempDir = mkdtempSync(path.join(tmpdir(), 'tmdb-tmp-'));
   // Both sources fail (no network), and there is no cached table: the stage fails with a clear message.
-  c.platform = { ...c.platform, net: { async downloadToFile() { throw new Error('offline'); } } };
+  c.platform = { ...c.platform, net: { async fetchToFile() { throw new Error('not used'); }, async downloadToFile() { throw new Error('offline'); } } };
   await matchTmdb(c, source);
   assert.equal(progress.at(-1)?.state, 'failed');
   assert.match(progress.at(-1)?.message ?? '', /TMDB movie titles unavailable/);

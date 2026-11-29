@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { closeSync, createReadStream, createWriteStream, existsSync, openSync, promises as fsp, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createGunzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
-import { Transform } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
@@ -61,6 +61,33 @@ export function nodePlatform(): Platform {
       readText: (p, chunkBytes) => createReadStream(p, { encoding: 'utf-8', highWaterMark: chunkBytes }) as AsyncIterable<string>,
     },
     net: {
+      // The same request as local-adapter's guardedFetch(url, { cache: 'no-store' }), whose guard is
+      // checkProviderUrl(hop, allowLanSources) in the sync worker; only the body goes to a file instead of a string.
+      async fetchToFile(url, dest, { maxBytes, allowLan, label }) {
+        let current = url;
+        for (let hop = 0; ; hop++) {
+          checkProviderUrl(current, allowLan);
+          const res = await fetch(current, { cache: 'no-store', redirect: 'manual' });
+          const location = res.headers.get('location');
+          if (res.status >= 300 && res.status < 400 && location) {
+            await res.body?.cancel().catch(() => {});
+            if (hop >= MAX_REDIRECTS) throw new Error(`too many redirects (${MAX_REDIRECTS})`);
+            current = new URL(location, current).toString();
+            continue;
+          }
+          if (!res.ok) { await res.body?.cancel().catch(() => {}); return { status: res.status, statusText: res.statusText, bytes: 0 }; }
+          let bytes = 0;
+          const counter = new Transform({ transform(chunk: Buffer, _e, cb) { bytes += chunk.length; cb(null, chunk); } });
+          try {
+            const body = res.body ? Readable.fromWeb(res.body as never) : Readable.from([]);
+            await pipeline(body, counter, sizeGuard(maxBytes, label), createWriteStream(dest));
+          } catch (err) {
+            await fsp.unlink(dest).catch(() => {});
+            throw err;
+          }
+          return { status: res.status, statusText: res.statusText, bytes };
+        }
+      },
       async downloadToFile(url, dest, { maxBytes, allowLan, label }) {
         const res = await get(url, allowLan);
         let bytes = 0;
