@@ -14,9 +14,11 @@ const LANG_PREFIX = new RegExp(`^(${LANG_CODES})\\s*[-–—]\\s*`, 'i');
 const LANG_SUFFIX = new RegExp(`\\s*[\\(\\[](${LANG_CODES})[\\)\\]]\\s*$`, 'i');
 
 /**
- * Bumped whenever normalizeTitle's output changes for any input. A titles table loaded under another version is not
- * fresh (desktop reloads it; the TV ignores a prebuilt file of another version). tmdb-norm-version.test.ts fails on
- * any output change until this is bumped.
+ * Bumped for ANY change to what goes into a titles file or how one is checked: normalizeTitle's output, the rows the
+ * titles loader keeps, the file's schema, the prebuilt manifest format. A table loaded under another version is not
+ * fresh (desktop reloads it; the TV only installs a prebuilt file of its own version). tmdb-norm-version.test.ts fails
+ * on any normalizeTitle output change until this is bumped. Steps (and the cache repo's APP_REF pins for a bump):
+ * packages/data/PREBUILT-TITLES.md.
  */
 export const TITLE_NORM_VERSION = 1;
 

@@ -1,7 +1,8 @@
 /**
  * The prebuilt TMDB titles file: tmdb-titles.sqlite built nightly by the sbtlTV-tmdb-cache repo with this package's
  * own loader (scripts/build-titles.ts), published as a GitHub Release asset with a manifest. The TV installs it whole
- * instead of building the tables itself (minutes on a stick); desktop never uses it.
+ * instead of building the tables itself (minutes on a stick); desktop never uses it. How it fits together and how to
+ * bump the version: packages/data/PREBUILT-TITLES.md.
  */
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import type { Log, Platform } from './platform.js';
