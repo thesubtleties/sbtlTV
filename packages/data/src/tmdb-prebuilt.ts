@@ -5,7 +5,8 @@
  */
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import type { Log, Platform } from './platform.js';
-import { loadTitlesFile, openTitles, removeTitlesFile } from './tmdb-store.js';
+import { downloadToTempFile } from './epg.js';
+import { isCurrent, isFresh, loadTitlesFile, openTitles, removeTitlesFile, titlesMeta, titleTable } from './tmdb-store.js';
 
 export const PREBUILT_FORMAT = 1;
 export const PREBUILT_RELEASES_URL = 'https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases';
@@ -73,5 +74,78 @@ export async function buildPrebuiltTitles(platform: Platform, o: { outPath: stri
     throw e;
   } finally {
     for (const f of [o.movies, o.series]) platform.files.remove(f);
+  }
+}
+
+export interface PrebuiltOptions { releasesUrl: string; tempDir: string; nowMs: number; log: Log }
+export type PrebuiltResult = 'current' | 'installed' | 'unavailable';
+const MAX_MANIFEST_BYTES = 64 * 1024;
+
+// The local file's build time when both kinds are current, else null (missing, damaged, old version, year-less).
+function localBuiltAt(platform: Platform, path: string, log: Log): number | null {
+  if (!platform.files.exists(path)) return null;
+  const db = openTitles(platform, path, log);
+  try {
+    const m = titlesMeta(db, 'movie'); const s = titlesMeta(db, 'series');
+    return m && s && isCurrent(m) && isCurrent(s) ? Math.min(m.loadedAt, s.loadedAt) : null;
+  } finally { db.close(); }
+}
+
+async function readSmallText(platform: Platform, p: string): Promise<string> {
+  let text = '';
+  for await (const chunk of platform.files.readText(p, MAX_MANIFEST_BYTES)) text += chunk;
+  return text;
+}
+
+// The unpacked file must be exactly what the manifest describes before it replaces anything.
+async function verify(platform: Platform, part: string, m: PrebuiltManifest): Promise<void> {
+  const size = platform.files.size(part);
+  if (size !== m.bytes) throw new Error(`size ${size} != ${m.bytes}`);
+  if (await platform.files.sha256(part) !== m.sha256) throw new Error('checksum mismatch');
+  const db = platform.openDb(part, { readOnly: true, busyTimeoutMs: 5000 });
+  try {
+    if ((db.prepare('pragma quick_check').get() as { quick_check: string }).quick_check !== 'ok') throw new Error('quick_check failed');
+    for (const kind of ['movie', 'series'] as const) {
+      const meta = titlesMeta(db, kind);
+      if (!meta || !isCurrent(meta) || meta.loadedAt !== m.builtAt) throw new Error(`${kind} meta does not match the manifest`);
+      const n = (db.prepare(`select count(*) n from ${titleTable(kind)}`).get() as { n: number }).n;
+      if (n !== m.rows[kind]) throw new Error(`${kind} rows ${n} != ${m.rows[kind]}`);
+    }
+  } finally { db.close(); }
+}
+
+// TV only. Replaces the titles file with the nightly prebuilt one when the local tables are older than a day and the
+// release has a newer build of this app's normalisation version. The file comes from the release the manifest names
+// (never "latest" twice: the release can change in between). Never throws; on any failure the old file stays as it
+// was and ensureTitles' fallbacks take over. Must run while the titles file is closed (matchTmdb, before openTitles).
+export async function ensurePrebuiltTitles(platform: Platform, path: string, o: PrebuiltOptions): Promise<PrebuiltResult> {
+  const { files } = platform;
+  const part = `${path}.part`;
+  const temps: string[] = [];
+  try {
+    const local = localBuiltAt(platform, path, o.log);
+    if (local !== null && isFresh(local, o.nowMs)) return 'current';
+    files.remove(part);
+    const manifestFile = await downloadToTempFile(platform, `${o.releasesUrl}/latest/download/${prebuiltManifestName()}`, o.tempDir, o.log, false, { prefix: 'tmdb-manifest', maxBytes: MAX_MANIFEST_BYTES, label: 'TMDB manifest' });
+    temps.push(manifestFile);
+    const m = parseManifest(await readSmallText(platform, manifestFile));
+    if (m.normVersion !== TITLE_NORM_VERSION) { o.log(`TMDB match: prebuilt titles are version ${m.normVersion}, this app uses ${TITLE_NORM_VERSION}`); return 'unavailable'; }
+    if (local !== null && m.builtAt <= local) { o.log('TMDB match: no newer prebuilt titles'); return 'unavailable'; }
+    const gz = await downloadToTempFile(platform, `${o.releasesUrl}/download/${m.tag}/${m.asset}`, o.tempDir, o.log, false, { prefix: 'tmdb-prebuilt', maxBytes: m.gzBytes, label: 'TMDB prebuilt download' });
+    temps.push(gz, part);
+    await platform.gunzip.gunzipFile(gz, part, { maxBytes: m.bytes, label: 'TMDB prebuilt decompression' });
+    // The archive goes before the check and the swap: on a stick, disk is tight.
+    files.remove(gz);
+    await verify(platform, part, m);
+    // A stale -wal or -journal must never be replayed onto the new file.
+    for (const s of ['-wal', '-shm', '-journal']) files.remove(path + s);
+    await files.rename(part, path);
+    o.log(`TMDB match: installed prebuilt titles from ${new Date(m.builtAt).toISOString().slice(0, 10)} (${m.rows.movie} movies, ${m.rows.series} series)`);
+    return 'installed';
+  } catch (e) {
+    o.log(`TMDB match: prebuilt titles unavailable: ${e instanceof Error ? e.message : String(e)}`);
+    return 'unavailable';
+  } finally {
+    for (const t of temps) files.remove(t);
   }
 }

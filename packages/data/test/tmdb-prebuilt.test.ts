@@ -1,11 +1,13 @@
 import { expect, test } from 'vitest';
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import { nodePlatform } from '../src/node/index.js';
-import { buildPrebuiltTitles, parseManifest, prebuiltAssetName, prebuiltManifestName, type PrebuiltManifest } from '../src/tmdb-prebuilt.js';
+import { buildPrebuiltTitles, ensurePrebuiltTitles, parseManifest, prebuiltAssetName, prebuiltManifestName, type PrebuiltManifest } from '../src/tmdb-prebuilt.js';
 import { openTitles, titlesMeta } from '../src/tmdb-store.js';
 
 const P = nodePlatform();
@@ -71,4 +73,131 @@ test.each([
   ['builtAt a string', JSON.stringify({ ...good, builtAt: '2026' })],
 ])('parseManifest rejects %s', (_why, text) => {
   expect(() => parseManifest(text)).toThrow(/^prebuilt manifest: /);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const BUILT = 100 * DAY;
+
+// A fake releases host: /r/latest/download/<manifest> and /r/download/<tag>/<asset>, logging every request.
+async function release(edit: (m: PrebuiltManifest, gz: Buffer) => { m?: PrebuiltManifest; gz?: Buffer } = () => ({})) {
+  const { outPath, rows } = await buildFixture(dir(), BUILT);
+  const raw = readFileSync(outPath);
+  let gz: Buffer = gzipSync(raw);
+  let m: PrebuiltManifest = { format: 1, normVersion: TITLE_NORM_VERSION, builtAt: BUILT, tag: 'titles-x', asset: prebuiltAssetName(), sha256: createHash('sha256').update(raw).digest('hex'), bytes: raw.length, gzBytes: gz.length, rows };
+  const e = edit(m, gz); m = e.m ?? m; gz = e.gz ?? gz;
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url ?? '');
+    if (req.url === `/r/latest/download/${prebuiltManifestName()}`) { res.writeHead(200); res.end(JSON.stringify(m)); return; }
+    if (req.url === `/r/download/${m.tag}/${m.asset}`) { res.writeHead(200); res.end(gz); return; }
+    res.writeHead(404); res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const releasesUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/r`;
+  return { releasesUrl, requests, close: () => server.close() };
+}
+// The real install never allows LAN; tests reach 127.0.0.1, so the guard is lifted for them only.
+const lan = { ...P, net: { ...P.net, downloadToFile: (u: string, dest: string, o: { maxBytes: number; allowLan: boolean; label: string }) => P.net.downloadToFile(u, dest, { ...o, allowLan: true }) } };
+function target() {
+  const d = dir();
+  return { d, file: path.join(d, 'tmdb-titles.sqlite'), tempDir: mkdtempSync(path.join(tmpdir(), 'pre-tmp-')), logs: [] as string[] };
+}
+// What the file holds (opening it read-write bumps SQLite's header change counter, so bytes are not compared).
+const dump = (file: string) => { const db = P.openDb(file, { readOnly: true, busyTimeoutMs: 1000 }); try { return ['meta', 'movie_titles', 'series_titles'].map((t) => db.prepare(`select * from ${t} order by rowid`).all().map((r) => ({ ...(r as object) }))); } finally { db.close(); } };
+const count = (file: string, table: string) => { const db = P.openDb(file, { readOnly: true, busyTimeoutMs: 1000 }); try { return (db.prepare(`select count(*) n from ${table}`).get() as { n: number }).n; } finally { db.close(); } };
+
+test('installs the prebuilt file over a missing table: pinned tag URL, verified, temp files gone', async () => {
+  const t = target(); const r = await release();
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: (m) => t.logs.push(m) })).toBe('installed');
+    expect(r.requests).toEqual([`/r/latest/download/${prebuiltManifestName()}`, `/r/download/titles-x/${prebuiltAssetName()}`]);
+    expect(count(t.file, 'movie_titles')).toBe(2);
+    expect(count(t.file, 'series_titles')).toBe(1);
+    expect(readdirSync(t.tempDir)).toEqual([]);
+    expect(readdirSync(t.d)).toEqual(['tmdb-titles.sqlite']);
+    expect(t.logs.at(-1)).toMatch(/installed prebuilt titles/);
+  } finally { r.close(); }
+});
+
+test('a fresh current table never touches the network', async () => {
+  const t = target(); const r = await release();
+  try {
+    await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} });
+    r.requests.length = 0;
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + DAY - 1, log: () => {} })).toBe('current');
+    expect(r.requests).toEqual([]);
+  } finally { r.close(); }
+});
+
+test('a manifest not newer than the local table is skipped without downloading the file (job stopped, clock behind)', async () => {
+  const t = target(); const r = await release();
+  try {
+    await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} });
+    r.requests.length = 0;
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 3 * DAY, log: (m) => t.logs.push(m) })).toBe('unavailable');
+    expect(r.requests).toEqual([`/r/latest/download/${prebuiltManifestName()}`]);
+    expect(t.logs.join('\n')).toMatch(/no newer prebuilt titles/);
+    expect(readdirSync(t.tempDir)).toEqual([]);
+  } finally { r.close(); }
+});
+
+test.each([
+  ['a checksum mismatch', (m: PrebuiltManifest) => ({ m: { ...m, sha256: 'b'.repeat(64) } })],
+  ['a truncated gzip', (_m: PrebuiltManifest, gz: Buffer) => ({ gz: gz.subarray(0, gz.length >> 1) })],
+  ['another normalisation version', (m: PrebuiltManifest) => ({ m: { ...m, normVersion: TITLE_NORM_VERSION + 1 } })],
+  ['rows that disagree with the file', (m: PrebuiltManifest) => ({ m: { ...m, rows: { movie: 99, series: 1 } } })],
+  ['a file bigger than the manifest says', (m: PrebuiltManifest) => ({ m: { ...m, bytes: m.bytes - 1 } })],
+  ['a download bigger than the manifest says', (m: PrebuiltManifest) => ({ m: { ...m, gzBytes: m.gzBytes - 1 } })],
+  ['a missing asset', (m: PrebuiltManifest) => ({ m: { ...m, asset: 'gone.sqlite.gz' } })],
+])('%s leaves the old file untouched and no temp files', async (_why, edit) => {
+  const t = target();
+  // An old, good table first.
+  const good = await release();
+  expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: good.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} })).toBe('installed');
+  good.close();
+  const before = dump(t.file);
+  const r = await release((m, gz) => { const e: { m?: PrebuiltManifest; gz?: Buffer } = edit(m, gz); return { ...e, m: { ...(e.m ?? m), builtAt: BUILT + DAY } }; });
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 2 * DAY, log: (m) => t.logs.push(m) })).toBe('unavailable');
+    expect(dump(t.file)).toEqual(before);
+    expect(readdirSync(t.tempDir)).toEqual([]);
+    expect(readdirSync(t.d)).toEqual(['tmdb-titles.sqlite']);
+  } finally { r.close(); }
+});
+
+test('an unreachable host or a 404 manifest (an app on another normalisation version) is unavailable, not thrown', async () => {
+  const t = target();
+  expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: 'http://127.0.0.1:1/r', tempDir: t.tempDir, nowMs: BUILT, log: () => {} })).toBe('unavailable');
+  const r = await release();
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: `${r.releasesUrl}/nothing-here`, tempDir: t.tempDir, nowMs: BUILT, log: (m) => t.logs.push(m) })).toBe('unavailable');
+    expect(t.logs.join('\n')).toMatch(/HTTP 404/);
+    expect(readdirSync(t.tempDir)).toEqual([]);
+  } finally { r.close(); }
+});
+
+test('a leftover .part from a killed install is removed by the next attempt', async () => {
+  const t = target(); writeFileSync(t.file + '.part', 'junk');
+  const r = await release();
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} })).toBe('installed');
+    expect(existsSync(t.file + '.part')).toBe(false);
+  } finally { r.close(); }
+});
+
+test('a damaged local file is replaced by the prebuilt one', async () => {
+  const t = target(); writeFileSync(t.file, 'not a database');
+  const r = await release();
+  try {
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} })).toBe('installed');
+    expect(count(t.file, 'movie_titles')).toBe(2);
+  } finally { r.close(); }
+});
+
+test('the real install refuses LAN hosts (allowLan stays false)', async () => {
+  const t = target(); const r = await release();
+  try {
+    expect(await ensurePrebuiltTitles(P, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT, log: (m) => t.logs.push(m) })).toBe('unavailable');
+    expect(r.requests).toEqual([]);
+  } finally { r.close(); }
 });
