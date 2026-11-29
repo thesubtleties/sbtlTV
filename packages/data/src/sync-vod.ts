@@ -1,100 +1,93 @@
 import type { Source, Category, Movie, Series, Season } from '@sbtltv/core';
 import { extractMatchParams } from '@sbtltv/core';
+import type { XtreamClient } from '@sbtltv/local-adapter';
 import { openTitles, ensureTitles, titleSources } from './tmdb-store.js';
 import { titleMatcher } from './tmdb-match.js';
 import type { Db } from './platform.js';
 import type { StageContext } from './sync-channels.js';
-import { replaceVod, replaceEpisodes, applyTmdbMatches } from './writes.js';
+import { commitStagedVod, replaceEpisodes, applyTmdbMatches } from './writes.js';
 import type { VodCategoryInput } from './writes.js';
+import { openVodStaging, type VodStaging } from './vod-staging.js';
+import { xtreamVodLists } from './vod-lists.js';
 
 export interface VodClient {
   getVodCategories(): Promise<Category[]>;
-  getVodStreams(): Promise<Movie[]>;
   getSeriesCategories(): Promise<Category[]>;
-  getSeries(): Promise<Series[]>;
+  /** The provider's movie list, one item at a time (never held whole). Resolves to the count; throws like a failed fetch. */
+  streamMovies(onItem: (m: Movie) => void): Promise<number>;
+  streamSeries(onItem: (s: Series) => void): Promise<number>;
   getSeriesInfo(seriesId: string): Promise<Season[]>;
+}
+
+export function xtreamVodClient(client: XtreamClient, ctx: StageContext): VodClient {
+  const lists = xtreamVodLists(client, { platform: ctx.platform, tempDir: ctx.tempDir, allowLan: ctx.allowLanSources });
+  return {
+    getVodCategories: () => client.getVodCategories(),
+    getSeriesCategories: () => client.getSeriesCategories(),
+    streamMovies: lists.streamMovies,
+    streamSeries: lists.streamSeries,
+    getSeriesInfo: (id) => client.getSeriesInfo(id),
+  };
 }
 
 const count = (db: StageContext['db'], sql: string, id: string) => (db.prepare(sql).get(id) as { c: number }).c;
 const orUndef = <T>(v: T | null): T | undefined => (v === null ? undefined : v);
 
-// Re-reads a source's stored rows in the provider shape, so a skipped half of the
-// sync can be handed back to replaceVod unchanged (every provider column, not
-// just the keys, or the upsert would blank them).
-function storedMovies(db: StageContext['db'], sourceId: string): Movie[] {
-  const rows = db.prepare(`
-    select m.stream_id, m.source_id, m.name, m.title, m.year, m.stream_icon, m.direct_url, m.plot, m."cast", m.director, m.genre, m.release_date, m.duration, m.rating, m.tmdb_id,
-           (select json_group_array(category_id) from vod_item_categories ic where ic.item_id = m.stream_id and ic.item_type = 'movie') as cats
-    from vod_movies m where m.source_id = ?`).all(sourceId) as Record<string, string | number | null>[];
-  return rows.map((r) => ({
-    stream_id: r.stream_id as string, source_id: r.source_id as string, name: r.name as string, stream_icon: (r.stream_icon as string) ?? '', direct_url: r.direct_url as string,
-    title: orUndef(r.title as string | null), year: orUndef(r.year as string | null), plot: orUndef(r.plot as string | null), cast: orUndef(r.cast as string | null),
-    director: orUndef(r.director as string | null), genre: orUndef(r.genre as string | null), release_date: orUndef(r.release_date as string | null),
-    duration: orUndef(r.duration as number | null), rating: orUndef(r.rating as string | null), tmdb_id: orUndef(r.tmdb_id as number | null),
-    category_ids: JSON.parse(r.cats as string) as string[],
-  }));
-}
-function storedSeries(db: StageContext['db'], sourceId: string): Series[] {
-  const rows = db.prepare(`
-    select s.series_id, s.source_id, s.name, s.title, s.year, s.cover, s.plot, s."cast", s.genre, s.release_date, s.rating, s.tmdb_id,
-           (select json_group_array(category_id) from vod_item_categories ic where ic.item_id = s.series_id and ic.item_type = 'series') as cats
-    from vod_series s where s.source_id = ?`).all(sourceId) as Record<string, string | number | null>[];
-  return rows.map((r) => ({
-    series_id: r.series_id as string, source_id: r.source_id as string, name: r.name as string, cover: (r.cover as string) ?? '',
-    title: orUndef(r.title as string | null), year: orUndef(r.year as string | null), plot: orUndef(r.plot as string | null), cast: orUndef(r.cast as string | null),
-    genre: orUndef(r.genre as string | null), release_date: orUndef(r.release_date as string | null), rating: orUndef(r.rating as string | null), tmdb_id: orUndef(r.tmdb_id as number | null),
-    category_ids: JSON.parse(r.cats as string) as string[],
-  }));
-}
-
 export async function syncVod(ctx: StageContext, source: Source, client: VodClient): Promise<{ movies: number; series: number } | null> {
   ctx.progress({ sourceId: source.id, stage: 'vod', state: 'started' });
+  let staging: VodStaging | null = null;
   try {
+    // Both lists stream into one scratch file next to the data file; nothing reaches the real tables until the commit.
+    staging = openVodStaging(ctx.db, ctx.platform, ctx.stagingDir);
+    const st = staging;
     const fail = (what: string) => (e: unknown) => { ctx.log('vod', `${what} fetch failed, keeping existing data: ${e instanceof Error ? e.message : String(e)}`); return null; };
     const [movieCats, movies, seriesCats, series] = await Promise.all([
-      client.getVodCategories().catch(fail('Movie category')), client.getVodStreams().catch(fail('Movie')),
-      client.getSeriesCategories().catch(fail('Series category')), client.getSeries().catch(fail('Series')),
+      client.getVodCategories().catch(fail('Movie category')), client.streamMovies((m) => st.addMovie(m)).catch(fail('Movie')),
+      client.getSeriesCategories().catch(fail('Series category')), client.streamSeries((s) => st.addSeries(s)).catch(fail('Series')),
     ]);
+    st.flush();
     // Same rule as sync.ts: an empty list when data exists is treated as a bad response and skipped.
     const existingMovies = count(ctx.db, 'select count(*) c from vod_movies where source_id = ?', source.id);
     const existingSeries = count(ctx.db, 'select count(*) c from vod_series where source_id = ?', source.id);
-    const useMovies = movies !== null && movieCats !== null && !(movies.length === 0 && existingMovies > 0);
-    const useSeries = series !== null && seriesCats !== null && !(series.length === 0 && existingSeries > 0);
-    if (movies !== null && movies.length === 0 && existingMovies > 0) ctx.log('vod', 'Movie fetch returned empty but we have existing data, keeping it');
-    if (series !== null && series.length === 0 && existingSeries > 0) ctx.log('vod', 'Series fetch returned empty but we have existing data, keeping it');
+    const useMovies = movies !== null && movieCats !== null && !(movies === 0 && existingMovies > 0);
+    const useSeries = series !== null && seriesCats !== null && !(series === 0 && existingSeries > 0);
+    if (movies !== null && movies === 0 && existingMovies > 0) ctx.log('vod', 'Movie fetch returned empty but we have existing data, keeping it');
+    if (series !== null && series === 0 && existingSeries > 0) ctx.log('vod', 'Series fetch returned empty but we have existing data, keeping it');
     if (!useMovies && !useSeries) {
       ctx.log('vod', 'Movie and series fetch failed or came back empty, keeping existing data');
       ctx.progress({ sourceId: source.id, stage: 'vod', state: 'finished', counts: { movies: existingMovies, series: existingSeries } });
       return { movies: existingMovies, series: existingSeries };
     }
-    if (useMovies) ctx.log('vod', `Fetched ${movies!.length} movies, ${movieCats!.length} categories`);
-    if (useSeries) ctx.log('vod', `Fetched ${series!.length} series, ${seriesCats!.length} categories`);
-    const keepMovies: Movie[] = useMovies ? movies! : storedMovies(ctx.db, source.id);
-    const keepSeries: Series[] = useSeries ? series! : storedSeries(ctx.db, source.id);
+    if (useMovies) ctx.log('vod', `Fetched ${movies} movies, ${movieCats!.length} categories`);
+    if (useSeries) ctx.log('vod', `Fetched ${series} series, ${seriesCats!.length} categories`);
     const existingCats = ctx.db.prepare('select category_id, name, type from vod_categories where source_id = ?').all(source.id) as VodCategoryInput[];
     const categories: VodCategoryInput[] = [
       ...(useMovies ? movieCats!.map((c) => ({ category_id: c.category_id, name: c.category_name, type: 'movie' as const })) : existingCats.filter((c) => c.type === 'movie')),
       ...(useSeries ? seriesCats!.map((c) => ({ category_id: c.category_id, name: c.category_name, type: 'series' as const })) : existingCats.filter((c) => c.type === 'series')),
     ];
     const removedMovies = useMovies
-      ? existingMovies - (ctx.db.prepare('select count(*) c from vod_movies where source_id = ? and stream_id in (select value from json_each(?))').get(source.id, JSON.stringify(keepMovies.map((m) => m.stream_id))) as { c: number }).c
+      ? existingMovies - (ctx.db.prepare(`select count(*) c from vod_movies where source_id = ? and stream_id in (select stream_id from ${st.alias}.movies)`).get(source.id) as { c: number }).c
       : 0;
     const t0 = Date.now();
-    const tables = replaceVod(ctx.db, source.id, { movies: keepMovies, series: keepSeries, categories });
+    const tables = commitStagedVod(ctx.db, source.id, st, { useMovies, useSeries, categories, nowMs: Date.now() });
     ctx.changed(tables, source.id);
+    const movieCount = useMovies ? movies! : existingMovies;
+    const seriesCount = useSeries ? series! : existingSeries;
     if (removedMovies > 0) ctx.log('vod', `Removed ${removedMovies} movies no longer in source`);
-    ctx.log('vod', `VOD stored: ${keepMovies.length} movies, ${keepSeries.length} series, ${categories.length} categories in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-    ctx.progress({ sourceId: source.id, stage: 'vod', state: 'finished', counts: { movies: keepMovies.length, series: keepSeries.length } });
-    return { movies: keepMovies.length, series: keepSeries.length };
+    ctx.log('vod', `VOD stored: ${movieCount} movies, ${seriesCount} series, ${categories.length} categories in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    ctx.progress({ sourceId: source.id, stage: 'vod', state: 'finished', counts: { movies: movieCount, series: seriesCount } });
+    return { movies: movieCount, series: seriesCount };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     ctx.log('vod', `VOD sync failed: ${message}`);
     ctx.progress({ sourceId: source.id, stage: 'vod', state: 'failed', message });
     return null;
+  } finally {
+    staging?.discard();
   }
 }
 
-export async function syncEpisodes(ctx: StageContext, source: Source, client: VodClient, seriesId: string): Promise<number> {
+export async function syncEpisodes(ctx: StageContext, source: Source, client: Pick<VodClient, 'getSeriesInfo'>, seriesId: string): Promise<number> {
   ctx.progress({ sourceId: source.id, stage: 'episodes', state: 'started', seriesId });
   try {
     const seasons = await client.getSeriesInfo(seriesId);

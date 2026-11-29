@@ -4,7 +4,7 @@
  */
 import type { Source, Channel } from '@sbtltv/core';
 import type { StageContext } from './sync-stages.js';
-import { syncChannels, makeXtreamClient, syncEpg, syncVod, syncEpisodes, matchTmdb } from './sync-stages.js';
+import { syncChannels, makeXtreamClient, syncEpg, syncVod, xtreamVodClient, syncEpisodes, matchTmdb } from './sync-stages.js';
 import { deleteSource, clearAll, updateVodDetails } from './writes.js';
 import type { SyncJob } from './router.js';
 
@@ -51,7 +51,7 @@ export async function runJob(c: StageContext, sources: Source[], job: SyncJob): 
     case 'vod': {
       const client = makeXtreamClient(source);
       if (!client) return;
-      const out = await syncVod(c, source, client);
+      const out = await syncVod(c, source, xtreamVodClient(client, c));
       if (out) await matchTmdb(c, source);
       return;
     }

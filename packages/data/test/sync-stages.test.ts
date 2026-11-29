@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import type { Source, DataTable, SyncProgress } from '@sbtltv/core';
+import type { Source, DataTable, SyncProgress, Movie, Series, Category } from '@sbtltv/core';
 import { createSchema } from '../src/schema.js';
 import { nodePlatform } from '../src/node/index.js';
 import { openTitles } from '../src/tmdb-store.js';
@@ -12,6 +12,17 @@ function ctx(db: DatabaseSync) {
   const progress: SyncProgress[] = [];
   const c: StageContext = { db, platform: nodePlatform(), tempDir: '/tmp', tmdbPath: '/nonexistent/tmdb-titles.sqlite', stagingDir: mkdtempSync(path.join(tmpdir(), 'stg-')), allowLanSources: false, log: () => {}, progress: (p) => progress.push(p), changed: (t, s) => changed.push([t, s]) };
   return { c, changed, progress };
+}
+// A VodClient whose lists stream from arrays (or throw); failAfter makes a list break part-way.
+function vodFake(p: { movies?: Movie[] | Error; series?: Series[] | Error; movieCats?: Category[] | Error; seriesCats?: Category[] | Error; failAfter?: number; seriesInfo?: VodClient['getSeriesInfo'] }): VodClient {
+  const list = <T>(v: T[] | Error | undefined) => async (onItem: (x: T) => void) => {
+    if (v instanceof Error) throw v;
+    let n = 0;
+    for (const x of v ?? []) { if (p.failAfter !== undefined && n === p.failAfter) throw new Error('connection reset'); onItem(x); n++; }
+    return n;
+  };
+  const cats = (v: Category[] | Error | undefined) => async () => { if (v instanceof Error) throw v; return v ?? []; };
+  return { getVodCategories: cats(p.movieCats), getSeriesCategories: cats(p.seriesCats), streamMovies: list(p.movies), streamSeries: list(p.series), getSeriesInfo: p.seriesInfo ?? (async () => []) };
 }
 const source: Source = { id: 's1', name: 'P', type: 'xtream', url: 'http://x', username: 'u', password: 'p', enabled: true };
 
@@ -55,12 +66,12 @@ test('syncVod skips an empty list when data already exists, and syncEpisodes rep
   const db = new DatabaseSync(':memory:'); createSchema(db);
   db.exec("insert into vod_movies(stream_id, source_id, name, title, year, direct_url, plot) values ('s1_m0', 's1', 'Kept (1999)', 'Kept', '1999', 'u', 'a plot')");
   const { c } = ctx(db);
-  const vod: VodClient = {
-    async getVodCategories() { return []; }, async getVodStreams() { return []; },
-    async getSeriesCategories() { return [{ category_id: 's1_d', category_name: 'Drama', source_id: 's1' }]; },
-    async getSeries() { return [{ series_id: 's1_sr', name: 'Lost', cover: '', category_ids: ['s1_d'], source_id: 's1' }]; },
-    async getSeriesInfo() { return [{ season_number: 1, episodes: [{ id: 's1_e1', title: 'Pilot', episode_num: 1, season_num: 1, direct_url: 'u' }] }]; },
-  };
+  const vod = vodFake({
+    movieCats: [], movies: [],
+    seriesCats: [{ category_id: 's1_d', category_name: 'Drama', source_id: 's1' }],
+    series: [{ series_id: 's1_sr', name: 'Lost', cover: '', category_ids: ['s1_d'], source_id: 's1' }],
+    seriesInfo: async () => [{ season_number: 1, episodes: [{ id: 's1_e1', title: 'Pilot', episode_num: 1, season_num: 1, direct_url: 'u' }] }] as never,
+  });
   const out = await syncVod(c, source, vod);
   assert.deepEqual(out, { movies: 1, series: 1 });
   assert.equal((db.prepare("select count(*) c from vod_movies").get() as { c: number }).c, 1, 'empty movie list did not wipe existing movies');
@@ -98,13 +109,11 @@ test('syncVod replaces movies and keeps series untouched when the series fetch r
   const db = new DatabaseSync(':memory:'); createSchema(db);
   db.exec("insert into vod_series(series_id, source_id, name, tmdb_id, plot) values ('s1_sr', 's1', 'Kept', 4607, 'a plot'); insert into vod_episodes(id, series_id, season_num, episode_num, title, direct_url) values ('s1_e1', 's1_sr', 1, 1, 'Pilot', 'u')");
   const { c, progress } = ctx(db);
-  const vod: VodClient = {
-    async getVodCategories() { return [{ category_id: 's1_a', category_name: 'Action', source_id: 's1' }]; },
-    async getVodStreams() { return [{ stream_id: 's1_m1', name: 'Heat', stream_icon: '', category_ids: ['s1_a'], direct_url: 'u', source_id: 's1' }]; },
-    async getSeriesCategories() { throw new Error('panel down'); },
-    async getSeries() { throw new Error('panel down'); },
-    async getSeriesInfo() { return []; },
-  };
+  const vod = vodFake({
+    movieCats: [{ category_id: 's1_a', category_name: 'Action', source_id: 's1' }],
+    movies: [{ stream_id: 's1_m1', name: 'Heat', stream_icon: '', category_ids: ['s1_a'], direct_url: 'u', source_id: 's1' }],
+    seriesCats: new Error('panel down'), series: new Error('panel down'),
+  });
   assert.deepEqual(await syncVod(c, source, vod), { movies: 1, series: 1 });
   const kept = db.prepare("select name, tmdb_id, plot from vod_series where series_id='s1_sr'").get() as { name: string; tmdb_id: number; plot: string };
   assert.deepEqual({ ...kept }, { name: 'Kept', tmdb_id: 4607, plot: 'a plot' });
@@ -324,4 +333,38 @@ test('a guide whose channels match but that has no programmes keeps the old guid
     assert.equal(progress.at(-1)?.state, 'finished');
     assert.deepEqual(readdirSync(c.stagingDir).filter((f) => f.startsWith('guide-staging-')), []);
   } finally { close(); }
+});
+
+test('a list that fails part-way applies nothing of that half', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, direct_url) values ('s1_old', 's1', 'Old', 'u')");
+  const { c } = ctx(db);
+  const movies = [1, 2, 3].map((i) => ({ stream_id: `s1_m${i}`, name: `M${i}`, stream_icon: '', category_ids: [], direct_url: 'u', source_id: 's1' })) as Movie[];
+  await syncVod(c, source, vodFake({ movies, movieCats: [], series: [], seriesCats: [], failAfter: 2 }));
+  assert.deepEqual(db.prepare("select stream_id from vod_movies order by 1").all().map((r: any) => r.stream_id), ['s1_old']);
+});
+
+test('an empty list while data exists keeps the data (both halves)', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, direct_url) values ('s1_old', 's1', 'Old', 'u'); insert into vod_series(series_id, source_id, name) values ('s1_s', 's1', 'S')");
+  const { c } = ctx(db);
+  assert.deepEqual(await syncVod(c, source, vodFake({ movies: [], movieCats: [], series: [], seriesCats: [] })), { movies: 1, series: 1 });
+  assert.equal((db.prepare('select count(*) c from vod_movies').get() as { c: number }).c, 1);
+});
+
+test('a list whose category fetch failed is not used', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, direct_url) values ('s1_old', 's1', 'Old', 'u')");
+  const { c } = ctx(db);
+  const movies = [{ stream_id: 's1_new', name: 'New', stream_icon: '', category_ids: [], direct_url: 'u', source_id: 's1' }] as Movie[];
+  await syncVod(c, source, vodFake({ movies, movieCats: new Error('cats down'), series: [], seriesCats: [] }));
+  assert.deepEqual(db.prepare("select stream_id from vod_movies").all().map((r: any) => r.stream_id), ['s1_old']);
+});
+
+test('the staging file is gone after a sync, also after a failed one', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const { c } = ctx(db);
+  await syncVod(c, source, vodFake({ movies: [], movieCats: [], series: [], seriesCats: [] }));
+  await syncVod(c, source, vodFake({ movies: new Error('x'), movieCats: [], series: new Error('y'), seriesCats: [] }));
+  assert.deepEqual(nodePlatform().files.list(c.stagingDir).filter((f) => f.startsWith('vod-staging-')), []);
 });
