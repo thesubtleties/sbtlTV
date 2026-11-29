@@ -23,9 +23,19 @@ function answers(rules?: number) {
   return LOOKUPS.map(([t, y]) => m(t, y)?.id ?? null);
 }
 
+// Rules 2 (closest year): no title with the provider's year -> the closest year within 2 (then the more popular, then the
+// earlier line); nothing within 2 -> the most popular, as rules 1. "the " is retried only when the full title has nothing.
 test('the matcher\'s answers are pinned to MATCH_RULES_VERSION', () => {
-  expect({ version: MATCH_RULES_VERSION, answers: answers() }).toEqual({ version: 1, answers: [
+  expect({ version: MATCH_RULES_VERSION, answers: answers() }).toEqual({ version: 2, answers: [
+    2, 3, 3, 3, 1, 1, 1, 4,
+    10, 10, 11, 20, 31, 30, null,
+  ] });
+});
+
+// The one-time re-check of existing matches compares with what rules 1 answered: it must stay exactly that.
+test('rules 1 still answers as before (most popular of any year when the year has no title)', () => {
+  expect(answers(1)).toEqual([
     2, 1, 1, 1, 1, 1, 1, 1,
     10, 10, 11, 20, 30, 30, null,
-  ] });
+  ]);
 });
