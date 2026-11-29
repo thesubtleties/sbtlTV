@@ -6,14 +6,23 @@
  * write connection; SQLite serialises the actual writes with its busy timeout.
  */
 import { isSameJob, type SyncJob } from './router.js';
+import { jobKey, STRIKES_TO_PARK, type StrikeStore } from './job-strikes.js';
 
 export type LaneName = 'sync' | 'quick';
 
 export interface LaneHooks {
   send(lane: LaneName, job: SyncJob): void;
   failed(job: SyncJob): void;
+  /** The job crashed its worker STRIKES_TO_PARK times in a row and will not be retried automatically. */
+  parked?(job: SyncJob): void;
   now?(): number;
 }
+
+/** manual: the user asked for this job (a Sync press, opening a series): it runs even when parked. */
+export interface EnqueueOptions { manual?: boolean }
+
+// Until the coordinator hands over its store: today's behaviour, never park.
+const noStrikes: StrikeStore = { started() {}, finished() {}, abandon() {}, crashed: () => 0, isParked: () => false, unpark() {}, recoverInterrupted: () => [], close() {} };
 
 // A hover prefetch still waiting after this is dropped: the user has moved on,
 // and a backed-up lane should not reach the provider for cards left long ago.
@@ -41,14 +50,27 @@ export class JobLanes {
 
   private queuedAt = new WeakMap<SyncJob, number>();
 
+  private strikes: StrikeStore = noStrikes;
+
   constructor(private hooks: LaneHooks) {}
 
   private now(): number {
     return this.hooks.now ? this.hooks.now() : Date.now();
   }
 
-  // Returns false when an identical job is already queued or running on the lane.
-  enqueue(job: SyncJob): boolean {
+  // The coordinator's strike store (job-strikes.ts): from now on a job that crashes its worker twice in a row is parked.
+  useStrikes(store: StrikeStore): void {
+    this.strikes = store;
+  }
+
+  // Returns false when an identical job is already queued or running on the lane, or the job is parked (and the
+  // request is not manual).
+  enqueue(job: SyncJob, opts: EnqueueOptions = {}): boolean {
+    const key = jobKey(job);
+    if (key && this.strikes.isParked(key)) {
+      if (!opts.manual) return false;
+      this.strikes.unpark(key);
+    }
     let name = laneFor(job);
     if (this.lanes[name].dead) name = 'sync';
     const lane = this.lanes[name];
@@ -85,18 +107,24 @@ export class JobLanes {
   }
 
   finished(name: LaneName): void {
+    const job = this.lanes[name].inFlight;
+    const key = job && jobKey(job);
+    if (key) this.strikes.finished(key);
     this.lanes[name].inFlight = null;
     this.pump(name);
   }
 
   // The worker died: whatever it was running is reported as failed and goes
-  // back to the front of the queue for the replacement worker.
+  // back to the front of the queue for the replacement worker, unless it has now
+  // crashed its worker twice in a row: then it is parked and reported once.
   crashed(name: LaneName): void {
     const lane = this.lanes[name];
     lane.ready = false;
     if (lane.inFlight) {
       const job = lane.inFlight;
       lane.inFlight = null;
+      const key = jobKey(job);
+      if (key && this.strikes.crashed(key) >= STRIKES_TO_PARK) { this.hooks.parked?.(job); return; }
       this.hooks.failed(job);
       // A hover warm-up retries behind what the user opened, unless a newer one waits.
       if (!isPrefetch(job)) lane.queue.unshift(job);
@@ -116,6 +144,14 @@ export class JobLanes {
     for (const job of moved) this.enqueue(job);
   }
 
+  // A normal shutdown: running jobs stop without a strike.
+  abandonInFlight(): void {
+    for (const lane of Object.values(this.lanes)) {
+      const key = lane.inFlight && jobKey(lane.inFlight);
+      if (key) this.strikes.abandon(key);
+    }
+  }
+
   pending(name: LaneName): SyncJob[] {
     const lane = this.lanes[name];
     return [...(lane.inFlight ? [lane.inFlight] : []), ...lane.queue];
@@ -128,6 +164,8 @@ export class JobLanes {
     lane.queue = lane.queue.filter((q) => !isPrefetch(q) || now - (this.queuedAt.get(q) ?? now) < PREFETCH_EXPIRY_MS);
     if (lane.queue.length === 0) return;
     lane.inFlight = lane.queue.shift()!;
+    const key = jobKey(lane.inFlight);
+    if (key) this.strikes.started(key);
     this.hooks.send(name, lane.inFlight);
   }
 }
