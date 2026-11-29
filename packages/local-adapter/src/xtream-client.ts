@@ -214,17 +214,13 @@ export class XtreamClient {
     }));
   }
 
-  async getVodStreams(categoryId?: string): Promise<Movie[]> {
-    let url = this.buildApiUrl('get_vod_streams');
-    if (categoryId) {
-      const rawCatId = categoryId.replace(`${this.sourceId}_vod_`, '');
-      url += `&category_id=${rawCatId}`;
-    }
+  vodStreamsUrl(): string { return this.buildApiUrl('get_vod_streams'); }
+  seriesUrl(): string { return this.buildApiUrl('get_series'); }
 
-    const data = await this.fetchJson<XtreamVodStream[]>(url);
-    if (!Array.isArray(data)) return [];
-
-    return data.map(vod => ({
+  // One item of get_vod_streams / get_series, mapped as the list calls always did (the data layer streams the lists
+  // item by item and maps each with these).
+  toMovie(vod: XtreamVodStream): Movie {
+    return {
       stream_id: `${this.sourceId}_${vod.stream_id}`,
       name: vod.name,
       title: vod.title,
@@ -239,7 +235,37 @@ export class XtreamClient {
       genre: vod.genre,
       release_date: vod.releasedate,
       rating: vod.rating,
-    }));
+    };
+  }
+
+  toSeries(series: XtreamSeries): Series {
+    return {
+      series_id: `${this.sourceId}_${series.series_id}`,
+      name: series.name,
+      title: series.title,
+      year: series.year,
+      cover: series.cover || '',
+      category_ids: series.category_id ? [`${this.sourceId}_series_${series.category_id}`] : [],
+      source_id: this.sourceId,
+      plot: series.plot,
+      cast: series.cast,
+      genre: series.genre,
+      release_date: series.releaseDate,
+      rating: series.rating,
+    };
+  }
+
+  async getVodStreams(categoryId?: string): Promise<Movie[]> {
+    let url = this.buildApiUrl('get_vod_streams');
+    if (categoryId) {
+      const rawCatId = categoryId.replace(`${this.sourceId}_vod_`, '');
+      url += `&category_id=${rawCatId}`;
+    }
+
+    const data = await this.fetchJson<XtreamVodStream[]>(url);
+    if (!Array.isArray(data)) return [];
+
+    return data.map((vod) => this.toMovie(vod));
   }
 
   // ===========================================================================
@@ -268,20 +294,7 @@ export class XtreamClient {
     const data = await this.fetchJson<XtreamSeries[]>(url);
     if (!Array.isArray(data)) return [];
 
-    return data.map(series => ({
-      series_id: `${this.sourceId}_${series.series_id}`,
-      name: series.name,
-      title: series.title,
-      year: series.year,
-      cover: series.cover || '',
-      category_ids: series.category_id ? [`${this.sourceId}_series_${series.category_id}`] : [],
-      source_id: this.sourceId,
-      plot: series.plot,
-      cast: series.cast,
-      genre: series.genre,
-      release_date: series.releaseDate,
-      rating: series.rating,
-    }));
+    return data.map((s) => this.toSeries(s));
   }
 
   async getSeriesInfo(seriesId: string): Promise<Season[]> {
