@@ -127,6 +127,13 @@ export function seriesNeedingEpisodes(
   return heads.filter((h) => h.active.completed && !h.relatedIds.some((id) => have.has(id))).map((h) => h.series.series_id);
 }
 
+/** One card per series: progress stored before and after a series' TMDB id changed groups under two keys that resolve
+ *  to the same series. Heads come newest first, so the newest group's card is kept. */
+export function uniqueSeriesHeads<T extends { series: { series_id: string } }>(heads: T[]): T[] {
+  const seen = new Set<string>();
+  return heads.filter((h) => !seen.has(h.series.series_id) && !!seen.add(h.series.series_id));
+}
+
 /** Series whose list was already asked for this session (the series page asks again when opened). */
 const askedForEpisodes = new Set<string>();
 
@@ -157,7 +164,7 @@ function useSeriesItems(active: boolean): ContinueItem[] {
     if (!seriesReady) return [];
     const tmdbRows = byTmdb ?? [];
     const streamRows = new Map((byStream ?? []).map((s) => [s.series_id, s]));
-    return heads.map(({ key, active }) => {
+    const resolved = heads.map(({ key, active }) => {
       let series: StoredSeries | undefined;
       if (active.series_tmdb_id) series = tmdbRows.find((s) => s.tmdb_id === active.series_tmdb_id);
       if (!series && active.series_stream_id) series = streamRows.get(active.series_stream_id);
@@ -167,6 +174,7 @@ function useSeriesItems(active: boolean): ContinueItem[] {
         : [series.series_id];
       return { key, active, series, relatedIds };
     }).filter((x): x is NonNullable<typeof x> => x !== null);
+    return uniqueSeriesHeads(resolved);
   }, [heads, byTmdb, byStream, seriesReady]);
 
   const allSeriesIds = useMemo(() => [...new Set(resolvedHeads.flatMap((h) => h.relatedIds))], [resolvedHeads]);

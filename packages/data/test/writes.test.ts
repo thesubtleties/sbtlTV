@@ -462,3 +462,18 @@ test('series: the last listing decides, and a new year or title counts as a rena
   replaceVod(db, 's1', { movies: [], series: [s('d', 'EN - Lost'), s('d', '4K - Lost'), s('y', 'Dark', { year: '2018' }), s('t', 'Lost', { title: 'Lost' })], categories: [] });
   expect(stamps()).toEqual({ d: 5, y: 0, t: 0 });
 });
+
+test('lazy details fetched for an old match are not written once the row has moved to another TMDB id', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, direct_url, tmdb_id) values ('m', 's1', 'Heat', 'u', 949)");
+  db.exec("insert into vod_series(series_id, source_id, name, tmdb_id) values ('s', 's1', 'Lost', 4607)");
+  updateVodDetails(db, 'movie', 'm', { plot: 'old match plot', backdrop_path: '/old.jpg', director: 'x' }, 777);   // fetched for 777, row is 949 now
+  updateVodDetails(db, 'series', 's', { plot: 'old' }, 1);
+  expect({ ...(db.prepare('select plot, backdrop_path, director from vod_movies').get() as object) }).toEqual({ plot: null, backdrop_path: null, director: null });
+  expect((db.prepare('select plot from vod_series').get() as { plot: string | null }).plot).toBeNull();
+  updateVodDetails(db, 'movie', 'm', { plot: 'new match plot' }, 949);
+  expect((db.prepare('select plot from vod_movies').get() as { plot: string }).plot).toBe('new match plot');
+  // A request without the id (an older UI) behaves as before.
+  updateVodDetails(db, 'series', 's', { plot: 'any' });
+  expect((db.prepare('select plot from vod_series').get() as { plot: string }).plot).toBe('any');
+});

@@ -196,8 +196,8 @@ export function replaceEpisodes(db: Db, seriesId: string, episodes: Episode[], f
   });
 }
 
-// A row matched to a different TMDB id (a re-match after a rename) drops the old match's details: the plot, cast,
-// genre, director and backdrop fetched lazily for it. They are fetched again for the new id when the item is shown, and
+// A row matched to a different TMDB id (a re-match after a rename) drops the old match's details: plot, cast, genre,
+// director, backdrop and imdb_id, whether TMDB or the provider supplied them. They are fetched again for the new id when the item is shown, and
 // the next VOD sync writes back whatever the provider itself supplies (its non-empty fields always win).
 export function applyTmdbMatches(db: Db, kind: 'movie' | 'series', matches: { id: string; tmdb_id?: number; popularity?: number; matchAttemptedMs: number }[]): DataTable[] {
   const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
@@ -213,12 +213,14 @@ export function applyTmdbMatches(db: Db, kind: 'movie' | 'series', matches: { id
 }
 
 // Details fetched lazily from TMDB (plot, genre, cast, backdrop_path, and director for movies) fill empty columns only.
-export function updateVodDetails(db: Db, kind: 'movie' | 'series', itemId: string, fields: VodDetailFields): DataTable[] {
+// With tmdbId (the id they were fetched for) they are dropped when the row has since moved to another match: they
+// would otherwise stay on the new match for good (fill-empty never replaces them).
+export function updateVodDetails(db: Db, kind: 'movie' | 'series', itemId: string, fields: VodDetailFields, tmdbId?: number): DataTable[] {
   const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
   const key = kind === 'movie' ? 'stream_id' : 'series_id';
   const director = kind === 'movie' ? `, director = coalesce(nullif(director, ''), ?)` : '';
-  const params = [fields.plot ?? null, fields.genre ?? null, fields.cast ?? null, fields.backdrop_path ?? null, ...(kind === 'movie' ? [fields.director ?? null] : []), itemId];
-  db.prepare(`update ${table} set plot = coalesce(nullif(plot, ''), ?), genre = coalesce(nullif(genre, ''), ?), "cast" = coalesce(nullif("cast", ''), ?), backdrop_path = coalesce(nullif(backdrop_path, ''), ?)${director} where ${key} = ?`).run(...params);
+  const params = [fields.plot ?? null, fields.genre ?? null, fields.cast ?? null, fields.backdrop_path ?? null, ...(kind === 'movie' ? [fields.director ?? null] : []), itemId, ...(tmdbId !== undefined ? [tmdbId] : [])];
+  db.prepare(`update ${table} set plot = coalesce(nullif(plot, ''), ?), genre = coalesce(nullif(genre, ''), ?), "cast" = coalesce(nullif("cast", ''), ?), backdrop_path = coalesce(nullif(backdrop_path, ''), ?)${director} where ${key} = ?${tmdbId !== undefined ? ' and tmdb_id = ?' : ''}`).run(...params);
   return [table];
 }
 

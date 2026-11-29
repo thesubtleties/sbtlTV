@@ -131,13 +131,30 @@ export async function clearMovieTitle(tmdbId: number | undefined, id: string): P
   await clearProgressIds([...new Set([id, ...ids])]);
 }
 
-/** A whole series group by identity; uses the INDEXED field (series_tmdb_id or the v13 series_stream_id) — no full scan. */
+/** A series' episode records by either INDEXED key (series_tmdb_id, the v13 series_stream_id), no full scan. Both:
+ *  a series' TMDB id can change after episodes were watched (a later match, or a re-match after a provider rename). */
+export async function seriesProgressRecords(series: { tmdbId?: number; seriesStreamId?: string }): Promise<StoredWatchProgress[]> {
+  const [byTmdb, byStream] = await Promise.all([
+    series.tmdbId != null ? db.watchProgress.where('series_tmdb_id').equals(series.tmdbId).toArray() : Promise.resolve([]),
+    series.seriesStreamId ? db.watchProgress.where('series_stream_id').equals(series.seriesStreamId).toArray() : Promise.resolve([]),
+  ]);
+  return [...new Map([...byTmdb, ...byStream].map((r) => [r.id, r])).values()];
+}
+
+/** A whole series group by identity (either key). */
 export async function clearProgressSeries(id: { tmdbId?: number; seriesStreamId?: string }): Promise<void> {
-  let keys: string[];
-  if (id.tmdbId != null) keys = await db.watchProgress.where('series_tmdb_id').equals(id.tmdbId).primaryKeys();
-  else if (id.seriesStreamId) keys = await db.watchProgress.where('series_stream_id').equals(id.seriesStreamId).primaryKeys();
-  else return;
-  await clearProgressIds(keys);
+  if (id.tmdbId == null && !id.seriesStreamId) return;
+  await clearProgressIds((await seriesProgressRecords(id)).map((r) => r.id));
+}
+
+/** "S{season}_E{episode}" -> progress; when an episode has two records (before and after a TMDB id change), the newest. */
+export function episodeProgressMapOf(items: StoredWatchProgress[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const item of [...items].sort((a, b) => +a.updated_at - +b.updated_at)) {
+    if (item.season_num == null || item.episode_num == null) continue;
+    map.set(`S${item.season_num}_E${item.episode_num}`, item.progress);
+  }
+  return map;
 }
 
 /** Clear progress: a single id (movie/episode), or an entire series group by identity. */
@@ -226,21 +243,8 @@ export function useEpisodeProgressMap(
   series: { tmdbId?: number; sourceId?: string; seriesStreamId?: string }
 ): Map<string, number> {
   return useLiveQuery(async () => {
-    let items: StoredWatchProgress[];
-    if (series.tmdbId != null) {
-      items = await db.watchProgress.where('series_tmdb_id').equals(series.tmdbId).toArray();
-    } else if (series.seriesStreamId) {
-      // Indexed via the v13 series_stream_id index — covers non-TMDB series (#65 gap).
-      items = await db.watchProgress.where('series_stream_id').equals(series.seriesStreamId).toArray();
-    } else {
-      return EMPTY_EPISODE_MAP;
-    }
-    const map = new Map<string, number>();
-    for (const item of items) {
-      if (item.season_num == null || item.episode_num == null) continue;
-      map.set(`S${item.season_num}_E${item.episode_num}`, item.progress);
-    }
-    return map;
+    if (series.tmdbId == null && !series.seriesStreamId) return EMPTY_EPISODE_MAP;
+    return episodeProgressMapOf(await seriesProgressRecords(series));
   }, [series.tmdbId, series.sourceId, series.seriesStreamId]) ?? EMPTY_EPISODE_MAP;
 }
 

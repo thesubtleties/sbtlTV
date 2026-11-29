@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../db';
-import { updateWatchProgress, getResumePosition, getSubtitleDelayCandidate } from './useWatchProgress';
+import { updateWatchProgress, getResumePosition, getSubtitleDelayCandidate, seriesProgressRecords, episodeProgressMapOf, clearProgressSeries } from './useWatchProgress';
 
 beforeEach(async () => { await db.watchProgress.clear(); });
 
@@ -158,6 +158,36 @@ describe('removing a movie from Continue Watching', () => {
     const base = { type: 'movie' as const, tmdb_id: 603, position: 10, duration: 100, progress: 10, completed: false };
     await db.watchProgress.bulkPut([{ id: 'movie_a', stream_id: 'a', updated_at: new Date(2), ...base }, { id: 'movie_b', stream_id: 'b', updated_at: new Date(1), ...base }]);
     await clearMovieTitle(603, 'movie_a');
+    expect(await db.watchProgress.count()).toBe(0);
+  });
+});
+
+// A series' TMDB id can change after episodes were watched (a later match, or a re-match after a provider rename):
+// its records are found by either key, the newest record of an episode wins, and clearing takes both.
+describe('series progress found by TMDB id or series stream id', () => {
+  const ep = (id: string, keys: { series_tmdb_id?: number; series_stream_id?: string }, e: number, progress: number, at: number) => db.watchProgress.put({
+    id, type: 'episode', ...keys, stream_id: `ep-${id}`, season_num: 1, episode_num: e, position: progress, duration: 100, progress, completed: false, updated_at: new Date(at),
+  });
+
+  it('collects records stored before the match (stream id only) and after it (TMDB id)', async () => {
+    await ep('a', { series_stream_id: 'S42' }, 1, 40, 1);
+    await ep('b', { series_tmdb_id: 1399, series_stream_id: 'S42' }, 2, 60, 2);
+    await ep('c', { series_tmdb_id: 777, series_stream_id: 'S42' }, 3, 10, 3);   // the old match, before a re-match
+    await ep('z', { series_tmdb_id: 5, series_stream_id: 'OTHER' }, 1, 99, 4);
+    const ids = (await seriesProgressRecords({ tmdbId: 1399, seriesStreamId: 'S42' })).map((r) => r.id).sort();
+    expect(ids).toEqual(['a', 'b', 'c']);
+  });
+
+  it('the newest record of an episode wins in the map', async () => {
+    await ep('new', { series_tmdb_id: 1399, series_stream_id: 'S42' }, 1, 80, 9);
+    await ep('old', { series_stream_id: 'S42' }, 1, 20, 1);
+    expect(episodeProgressMapOf(await seriesProgressRecords({ tmdbId: 1399, seriesStreamId: 'S42' })).get('S1_E1')).toBe(80);
+  });
+
+  it('clearing a series clears the records under both keys', async () => {
+    await ep('a', { series_stream_id: 'S42' }, 1, 40, 1);
+    await ep('b', { series_tmdb_id: 1399, series_stream_id: 'S42' }, 2, 60, 2);
+    await clearProgressSeries({ tmdbId: 1399, seriesStreamId: 'S42' });
     expect(await db.watchProgress.count()).toBe(0);
   });
 });

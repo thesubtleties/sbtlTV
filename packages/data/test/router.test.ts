@@ -180,3 +180,14 @@ test('a non-boolean auto flag is refused', () => {
   routeRendererMessage(db, { id: 2, type: 'syncEpisodes', seriesId: 's1_5', auto: 'yes' } as never, (r) => replies.push(r), () => {});
   assert.equal(replies[0].ok, false);
 });
+
+test('updateVodDetails carries the TMDB id the details were fetched for; a non-number id is refused', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  const jobs: unknown[] = []; const replies: unknown[] = [];
+  routeRendererMessage(db, { id: 13, type: 'updateVodDetails', kind: 'movie', itemId: 's1_m1', fields: { plot: 'p' }, tmdbId: 949 }, (r) => replies.push(r), (j) => jobs.push(j));
+  assert.deepEqual(jobs, [{ kind: 'vodDetails', itemKind: 'movie', itemId: 's1_m1', fields: { plot: 'p' }, tmdbId: 949 }]);
+  const refused: unknown[] = [];
+  routeRendererMessage(db, { id: 14, type: 'updateVodDetails', kind: 'movie', itemId: 's1_m1', fields: { plot: 'p' }, tmdbId: '949' as unknown as number }, (r) => replies.push(r), (j) => refused.push(j));
+  assert.equal(refused.length, 0);
+  assert.equal((replies.at(-1) as { ok: boolean }).ok, false);
+});

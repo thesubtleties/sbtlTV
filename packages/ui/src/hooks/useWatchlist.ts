@@ -22,11 +22,18 @@ function wlSortKey(tmdbId: number | undefined, streamOrSeriesId: string | undefi
   return tmdbId ? `tmdb_${tmdbId}` : streamOrSeriesId ?? '';
 }
 
+/** A title's entry under its TMDB id or its stream id: the id can change after it was put on the list (a later match,
+ *  or a re-match after a provider rename), and the entry keeps the key it was saved under. */
+export async function findWatchlistEntry(type: 'movie' | 'series', tmdbId?: number, streamId?: string): Promise<StoredWatchlistItem | undefined> {
+  if (tmdbId) { const e = await db.watchlist.get(wlId(type, String(tmdbId))); if (e) return e; }
+  if (!streamId) return undefined;
+  return (await db.watchlist.get(wlId(type, streamId))) ?? db.watchlist.where('type').equals(type).filter((w) => w.stream_id === streamId).first();
+}
+
 export function useIsOnWatchlist(type: 'movie' | 'series', tmdbId?: number, streamId?: string): boolean {
-  const key = tmdbId ? String(tmdbId) : streamId;
   const item = useLiveQuery(
-    () => key ? db.watchlist.get(wlId(type, key)) : undefined,
-    [type, key]
+    () => (tmdbId || streamId ? findWatchlistEntry(type, tmdbId, streamId) : undefined),
+    [type, tmdbId, streamId]
   );
   return item !== undefined && item !== null;
 }
@@ -40,10 +47,11 @@ export async function toggleWatchlist(
   if (!key) return;
 
   const id = wlId(type, key);
-  const existing = await db.watchlist.get(id);
+  const existing = await findWatchlistEntry(type, opts.tmdbId, opts.streamId);
   if (existing) {
-    await db.watchlist.delete(id);
-    if (opts.tmdbId) syncOut([watchlistRecord(type, opts.tmdbId, opts.name, Date.now(), true)]);
+    await db.watchlist.delete(existing.id);
+    const tmdbId = existing.tmdb_id ?? opts.tmdbId;
+    if (tmdbId) syncOut([watchlistRecord(type, tmdbId, opts.name, Date.now(), true)]);
   } else {
     const added = new Date();
     await db.watchlist.put({
@@ -68,22 +76,28 @@ export function useToggleWatchlist() {
 function useWatchlistKeys(type: 'movie' | 'series') {
   const items = useLiveQuery(() => db.watchlist.where('type').equals(type).toArray(), [type]) ?? NO_ITEMS;
   const byTmdb = useMemo(() => items.filter((i) => i.tmdb_id).map((i) => i.tmdb_id!), [items]);
-  const byStream = useMemo(() => items.filter((i) => !i.tmdb_id && i.stream_id).map((i) => i.stream_id!), [items]);
+  // Every entry's own row too, by stream id: an entry saved under an old TMDB id still finds its title after a re-match.
+  const byStream = useMemo(() => items.filter((i) => i.stream_id).map((i) => i.stream_id!), [items]);
   return { items, byTmdb, byStream };
 }
 
-function orderByAdded<T>(items: StoredWatchlistItem[], rows: T[], keyOf: (row: T) => string): T[] {
-  // Dedup by tmdb_id (cross-source), fall back to the stored id
+/** Rows found by TMDB id (any source) or by an entry's stream id, one per title, in the order they were added. A row is
+ *  matched to its entry by TMDB id, else by stream id (its TMDB id may have changed since). */
+export function orderWatchlistRows<T>(items: StoredWatchlistItem[], rows: T[], tmdbOf: (row: T) => number | undefined, streamOf: (row: T) => string): T[] {
   const seen = new Set<string>();
   const deduped = rows.filter((r) => {
-    const key = keyOf(r);
+    const key = wlSortKey(tmdbOf(r), streamOf(r));
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
-  // Sort by watchlist added date (oldest first, newest last)
-  const addedMap = new Map(items.map((i) => [wlSortKey(i.tmdb_id, i.stream_id), i.added]));
-  return deduped.sort((a, b) => (addedMap.get(keyOf(a))?.getTime() ?? 0) - (addedMap.get(keyOf(b))?.getTime() ?? 0));
+  const added = new Map<string, number>();
+  for (const i of items) {
+    if (i.tmdb_id) added.set(`tmdb_${i.tmdb_id}`, +i.added);
+    if (i.stream_id) added.set(i.stream_id, +i.added);
+  }
+  const addedOf = (r: T) => (tmdbOf(r) ? added.get(`tmdb_${tmdbOf(r)}`) : undefined) ?? added.get(streamOf(r)) ?? 0;
+  return deduped.sort((a, b) => addedOf(a) - addedOf(b));
 }
 
 export function useWatchlistMovies() {
@@ -99,7 +113,7 @@ export function useWatchlistMovies() {
   );
   return useMemo(() => {
     if (items.length === 0) return [];
-    return orderByAdded(items, [...(tmdbMovies ?? []), ...(streamMovies ?? [])], (m) => wlSortKey(m.tmdb_id, m.stream_id));
+    return orderWatchlistRows(items, [...(tmdbMovies ?? []), ...(streamMovies ?? [])], (m) => m.tmdb_id, (m) => m.stream_id);
   }, [items, tmdbMovies, streamMovies]);
 }
 
@@ -117,6 +131,6 @@ export function useWatchlistSeries() {
   // Note: watchlist entries store the id as stream_id for both movies and series
   return useMemo(() => {
     if (items.length === 0) return [];
-    return orderByAdded(items, [...(tmdbSeries ?? []), ...(streamSeries ?? [])], (s) => wlSortKey(s.tmdb_id, s.series_id));
+    return orderWatchlistRows(items, [...(tmdbSeries ?? []), ...(streamSeries ?? [])], (s) => s.tmdb_id, (s) => s.series_id);
   }, [items, tmdbSeries, streamSeries]);
 }

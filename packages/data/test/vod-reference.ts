@@ -29,7 +29,7 @@ export function referenceReplaceVod(db: Db, sourceId: string, input: { movies: M
     // Category links go first, while the source's current items are still known:
     // a link left behind by a vanished movie would keep an emptied category visible.
     db.prepare(`delete from vod_item_categories where item_id in (select stream_id from vod_movies where source_id = ?) or item_id in (select series_id from vod_series where source_id = ?)`).run(sourceId, sourceId);
-    // Enrichment columns (imdb_id, backdrop_path, popularity, match_attempted, added) are never
+    // Enrichment columns (imdb_id, backdrop_path, popularity, added) are never (match_attempted: see rename above)
     // overwritten here; the upsert only touches provider fields. A provider-supplied tmdb_id is
     // stored on insert and never replaces one already on the row. Descriptive fields the
     // provider leaves empty keep whatever is stored (the lazily fetched TMDB plot, cast, genre).
