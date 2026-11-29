@@ -226,6 +226,11 @@ parent.on('message', (e) => {
   }
 });
 
+// An OS shutdown or logout (and Chromium tearing down child processes on quit) ends this process with SIGTERM, which
+// can arrive before main's 'shutdown' message: still a normal stop, so running jobs are abandoned, not struck. A crash or
+// an out-of-memory kill is never SIGTERM, so the two-strikes rule is not weakened.
+process.on('SIGTERM', () => { if (!stopping) shutdown(); });
+
 process.on('uncaughtException', (e) => {
   tell({ type: 'fatal', error: e.stack ?? e.message });
   process.exit(1);
