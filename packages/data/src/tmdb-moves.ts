@@ -6,6 +6,7 @@
  */
 import type { TmdbMove } from '@sbtltv/core';
 import type { Db } from './platform.js';
+import { rollbackQuietly } from './sql.js';
 
 export type { TmdbMove };
 export const TMDB_MOVES_MAX = 2000;   // the oldest go first: an app that never confirms must not grow the file
@@ -39,12 +40,22 @@ export function readTmdbMoves(db: Db): TmdbMove[] {
   return load(db).items;
 }
 
+// Its own transaction: the quick lane confirms on another connection than the sync lane records on, and a read-then-
+// write between them would drop the moves recorded in between (and number new ones again).
 export function ackTmdbMoves(db: Db, upTo: number): void {
-  const s = load(db);
-  const items = s.items.filter((m) => m.seq > upTo);
-  if (items.length !== s.items.length) save(db, { next: s.next, items });
+  db.exec('begin immediate');
+  try {
+    const s = load(db);
+    const items = s.items.filter((m) => m.seq > upTo);
+    if (items.length !== s.items.length) save(db, { next: s.next, items });
+    db.exec('commit');
+  } catch (e) {
+    rollbackQuietly(db);
+    throw e;
+  }
 }
 
+// Inside clearAll's transaction. The numbering goes on: a confirmation still on its way must not drop new moves.
 export function clearTmdbMoves(db: Db): void {
-  db.prepare('delete from meta where key = ?').run(KEY);
+  save(db, { next: load(db).next, items: [] });
 }

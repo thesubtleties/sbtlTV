@@ -205,4 +205,9 @@ test('tmdbMoves is read on the read connection; ackTmdbMoves is queued as a writ
   const before = replies.length;
   routeRendererMessage(db, { id: 22, type: 'ackTmdbMoves', upTo: 'x' as unknown as number }, (r) => replies.push(r), () => {});
   assert.equal((replies[before] as { ok: boolean }).ok, false);
+  for (const upTo of [1.5, NaN, Infinity]) {
+    const n: number = replies.length;
+    routeRendererMessage(db, { id: 23, type: 'ackTmdbMoves', upTo }, (r) => replies.push(r), () => {});
+    assert.equal((replies[n] as { ok: boolean }).ok, false, String(upTo));
+  }
 });

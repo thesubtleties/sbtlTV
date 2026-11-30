@@ -5,7 +5,7 @@ import { reindexGuide } from './schema.js';
 import { openStaging, type GuideStaging } from './guide-staging.js';
 import { named, rollbackQuietly } from './sql.js';
 import { MATCH_BASIS_PREFIX, matchBasisKeys } from './tmdb-retries.js';
-import { clearTmdbMoves, recordTmdbMoves } from './tmdb-moves.js';
+import { clearTmdbMoves, recordTmdbMoves, type TmdbMove } from './tmdb-moves.js';
 import type { VodStaging } from './vod-staging.js';
 
 export interface EpgProgramInput { epg_channel_id: string; startMs: number; endMs: number; title: string; description: string }
@@ -208,7 +208,7 @@ export function applyTmdbMatches(db: Db, kind: 'movie' | 'series', matches: { id
   return tx(db, () => {
     // A row matched to a different id is recorded, so the app moves what it keyed by the old id (tmdb-moves.ts).
     const current = db.prepare(`select tmdb_id from ${table} where ${key} = ?`);
-    const moves: { kind: 'movie' | 'series'; itemId: string; from: number; to: number }[] = [];
+    const moves: Omit<TmdbMove, 'seq'>[] = [];
     for (const m of matches) {
       if (m.tmdb_id == null) continue;
       const from = (current.get(m.id) as { tmdb_id: number | null } | undefined)?.tmdb_id;

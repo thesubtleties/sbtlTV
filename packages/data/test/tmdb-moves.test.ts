@@ -1,5 +1,8 @@
 import { expect, test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createSchema } from '../src/schema.js';
 import { readTmdbMoves, ackTmdbMoves, recordTmdbMoves, TMDB_MOVES_MAX } from '../src/tmdb-moves.js';
 import { applyTmdbMatches, clearAll } from '../src/writes.js';
@@ -55,4 +58,28 @@ test('a junk stored value reads as no moves (and is replaced by the next record)
   expect(readTmdbMoves(db)).toEqual([]);
   recordTmdbMoves(db, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }]);
   expect(readTmdbMoves(db).length).toBe(1);
+});
+
+test('clear all keeps the numbering going (a confirmation still on its way cannot drop new moves)', () => {
+  const db = rows();
+  recordTmdbMoves(db, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }, { kind: 'movie', itemId: 'b', from: 3, to: 4 }]);
+  clearAll(db);
+  recordTmdbMoves(db, [{ kind: 'movie', itemId: 'c', from: 5, to: 6 }]);
+  ackTmdbMoves(db, 2);                                   // the old confirmation arrives late
+  expect(readTmdbMoves(db).map((m) => [m.seq, m.itemId])).toEqual([[3, 'c']]);
+});
+
+test('a confirmation and new moves recorded at the same time (two connections) lose nothing', () => {
+  const file = `${mkdtempSync(path.join(tmpdir(), 'moves-'))}/data.sqlite`;
+  const a = new DatabaseSync(file); createSchema(a); a.exec('pragma journal_mode = wal');
+  const b = new DatabaseSync(file, { timeout: 0 });
+  recordTmdbMoves(a, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }]);
+  // Between the confirmation's read and its write, the sync lane records a move on its own connection.
+  let pending = true;
+  const raced = { prepare: (sql: string) => { const st = a.prepare(sql); if (!sql.startsWith('select value from meta')) return st;
+    return { get: (...args: never[]) => { const r = st.get(...args); if (pending) { try { recordTmdbMoves(b, [{ kind: 'movie', itemId: 'b', from: 3, to: 4 }]); pending = false; } catch { /* busy: the confirmation holds the lock */ } } return r; } }; },
+    exec: (sql: string) => a.exec(sql) } as never;
+  ackTmdbMoves(raced, 1);
+  if (pending) recordTmdbMoves(b, [{ kind: 'movie', itemId: 'b', from: 3, to: 4 }]);
+  expect(readTmdbMoves(a).map((m) => [m.seq, m.itemId])).toEqual([[2, 'b']]);
 });
