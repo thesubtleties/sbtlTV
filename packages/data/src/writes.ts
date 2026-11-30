@@ -5,6 +5,7 @@ import { reindexGuide } from './schema.js';
 import { openStaging, type GuideStaging } from './guide-staging.js';
 import { named, rollbackQuietly } from './sql.js';
 import { MATCH_BASIS_PREFIX, matchBasisKeys } from './tmdb-retries.js';
+import { clearTmdbMoves, recordTmdbMoves } from './tmdb-moves.js';
 import type { VodStaging } from './vod-staging.js';
 
 export interface EpgProgramInput { epg_channel_id: string; startMs: number; endMs: number; title: string; description: string }
@@ -205,6 +206,15 @@ export function applyTmdbMatches(db: Db, kind: 'movie' | 'series', matches: { id
   const details = ['plot', '"cast"', 'genre', 'backdrop_path', 'imdb_id', ...(kind === 'movie' ? ['director'] : [])];
   const moved = '$id is not null and tmdb_id is not null and tmdb_id != $id';
   return tx(db, () => {
+    // A row matched to a different id is recorded, so the app moves what it keyed by the old id (tmdb-moves.ts).
+    const current = db.prepare(`select tmdb_id from ${table} where ${key} = ?`);
+    const moves: { kind: 'movie' | 'series'; itemId: string; from: number; to: number }[] = [];
+    for (const m of matches) {
+      if (m.tmdb_id == null) continue;
+      const from = (current.get(m.id) as { tmdb_id: number | null } | undefined)?.tmdb_id;
+      if (from != null && from !== m.tmdb_id) moves.push({ kind, itemId: m.id, from, to: m.tmdb_id });
+    }
+    recordTmdbMoves(db, moves);
     const up = db.prepare(`update ${table} set ${details.map((c) => `${c} = case when ${moved} then null else ${c} end`).join(', ')},
       tmdb_id = coalesce($id, tmdb_id), popularity = coalesce($popularity, popularity), match_attempted = $stamp where ${key} = $key`);
     for (const m of matches) up.run({ $id: m.tmdb_id ?? null, $popularity: m.popularity ?? null, $stamp: m.matchAttemptedMs, $key: m.id });
@@ -252,6 +262,7 @@ export function clearAll(db: Db): DataTable[] {
   return tx(db, () => {
     for (const t of ['vod_episodes', 'vod_item_categories', 'vod_movies', 'vod_series', 'vod_categories', 'epg_programs', 'epg_links', 'channel_categories', 'channels', 'categories', 'sources_meta']) db.exec(`delete from ${t}`);
     db.prepare("delete from meta where key like ? escape '\\'").run(`${MATCH_BASIS_PREFIX.replace(/_/g, '\\_')}%`);
+    clearTmdbMoves(db);
     reindexGuide(db);
     return ['vod_movies', 'vod_series', 'vod_episodes', 'vod_categories', 'epg_programs', 'epg_links', 'channels', 'categories', 'sources_meta'];
   });

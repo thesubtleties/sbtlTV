@@ -8,6 +8,7 @@ export type SyncJob =
   | { kind: 'episodes'; sourceId: string; seriesId: string; prefetch?: true }
   | { kind: 'rematch'; sourceId: string }
   | { kind: 'vodDetails'; itemKind: 'movie' | 'series'; itemId: string; fields: VodDetailFields; tmdbId?: number }
+  | { kind: 'ackTmdbMoves'; upTo: number }
   | { kind: 'importPlaylist'; sourceId: string; content: string }
   | { kind: 'deleteSource'; sourceId: string }
   | { kind: 'clearAll' };
@@ -31,8 +32,8 @@ export function isSameJob(a: SyncJob, b: SyncJob): boolean {
 
 // Plain string sets, not derived from the DataRequest union: a new request
 // variant must be added here (and to validateRequest) or it is refused at runtime.
-const CONTROL = new Set(['syncNow', 'syncEpisodes', 'rematchEpg', 'updateVodDetails', 'importPlaylist', 'clearAll']);
-const READS = new Set(['categories', 'channels', 'channelsByIds', 'channelsByGuideIds', 'favoriteGuides', 'channelCount', 'channelSearch', 'guideSearch', 'programsInRange', 'currentProgram', 'syncStatus', 'movies', 'series', 'episodes', 'vodCategories', 'vodCounts', 'playlistRows']);
+const CONTROL = new Set(['syncNow', 'syncEpisodes', 'rematchEpg', 'updateVodDetails', 'importPlaylist', 'clearAll', 'ackTmdbMoves']);
+const READS = new Set(['categories', 'channels', 'channelsByIds', 'channelsByGuideIds', 'favoriteGuides', 'channelCount', 'channelSearch', 'guideSearch', 'programsInRange', 'currentProgram', 'syncStatus', 'movies', 'series', 'episodes', 'vodCategories', 'vodCounts', 'playlistRows', 'tmdbMoves']);
 
 // Answers one renderer message: reads run against the read connection, control
 // requests are acknowledged and queued for the worker. Anything that is not a
@@ -93,6 +94,7 @@ export function validateRequest(req: DataRequest): DataRequest {
       if (r.auto !== undefined && typeof r.auto !== 'boolean') bad('auto must be a boolean');
       break;
     case 'rematchEpg': text(r.sourceId, 'sourceId'); break;
+    case 'ackTmdbMoves': if (!Number.isInteger(r.upTo)) bad('upTo'); break;
     case 'updateVodDetails': if (r.kind !== 'movie' && r.kind !== 'series') bad('kind'); text(r.itemId, 'itemId'); if (!r.fields || typeof r.fields !== 'object') bad('fields'); if (r.tmdbId !== undefined && !Number.isInteger(r.tmdbId)) bad('tmdbId'); break;
     case 'importPlaylist': text(r.sourceId, 'sourceId'); if (typeof r.content !== 'string' || r.content.length > 64 * 1024 * 1024) bad('content must be a string under 64MB'); break;
   }
@@ -125,6 +127,8 @@ export function routeRendererMessage(db: Db, msg: unknown, send: (reply: DataRep
         enqueue({ kind: 'rematch', sourceId: req.sourceId }, manual);
       } else if (req.type === 'updateVodDetails') {
         enqueue({ kind: 'vodDetails', itemKind: req.kind, itemId: req.itemId, fields: req.fields, ...(req.tmdbId !== undefined ? { tmdbId: req.tmdbId } : {}) }, manual);
+      } else if (req.type === 'ackTmdbMoves') {
+        enqueue({ kind: 'ackTmdbMoves', upTo: req.upTo }, manual);
       } else if (req.type === 'importPlaylist') {
         enqueue({ kind: 'importPlaylist', sourceId: req.sourceId, content: req.content }, manual);
       } else {
