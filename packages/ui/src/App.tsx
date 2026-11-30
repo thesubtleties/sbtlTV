@@ -42,6 +42,7 @@ import { VodLoading, playbackStarted } from './components/VodLoading';
 import { sendSnapshot, setSyncActive } from './services/sync/outbox';
 import { applyRecords } from './services/sync/apply';
 import { useRematchFavorites } from './hooks/useRematchFavorites';
+import { useApplyTmdbMoves } from './hooks/useApplyTmdbMoves';
 import { useSyncActive } from './hooks/useSyncActive';
 import { FirstRun, OfferSync } from './components/FirstRun';
 import { WhatsNew } from './components/WhatsNew';
@@ -358,6 +359,7 @@ function App() {
   const sourceCount = useUIStore((s) => s.sources.length);
   // Synced favorites waiting for a channel: matched again when this computer's channels change
   useRematchFavorites();
+  useApplyTmdbMoves();
   const firstRunMarker = useUIStore((s) => s.settings.firstRun);
   const [firstRun, setFirstRun] = useState<FirstRunMode | 'closed'>(null);
   const liveFirstRun = firstRunMode({ settingsLoaded, sourcesLoaded, sourceCount, marker: firstRunMarker });
