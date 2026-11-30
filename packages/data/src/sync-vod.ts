@@ -2,7 +2,7 @@ import type { Source, Category, Movie, Series, Season } from '@sbtltv/core';
 import { extractMatchParams } from '@sbtltv/core';
 import type { XtreamClient } from '@sbtltv/local-adapter';
 import { openTitles, ensureTitles, isCurrent, peekTitlesMeta, titleSources, titlesMeta, type TitlesMeta } from './tmdb-store.js';
-import { matchBasis, readMatchBasis, saveMatchBasis } from './tmdb-retries.js';
+import { matchBasis, needsRulesRecheck, readMatchBasis, RULES_RECHECK, saveMatchBasis } from './tmdb-retries.js';
 import { ensurePrebuiltTitles } from './tmdb-prebuilt.js';
 import { titleMatcher } from './tmdb-match.js';
 import type { Db } from './platform.js';
@@ -110,9 +110,55 @@ export async function syncEpisodes(ctx: StageContext, source: Source, client: Pi
   }
 }
 
+type MatchRow = { id: string; name: string; title: string | null; year: string | null };
+type Matcher = (title: string, year?: number) => { id: number; popularity: number } | null;
+
+// Matches rows in batches of 500 (each its own transaction) and stamps every one; returns how many found a title.
+function matchRows(ctx: StageContext, source: Source, kind: 'movie' | 'series', match: Matcher, rows: MatchRow[], nowMs: number): number {
+  let matched = 0;
+  for (let i = 0; i < rows.length; i += 500) {
+    let hits = 0;
+    const batch = rows.slice(i, i + 500).map((r) => {
+      const params = extractMatchParams({ name: r.name, title: orUndef(r.title), year: orUndef(r.year) });
+      const hit = match(params.title, params.year);
+      if (hit) hits++;
+      return { id: r.id, tmdb_id: hit?.id, popularity: hit?.popularity, matchAttemptedMs: nowMs };
+    });
+    const tables = applyTmdbMatches(ctx.db, kind, batch);
+    // Stamps alone change nothing anyone sees: the lists are re-read only when something matched.
+    if (hits > 0) ctx.changed(tables, source.id);
+    matched += hits;
+  }
+  return matched;
+}
+
+// After the rule change in RULES_RECHECK (owner's call): each match our matcher made before this run (with a provider
+// year) moves only when it is exactly what the old rules answer and the new rules answer differently. Matches that drifted for other reasons (a newer titles table,
+// another provider's id) stay as they are. Moves go through applyTmdbMatches (the old match's details are cleared).
+function recheckMatches(ctx: StageContext, source: Source, kind: 'movie' | 'series', titles: Db, nowMs: number): void {
+  const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
+  const key = kind === 'movie' ? 'stream_id' : 'series_id';
+  const rows = ctx.db.prepare(`select ${key} as id, name, title, year, tmdb_id from ${table} where source_id = ? and tmdb_id is not null and match_attempted is not null and match_attempted != 0 and match_attempted != ?`).all(source.id, nowMs) as (MatchRow & { tmdb_id: number })[];
+  const before = titleMatcher(titles, kind, RULES_RECHECK.before);
+  const now = titleMatcher(titles, kind, RULES_RECHECK.after);
+  let candidates = 0;
+  const moves: { id: string; tmdb_id: number; popularity: number; matchAttemptedMs: number }[] = [];
+  for (const r of rows) {
+    const params = extractMatchParams({ name: r.name, title: orUndef(r.title), year: orUndef(r.year) });
+    if (!params.year) continue;
+    candidates++;
+    if (before(params.title, params.year)?.id !== r.tmdb_id) continue;
+    const hit = now(params.title, params.year);
+    if (hit && hit.id !== r.tmdb_id) moves.push({ id: r.id, tmdb_id: hit.id, popularity: hit.popularity, matchAttemptedMs: nowMs });
+  }
+  for (let i = 0; i < moves.length; i += 500) ctx.changed(applyTmdbMatches(ctx.db, kind, moves.slice(i, i + 500)), source.id);
+  ctx.log('vod', `TMDB match: rule update moved ${moves.length} of ${candidates} ${kind} matches`);
+}
+
 // Matches new rows (never tried) and renamed ones (stamp 0: a provider rename or re-date, see commitStagedVod), and
 // gives the source's unmatched rows one more try when the titles table or the matcher changed since they were tried
-// (the match basis, tmdb-retries.ts). Rows already matched are not touched otherwise. Titles come from the on-disk
+// (the match basis, tmdb-retries.ts). Rows already matched are not touched otherwise, except once for the rule change
+// in RULES_RECHECK (recheckMatches). Titles come from the on-disk
 // cache (tmdb-store.ts): loaded (ensureTitles) only when there are new rows; without them a retry uses the table already
 // on disk, peeked first so nothing is opened when nothing changed. On the TV (prebuiltTitles) the nightly prebuilt
 // file is installed first, while the cache is still closed.
@@ -123,8 +169,7 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
     for (const kind of ['movie', 'series'] as const) {
       const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
       const key = kind === 'movie' ? 'stream_id' : 'series_id';
-      type Row = { id: string; name: string; title: string | null; year: string | null };
-      const fresh = ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and ((tmdb_id is null and match_attempted is null) or match_attempted = 0)`).all(source.id) as Row[];
+      const fresh = ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and ((tmdb_id is null and match_attempted is null) or match_attempted = 0)`).all(source.id) as MatchRow[];
       const nowMs = Date.now();
       const log = (m: string) => ctx.log('vod', m);
       let meta: TitlesMeta | null;
@@ -144,37 +189,29 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
       // Retries (and the basis they are judged by) need a current table: one without years (TMDB's own export) or of
       // another normalisation version still matches the new rows, but unmatched rows wait for a proper table.
       const basis = meta && isCurrent(meta) ? matchBasis(meta) : null;
-      let retry: Row[] = [];
-      if (basis !== null && basis !== readMatchBasis(ctx.db, source.id, kind)) {
-        retry = ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and tmdb_id is null and match_attempted is not null and match_attempted != 0`).all(source.id) as Row[];
-        if (retry.length > 0) log(`TMDB match: retrying ${retry.length} unmatched ${kind} rows (titles from ${new Date(meta!.loadedAt).toISOString().slice(0, 10)})`);
-      }
+      const stored = readMatchBasis(ctx.db, source.id, kind);
+      const newBasis = basis !== null && basis !== stored;
+      const retry = newBasis
+        ? ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and tmdb_id is null and match_attempted is not null and match_attempted != 0`).all(source.id) as MatchRow[]
+        : [];
+      if (retry.length > 0) log(`TMDB match: retrying ${retry.length} unmatched ${kind} rows (titles from ${new Date(meta!.loadedAt).toISOString().slice(0, 10)})`);
+      // The matcher's rules changed since these rows were matched: matches the old rules made are checked once.
+      const recheck = newBasis && needsRulesRecheck(stored);
       const rows = fresh.concat(retry);
-      if (rows.length === 0) {
+      if (rows.length === 0 && !recheck) {
         if (basis !== null) saveMatchBasis(ctx.db, source.id, kind, basis);
         log(`TMDB match: no new ${kind} rows to match`);
         continue;
       }
       if (fresh.length > 0) log(`TMDB match: ${fresh.length} new or renamed ${kind} rows`);
       titles ??= openTitles(ctx.platform, ctx.tmdbPath, log);
-      const match = titleMatcher(titles, kind);
-      let matched = 0;
-      for (let i = 0; i < rows.length; i += 500) {
-        let hits = 0;
-        const batch = rows.slice(i, i + 500).map((r) => {
-          const params = extractMatchParams({ name: r.name, title: orUndef(r.title), year: orUndef(r.year) });
-          const hit = match(params.title, params.year);
-          if (hit) hits++;
-          return { id: r.id, tmdb_id: hit?.id, popularity: hit?.popularity, matchAttemptedMs: nowMs };
-        });
-        const tables = applyTmdbMatches(ctx.db, kind, batch);
-        // Stamps alone change nothing anyone sees: the lists are re-read only when something matched.
-        if (hits > 0) ctx.changed(tables, source.id);
-        matched += hits;
+      if (rows.length > 0) {
+        const matched = matchRows(ctx, source, kind, titleMatcher(titles, kind), rows, nowMs);
+        log(`TMDB match: ${matched}/${rows.length} ${kind} rows matched (${fresh.length} new or renamed, ${retry.length} retried)`);
       }
+      if (recheck) recheckMatches(ctx, source, kind, titles, nowMs);
       // Only after every batch: a failure part-way keeps the old basis, so the retry happens again next time.
       if (basis !== null) saveMatchBasis(ctx.db, source.id, kind, basis);
-      log(`TMDB match: ${matched}/${rows.length} ${kind} rows matched (${fresh.length} new or renamed, ${retry.length} retried)`);
     }
     ctx.progress({ sourceId: source.id, stage: 'tmdb', state: 'finished' });
   } catch (e) {

@@ -69,7 +69,12 @@ export type DataRequest =
   /** tmdbId: the id the details were fetched for; they are dropped if the row has since moved to another match. */
   | { id: number; type: 'updateVodDetails'; kind: 'movie' | 'series'; itemId: string; fields: VodDetailFields; tmdbId?: number }
   | { id: number; type: 'importPlaylist'; sourceId: string; content: string }   // an M3U file the user picked
-  | { id: number; type: 'clearAll' };
+  | { id: number; type: 'clearAll' }
+  | { id: number; type: 'tmdbMoves' }
+  | { id: number; type: 'ackTmdbMoves'; upTo: number };
+
+// A row moved to another TMDB id; the app moves what it keyed by `from` (watchlist, progress) to `to`, then confirms.
+export interface TmdbMove { seq: number; kind: 'movie' | 'series'; itemId: string; from: number; to: number }
 
 // Details the renderer fetched from TMDB on demand; only empty columns are filled.
 export interface VodDetailFields { plot?: string; genre?: string; cast?: string; director?: string; backdrop_path?: string }
@@ -109,7 +114,8 @@ export type ReplyFor<R extends DataRequest> =
   R extends { type: 'vodCategories' } ? VodCategoryRow[] :
   R extends { type: 'vodCounts' } ? { movies: number; series: number } :
   R extends { type: 'syncEpisodes' } ? { accepted: true; queued: boolean } :   // queued false only when the stored list is fresh
-  R extends { type: 'syncNow' | 'rematchEpg' | 'updateVodDetails' | 'importPlaylist' | 'clearAll' } ? { accepted: true } :
+  R extends { type: 'tmdbMoves' } ? TmdbMove[] :
+  R extends { type: 'syncNow' | 'rematchEpg' | 'updateVodDetails' | 'importPlaylist' | 'clearAll' | 'ackTmdbMoves' } ? { accepted: true } :
   never;
 
 // A request without its id, one variant at a time (a plain Omit over the union

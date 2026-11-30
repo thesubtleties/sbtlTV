@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { Source } from '@sbtltv/core';
 import { createSchema } from '../src/schema.js';
 import { runJob } from '../src/jobs.js';
+import { readTmdbMoves, recordTmdbMoves } from '../src/tmdb-moves.js';
 import type { StageContext } from '../src/sync-channels.js';
 import { nodePlatform } from '../src/node/index.js';
 
@@ -41,4 +42,12 @@ test('a vod job streams the provider lists through the platform and stores them 
     expect(db.prepare('select item_id, item_type, category_id from vod_item_categories order by 1').all()).toEqual([
       { item_id: 's1_3', item_type: 'series', category_id: 's1_series_7' }, { item_id: 's1_9', item_type: 'movie', category_id: 's1_vod_4' }]);
   } finally { vi.unstubAllGlobals(); }
+});
+
+test('the ackTmdbMoves job drops the confirmed moves', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  recordTmdbMoves(db, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }, { kind: 'movie', itemId: 'b', from: 3, to: 4 }]);
+  const ctx = { db, platform: nodePlatform(), tempDir: '/tmp', tmdbPath: '/nonexistent', stagingDir: '/tmp', allowLanSources: false, log: () => {}, progress: () => {}, changed: () => {} } as StageContext;
+  await runJob(ctx, [], { kind: 'ackTmdbMoves', upTo: 1 });
+  expect(readTmdbMoves(db).map((m) => m.itemId)).toEqual(['b']);
 });

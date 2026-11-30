@@ -3,6 +3,7 @@ import { test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { seedFixture } from './fixtures.js';
 import { routeRendererMessage, isSameJob, type SyncJob } from '../src/router.js';
+import { recordTmdbMoves } from '../src/tmdb-moves.js';
 import type { DataReply } from '@sbtltv/core';
 
 test('a read request is answered from the database', () => {
@@ -190,4 +191,23 @@ test('updateVodDetails carries the TMDB id the details were fetched for; a non-n
   routeRendererMessage(db, { id: 14, type: 'updateVodDetails', kind: 'movie', itemId: 's1_m1', fields: { plot: 'p' }, tmdbId: '949' as unknown as number }, (r) => replies.push(r), (j) => refused.push(j));
   assert.equal(refused.length, 0);
   assert.equal((replies.at(-1) as { ok: boolean }).ok, false);
+});
+
+test('tmdbMoves is read on the read connection; ackTmdbMoves is queued as a write', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  recordTmdbMoves(db, [{ kind: 'movie', itemId: 's1_m1', from: 1, to: 2 }]);
+  const replies: DataReply[] = []; const jobs: SyncJob[] = [];
+  routeRendererMessage(db, { id: 20, type: 'tmdbMoves' }, (r) => replies.push(r), (j) => jobs.push(j));
+  assert.deepEqual(replies, [{ id: 20, ok: true, data: [{ seq: 1, kind: 'movie', itemId: 's1_m1', from: 1, to: 2 }] }]);
+  routeRendererMessage(db, { id: 21, type: 'ackTmdbMoves', upTo: 1 }, (r) => replies.push(r), (j) => jobs.push(j));
+  assert.deepEqual(replies.at(-1), { id: 21, ok: true, data: { accepted: true } });
+  assert.deepEqual(jobs, [{ kind: 'ackTmdbMoves', upTo: 1 }]);
+  const before = replies.length;
+  routeRendererMessage(db, { id: 22, type: 'ackTmdbMoves', upTo: 'x' as unknown as number }, (r) => replies.push(r), () => {});
+  assert.equal((replies[before] as { ok: boolean }).ok, false);
+  for (const upTo of [1.5, NaN, Infinity]) {
+    const n: number = replies.length;
+    routeRendererMessage(db, { id: 23, type: 'ackTmdbMoves', upTo }, (r) => replies.push(r), () => {});
+    assert.equal((replies[n] as { ok: boolean }).ok, false, String(upTo));
+  }
 });

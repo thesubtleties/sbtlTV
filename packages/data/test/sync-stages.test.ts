@@ -583,3 +583,51 @@ test('without new rows, a table on disk that is not fresh is used as it is (no l
   expect(ids(db2).s1_un).toBeNull();
   expect(readMatchBasis(db2, 's1', 'movie')).toBeNull();
 });
+
+// Rules 2 (closest year) ships with a one-time re-check of existing matches (owner's call): a match moves only when it is
+// exactly what rules 1 answered and rules 2 answers differently. Drifted matches, provider ids and undated rows stay.
+function recheckDb() {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into vod_movies(stream_id, source_id, name, title, year, direct_url, tmdb_id, match_attempted) values
+    ('s1_moves', 's1', 'Heat (1996)', 'Heat', '1996', 'u', 1, 5),
+    ('s1_drifted', 's1', 'Heat (1996)', 'Heat', '1996', 'u', 777, 5),
+    ('s1_provider', 's1', 'Heat (1996)', 'Heat', '1996', 'u', 1, null),
+    ('s1_undated', 's1', 'Heat', 'Heat', null, 'u', 1, 5),
+    ('s1_exact', 's1', 'Heat (1995)', 'Heat', '1995', 'u', 949, 5)`);
+  return db;
+}
+const rulesOneBasis = (db: DatabaseSync, c: StageContext) => { const t = openTitles(c.platform, c.tmdbPath, () => {}); const m = titlesMeta(t, 'movie')!; t.close(); saveMatchBasis(db, 's1', 'movie', `${m.loadedAt}|${m.normVersion}|1`); };
+
+test('the rule update moves only the matches rules 1 made that rules 2 answers differently', async () => {
+  const db = recheckDb();
+  const { c } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now());
+  rulesOneBasis(db, c);
+  await matchTmdb(c, source);
+  expect(ids(db)).toEqual({ s1_drifted: 777, s1_exact: 949, s1_moves: 949, s1_provider: 1, s1_undated: 1 });
+  expect(logs.some((m) => m === 'TMDB match: rule update moved 1 of 3 movie matches')).toBe(true);
+  expect(readMatchBasis(db, 's1', 'movie')?.endsWith(`|${MATCH_RULES_VERSION}`)).toBe(true);
+});
+
+test('a source with no basis yet (from before match retries) is re-checked as rules 1, and only once', async () => {
+  const db = recheckDb();
+  const { c } = ctx(db);
+  titlesCache(c, Date.now());
+  await matchTmdb(c, source);
+  expect(ids(db).s1_moves).toBe(949);
+  db.exec("update vod_movies set tmdb_id = 1 where stream_id = 's1_moves'");   // as if rules 1 had answered again
+  await matchTmdb(c, source);
+  expect(ids(db).s1_moves).toBe(1);                                            // the re-check does not run twice
+});
+
+test('a rule update that fails part-way keeps the old basis, so it runs again', async () => {
+  const db = recheckDb();
+  db.exec("create trigger boom before update of tmdb_id on vod_movies when new.stream_id = 's1_moves' begin select raise(abort, 'boom'); end");
+  const { c, progress } = ctx(db);
+  titlesCache(c, Date.now());
+  rulesOneBasis(db, c);
+  await matchTmdb(c, source);
+  expect(progress.at(-1)?.state).toBe('failed');
+  expect(readMatchBasis(db, 's1', 'movie')?.endsWith('|1')).toBe(true);
+});

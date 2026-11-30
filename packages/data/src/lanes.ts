@@ -26,7 +26,7 @@ function isPrefetch(job: SyncJob): boolean {
   return job.kind === 'episodes' && job.prefetch === true;
 }
 
-const QUICK = new Set<SyncJob['kind']>(['episodes', 'vodDetails', 'importPlaylist']);
+const QUICK = new Set<SyncJob['kind']>(['episodes', 'vodDetails', 'importPlaylist', 'ackTmdbMoves']);
 
 // deleteSource and clearAll stay on the bulk lane so they run after any sync of
 // the same source that is already queued there.
