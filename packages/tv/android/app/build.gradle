@@ -115,6 +115,10 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // sbtl-native (com.sbtltv.sbtlnative): the OkHttp React Native ships (compile against the same version).
+    implementation "com.squareup.okhttp3:okhttp:4.9.2"
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "com.squareup.okhttp3:mockwebserver:4.9.2"
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")
