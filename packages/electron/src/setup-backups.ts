@@ -27,7 +27,7 @@ export function backupsToPrune(names: string[], keep = 3): string[] {
 export function resetCacheIfMarked(userData: string): boolean {
   const marker = path.join(userData, CACHE_RESET_MARKER);
   if (!fs.existsSync(marker)) return false;
-  for (const f of ['sbtltv-data.sqlite', 'sbtltv-data.sqlite-wal', 'sbtltv-data.sqlite-shm']) fs.rmSync(path.join(userData, f), { force: true });
+  for (const f of ['sbtltv-data.sqlite', 'sbtltv-data.sqlite-wal', 'sbtltv-data.sqlite-shm', 'job-state.sqlite', 'job-state.sqlite-wal', 'job-state.sqlite-shm']) fs.rmSync(path.join(userData, f), { force: true });
   fs.rmSync(marker, { force: true });
   return true;
 }

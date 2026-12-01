@@ -5,13 +5,16 @@
  * multi-minute guide parse on the bulk lane. Each lane's worker holds its own
  * write connection; SQLite serialises the actual writes with its busy timeout.
  */
-import { isSameJob, type SyncJob } from './router.js';
+import { isSameJob, type EnqueueOptions, type SyncJob } from './router.js';
+import { jobKey, noStrikes, STRIKES_TO_PARK, type StrikeStore } from './job-strikes.js';
 
 export type LaneName = 'sync' | 'quick';
 
 export interface LaneHooks {
   send(lane: LaneName, job: SyncJob): void;
   failed(job: SyncJob): void;
+  /** The job crashed its worker STRIKES_TO_PARK times in a row and will not be retried automatically. */
+  parked(job: SyncJob): void;
   now?(): number;
 }
 
@@ -23,7 +26,7 @@ function isPrefetch(job: SyncJob): boolean {
   return job.kind === 'episodes' && job.prefetch === true;
 }
 
-const QUICK = new Set<SyncJob['kind']>(['episodes', 'vodDetails', 'importPlaylist']);
+const QUICK = new Set<SyncJob['kind']>(['episodes', 'vodDetails', 'importPlaylist', 'ackTmdbMoves']);
 
 // deleteSource and clearAll stay on the bulk lane so they run after any sync of
 // the same source that is already queued there.
@@ -41,14 +44,29 @@ export class JobLanes {
 
   private queuedAt = new WeakMap<SyncJob, number>();
 
+  private strikes: StrikeStore = noStrikes;
+  private stopped = false;
+
   constructor(private hooks: LaneHooks) {}
 
   private now(): number {
     return this.hooks.now ? this.hooks.now() : Date.now();
   }
 
-  // Returns false when an identical job is already queued or running on the lane.
-  enqueue(job: SyncJob): boolean {
+  // The coordinator's strike store (job-strikes.ts): from now on a job that crashes its worker twice in a row is parked.
+  useStrikes(store: StrikeStore): void {
+    this.strikes = store;
+  }
+
+  // Returns false when an identical job is already queued or running on the lane, or the job is parked (and the
+  // request is not manual).
+  enqueue(job: SyncJob, opts: EnqueueOptions = {}): boolean {
+    if (this.stopped) return false;
+    const key = jobKey(job);
+    if (key && this.strikes.isParked(key)) {
+      if (!opts.manual) return false;
+      this.strikes.unpark(key);
+    }
     let name = laneFor(job);
     if (this.lanes[name].dead) name = 'sync';
     const lane = this.lanes[name];
@@ -85,18 +103,24 @@ export class JobLanes {
   }
 
   finished(name: LaneName): void {
+    const job = this.lanes[name].inFlight;
+    const key = job && jobKey(job);
+    if (key) this.strikes.finished(key);
     this.lanes[name].inFlight = null;
     this.pump(name);
   }
 
   // The worker died: whatever it was running is reported as failed and goes
-  // back to the front of the queue for the replacement worker.
+  // back to the front of the queue for the replacement worker, unless it has now
+  // crashed its worker twice in a row: then it is parked and reported once.
   crashed(name: LaneName): void {
     const lane = this.lanes[name];
     lane.ready = false;
     if (lane.inFlight) {
       const job = lane.inFlight;
       lane.inFlight = null;
+      const key = jobKey(job);
+      if (key && this.strikes.crashed(key) >= STRIKES_TO_PARK) { this.hooks.parked(job); return; }
       this.hooks.failed(job);
       // A hover warm-up retries behind what the user opened, unless a newer one waits.
       if (!isPrefetch(job)) lane.queue.unshift(job);
@@ -116,6 +140,16 @@ export class JobLanes {
     for (const job of moved) this.enqueue(job);
   }
 
+  // A normal shutdown: running jobs stop without a strike, and nothing new starts (a late job-finished during the
+  // shutdown would otherwise start the next job and leave it marked running).
+  stop(): void {
+    this.stopped = true;
+    for (const lane of Object.values(this.lanes)) {
+      const key = lane.inFlight && jobKey(lane.inFlight);
+      if (key) this.strikes.abandon(key);
+    }
+  }
+
   pending(name: LaneName): SyncJob[] {
     const lane = this.lanes[name];
     return [...(lane.inFlight ? [lane.inFlight] : []), ...lane.queue];
@@ -123,11 +157,13 @@ export class JobLanes {
 
   private pump(name: LaneName): void {
     const lane = this.lanes[name];
-    if (!lane.ready || lane.dead || lane.inFlight) return;
+    if (this.stopped || !lane.ready || lane.dead || lane.inFlight) return;
     const now = this.now();
     lane.queue = lane.queue.filter((q) => !isPrefetch(q) || now - (this.queuedAt.get(q) ?? now) < PREFETCH_EXPIRY_MS);
     if (lane.queue.length === 0) return;
     lane.inFlight = lane.queue.shift()!;
+    const key = jobKey(lane.inFlight);
+    if (key) this.strikes.started(key);
     this.hooks.send(name, lane.inFlight);
   }
 }

@@ -7,10 +7,14 @@ export type SyncJob =
   | { kind: 'vod'; sourceId: string }
   | { kind: 'episodes'; sourceId: string; seriesId: string; prefetch?: true }
   | { kind: 'rematch'; sourceId: string }
-  | { kind: 'vodDetails'; itemKind: 'movie' | 'series'; itemId: string; fields: VodDetailFields }
+  | { kind: 'vodDetails'; itemKind: 'movie' | 'series'; itemId: string; fields: VodDetailFields; tmdbId?: number }
+  | { kind: 'ackTmdbMoves'; upTo: number }
   | { kind: 'importPlaylist'; sourceId: string; content: string }
   | { kind: 'deleteSource'; sourceId: string }
   | { kind: 'clearAll' };
+
+/** manual: the user asked for this job (a Sync press, opening a series): it runs even when parked. */
+export interface EnqueueOptions { manual?: boolean }
 
 // Whether two jobs would do the same work (a scheduler pass and a Sync button,
 // or two scheduler passes): the lanes collapse such a job against the queue and
@@ -28,8 +32,8 @@ export function isSameJob(a: SyncJob, b: SyncJob): boolean {
 
 // Plain string sets, not derived from the DataRequest union: a new request
 // variant must be added here (and to validateRequest) or it is refused at runtime.
-const CONTROL = new Set(['syncNow', 'syncEpisodes', 'rematchEpg', 'updateVodDetails', 'importPlaylist', 'clearAll']);
-const READS = new Set(['categories', 'channels', 'channelsByIds', 'channelsByGuideIds', 'favoriteGuides', 'channelCount', 'channelSearch', 'guideSearch', 'programsInRange', 'currentProgram', 'syncStatus', 'movies', 'series', 'episodes', 'vodCategories', 'vodCounts', 'playlistRows']);
+const CONTROL = new Set(['syncNow', 'syncEpisodes', 'rematchEpg', 'updateVodDetails', 'importPlaylist', 'clearAll', 'ackTmdbMoves']);
+const READS = new Set(['categories', 'channels', 'channelsByIds', 'channelsByGuideIds', 'favoriteGuides', 'channelCount', 'channelSearch', 'guideSearch', 'programsInRange', 'currentProgram', 'syncStatus', 'movies', 'series', 'episodes', 'vodCategories', 'vodCounts', 'playlistRows', 'tmdbMoves']);
 
 // Answers one renderer message: reads run against the read connection, control
 // requests are acknowledged and queued for the worker. Anything that is not a
@@ -87,42 +91,48 @@ export function validateRequest(req: DataRequest): DataRequest {
       text(r.seriesId, 'seriesId');
       if (r.maxAgeMs !== undefined) { num(r.maxAgeMs, 'maxAgeMs'); if ((r.maxAgeMs as number) < 0) bad('maxAgeMs must not be negative'); }
       if (r.prefetch !== undefined && typeof r.prefetch !== 'boolean') bad('prefetch must be a boolean');
+      if (r.auto !== undefined && typeof r.auto !== 'boolean') bad('auto must be a boolean');
       break;
     case 'rematchEpg': text(r.sourceId, 'sourceId'); break;
-    case 'updateVodDetails': if (r.kind !== 'movie' && r.kind !== 'series') bad('kind'); text(r.itemId, 'itemId'); if (!r.fields || typeof r.fields !== 'object') bad('fields'); break;
+    case 'ackTmdbMoves': if (!Number.isInteger(r.upTo)) bad('upTo'); break;
+    case 'updateVodDetails': if (r.kind !== 'movie' && r.kind !== 'series') bad('kind'); text(r.itemId, 'itemId'); if (!r.fields || typeof r.fields !== 'object') bad('fields'); if (r.tmdbId !== undefined && !Number.isInteger(r.tmdbId)) bad('tmdbId'); break;
     case 'importPlaylist': text(r.sourceId, 'sourceId'); if (typeof r.content !== 'string' || r.content.length > 64 * 1024 * 1024) bad('content must be a string under 64MB'); break;
   }
   return req;
 }
 
-export function routeRendererMessage(db: Db, msg: unknown, send: (reply: DataReply) => void, enqueue: (job: SyncJob) => void, sourceIdsForAll: () => string[] = () => [], now: () => number = Date.now): void {
+export function routeRendererMessage(db: Db, msg: unknown, send: (reply: DataReply) => void, enqueue: (job: SyncJob, opts?: EnqueueOptions) => void, sourceIdsForAll: () => string[] = () => [], now: () => number = Date.now): void {
   if (!isDataRequest(msg)) return;
   let req = msg as DataRequest;
   try {
     if (!READS.has(req.type) && !CONTROL.has(req.type)) throw new Error(`unknown request type: ${String(req.type)}`);
     req = validateRequest(req);
     if (CONTROL.has(req.type)) {
+      // Everything the renderer asks for is the user's request (it runs even when parked), except a hover prefetch.
+      const manual = { manual: true };
       if (req.type === 'syncNow') {
         const ids = req.sourceId ? [req.sourceId] : sourceIdsForAll();
         for (const sourceId of ids) {
-          if (req.what !== 'vod') enqueue({ kind: 'channels', sourceId });
-          if (req.what !== 'channels') enqueue({ kind: 'vod', sourceId });
+          if (req.what !== 'vod') enqueue({ kind: 'channels', sourceId }, manual);
+          if (req.what !== 'channels') enqueue({ kind: 'vod', sourceId }, manual);
         }
       } else if (req.type === 'syncEpisodes') {
         const row = db.prepare('select source_id, episodes_fetched from vod_series where series_id = ?').get(req.seriesId) as { source_id: string; episodes_fetched: number | null } | undefined;
         const sourceId = row?.source_id ?? req.seriesId.slice(0, req.seriesId.indexOf('_'));
         const fresh = req.maxAgeMs !== undefined && row?.episodes_fetched != null && now() - row.episodes_fetched < req.maxAgeMs;
-        if (!fresh) enqueue({ kind: 'episodes', sourceId, seriesId: req.seriesId, ...(req.prefetch ? { prefetch: true as const } : {}) });
+        if (!fresh) enqueue({ kind: 'episodes', sourceId, seriesId: req.seriesId, ...(req.prefetch ? { prefetch: true as const } : {}) }, { manual: !req.prefetch && !req.auto });
         send({ id: req.id, ok: true, data: { accepted: true, queued: !fresh } });
         return;
       } else if (req.type === 'rematchEpg') {
-        enqueue({ kind: 'rematch', sourceId: req.sourceId });
+        enqueue({ kind: 'rematch', sourceId: req.sourceId }, manual);
       } else if (req.type === 'updateVodDetails') {
-        enqueue({ kind: 'vodDetails', itemKind: req.kind, itemId: req.itemId, fields: req.fields });
+        enqueue({ kind: 'vodDetails', itemKind: req.kind, itemId: req.itemId, fields: req.fields, ...(req.tmdbId !== undefined ? { tmdbId: req.tmdbId } : {}) }, manual);
+      } else if (req.type === 'ackTmdbMoves') {
+        enqueue({ kind: 'ackTmdbMoves', upTo: req.upTo }, manual);
       } else if (req.type === 'importPlaylist') {
-        enqueue({ kind: 'importPlaylist', sourceId: req.sourceId, content: req.content });
+        enqueue({ kind: 'importPlaylist', sourceId: req.sourceId, content: req.content }, manual);
       } else {
-        enqueue({ kind: 'clearAll' });
+        enqueue({ kind: 'clearAll' }, manual);
       }
       send({ id: req.id, ok: true, data: { accepted: true } });
       return;

@@ -6,7 +6,7 @@ import type { SyncJob } from '../src/router.js';
 function harness() {
   const sent: [LaneName, SyncJob][] = [];
   const failed: SyncJob[] = [];
-  const lanes = new JobLanes({ send: (lane, job) => sent.push([lane, job]), failed: (job) => failed.push(job) });
+  const lanes = new JobLanes({ send: (lane, job) => sent.push([lane, job]), failed: (job) => failed.push(job), parked: () => {} });
   return { lanes, sent, failed };
 }
 
@@ -69,7 +69,7 @@ test('a prefetch that waited past the expiry is dropped; one that crashed retrie
   let now = 0;
   const sent: SyncJob[] = [];
   const failed: SyncJob[] = [];
-  const lanes = new JobLanes({ send: (_l, j) => sent.push(j), failed: (j) => failed.push(j), now: () => now });
+  const lanes = new JobLanes({ send: (_l, j) => sent.push(j), failed: (j) => failed.push(j), parked: () => {}, now: () => now });
   lanes.setReady('quick');
   lanes.enqueue({ kind: 'vodDetails', itemKind: 'movie', itemId: 'a_m', fields: {} });          // in flight
   lanes.enqueue({ kind: 'episodes', sourceId: 'a', seriesId: 'a_1', prefetch: true });          // waits
@@ -114,4 +114,93 @@ test('drain returns every job that has not finished, in-flight first', () => {
   lanes.enqueue({ kind: 'channels', sourceId: 'a' });
   lanes.enqueue({ kind: 'vod', sourceId: 'a' });
   assert.deepEqual(lanes.pending('sync').map((j) => j.kind), ['channels', 'vod']);
+});
+
+import { memoryStrikes } from '../src/job-strikes.js';
+
+function strikeHarness() {
+  const sent: [LaneName, SyncJob][] = [];
+  const failed: SyncJob[] = [];
+  const parked: SyncJob[] = [];
+  const store = memoryStrikes();
+  const lanes = new JobLanes({ send: (lane, job) => sent.push([lane, job]), failed: (job) => failed.push(job), parked: (job) => parked.push(job) });
+  lanes.useStrikes(store);
+  lanes.setReady('sync'); lanes.setReady('quick');
+  return { lanes, sent, failed, parked, store };
+}
+
+test('a job that crashes its worker twice in a row is parked, not requeued', () => {
+  const { lanes, sent, failed, parked } = strikeHarness();
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' });
+  lanes.crashed('sync');
+  assert.equal(failed.length, 1); assert.equal(parked.length, 0);
+  lanes.setReady('sync');
+  assert.equal(sent.length, 2);
+  lanes.crashed('sync');
+  assert.equal(parked.length, 1); assert.equal(failed.length, 1);
+  lanes.setReady('sync');
+  assert.equal(sent.length, 2);
+});
+
+test('a finish between crashes resets the count', () => {
+  const { lanes, parked } = strikeHarness();
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' }); lanes.crashed('sync'); lanes.setReady('sync');
+  lanes.finished('sync');
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' }); lanes.crashed('sync');
+  assert.equal(parked.length, 0);
+});
+
+test('automatic enqueue of a parked job is skipped without a report; manual enqueue unparks', () => {
+  const { lanes, sent, parked, store } = strikeHarness();
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' }); lanes.crashed('sync'); lanes.setReady('sync'); lanes.crashed('sync'); lanes.setReady('sync');
+  assert.equal(parked.length, 1);
+  const before = sent.length;
+  assert.equal(lanes.enqueue({ kind: 'vod', sourceId: 'a' }), false);
+  assert.equal(sent.length, before); assert.equal(parked.length, 1);
+  assert.equal(lanes.enqueue({ kind: 'vod', sourceId: 'a' }, { manual: true }), true);
+  assert.equal(sent.length, before + 1);
+  assert.equal(store.isParked('vod:a'), false);
+  lanes.crashed('sync');
+  assert.equal(parked.length, 1);
+});
+
+test('jobs without a key (imported playlists, details) are never parked', () => {
+  const { lanes, parked, sent } = strikeHarness();
+  const job: SyncJob = { kind: 'importPlaylist', sourceId: 'a', content: '#EXTM3U' };
+  lanes.enqueue(job); lanes.crashed('quick'); lanes.setReady('quick'); lanes.crashed('quick'); lanes.setReady('quick');
+  assert.equal(parked.length, 0);
+  assert.equal(sent.filter(([, j]) => j.kind === 'importPlaylist').length, 3);
+});
+
+test('a normal shutdown abandons running jobs without a strike', () => {
+  const { lanes, store } = strikeHarness();
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' });
+  lanes.enqueue({ kind: 'episodes', sourceId: 'a', seriesId: 'a_1' });
+  lanes.stop();
+  assert.deepEqual(store.recoverInterrupted(), []);
+});
+
+test('without useStrikes the lanes behave as before (retry forever)', () => {
+  const { lanes, sent } = harness();
+  lanes.setReady('sync');
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' });
+  for (let i = 0; i < 5; i++) { lanes.crashed('sync'); lanes.setReady('sync'); }
+  assert.equal(sent.length, 6);
+});
+
+test('a job is marked running before it is handed to the worker (a process crash then counts it)', () => {
+  const { lanes, store } = strikeHarness();
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' });
+  assert.deepEqual(store.recoverInterrupted(), ['vod:a']);
+});
+
+test('after stop() nothing new starts: a late finish does not pump the next job', () => {
+  const { lanes, sent, store } = strikeHarness();
+  lanes.enqueue({ kind: 'channels', sourceId: 'a' });
+  lanes.enqueue({ kind: 'vod', sourceId: 'a' });           // queued behind channels
+  lanes.stop();
+  lanes.finished('sync');                                   // the running job's late job-finished
+  assert.deepEqual(sent.map(([, j]) => j.kind), ['channels']);
+  assert.equal(lanes.enqueue({ kind: 'vod', sourceId: 'b' }), false);
+  assert.deepEqual(store.recoverInterrupted(), []);         // channels abandoned, vod never started
 });

@@ -1,4 +1,5 @@
 import type { Db, Statement, SqlNamed } from './platform.js';
+import { readTmdbMoves } from './tmdb-moves.js';
 import { GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, matchesChannelName, sortChannels, type DataRequest, type GuideSearchResult, type GuideSearchRow } from '@sbtltv/core';
 
 // Every request compiles to a fixed statement. Lists travel as JSON text and
@@ -207,7 +208,9 @@ export function runQuery(db: Db, req: DataRequest): unknown {
         movies: (stmt(db, `select count(*) as c from vod_movies where ${SRC}`).get({ $sources: j(req.sourceIds) }) as { c: number }).c,
         series: (stmt(db, `select count(*) as c from vod_series where ${SRC}`).get({ $sources: j(req.sourceIds) }) as { c: number }).c,
       };
-    case 'syncNow': case 'syncEpisodes': case 'rematchEpg': case 'updateVodDetails': case 'importPlaylist': case 'clearAll':
+    case 'tmdbMoves':
+      return readTmdbMoves(db);
+    case 'syncNow': case 'syncEpisodes': case 'rematchEpg': case 'updateVodDetails': case 'importPlaylist': case 'clearAll': case 'ackTmdbMoves':
       throw new Error(`unsupported on the read connection: ${req.type}`);
     default:
       throw new Error(`unknown request type: ${String((req as { type: unknown }).type)}`);

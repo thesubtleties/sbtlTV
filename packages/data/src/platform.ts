@@ -31,11 +31,26 @@ export interface Files {
   /** The file as UTF-8 text, in chunks of about `chunkBytes`. A character split across a chunk boundary must arrive
    * whole in one chunk (a streaming decoder); the XMLTV parser only joins strings and can't repair a broken one. */
   readText(p: string, chunkBytes: number): AsyncIterable<string>;
+  /** Replaces `to` with `from` (both in the same folder); atomic where the system allows. */
+  rename(from: string, to: string): Promise<void>;
+  /** The file's SHA-256 as lowercase hex, read in chunks (never held whole). Rejects when the file can't be read. */
+  sha256(p: string): Promise<string>;
 }
 export interface Net {
   /** Streams a URL to `dest`: identity encoding, no-cache, LAN guard on every hop, at most 5 redirects, `maxBytes` cap
    * (error `${label} exceeds ${MB}MB limit`). On any failure `dest` is removed and the error rethrown. */
   downloadToFile(url: string, dest: string, opts: { maxBytes: number; allowLan: boolean; label: string }): Promise<{ status: number; bytes: number }>;
+  /**
+   * A provider API request with the body streamed to `dest` (never held as one string): the same request the clients
+   * make (`fetch`, cache: 'no-store', default headers and compression), every redirect hop checked against the LAN
+   * block, at most 5 redirects. A 2xx body is written to `dest` and `bytes` counts what was written; any other status
+   * is returned with nothing written. Over `maxBytes`: error `${label} exceeds ${MB}MB limit`. On any failure `dest`
+   * is removed and the error rethrown.
+   * For a native version: the body is decoded as fetch decodes it (gzip etc.) and `bytes`/`maxBytes` count decoded
+   * bytes; `statusText` may be empty (HTTP/2); `dest` is overwritten (the empty-answer retry reuses the path); `maxBytes`
+   * can exceed 2^31, so it is a 64-bit value natively.
+   */
+  fetchToFile(url: string, dest: string, opts: { maxBytes: number; allowLan: boolean; label: string }): Promise<{ status: number; statusText: string; bytes: number }>;
 }
 export interface Gunzip {
   /** Inflates `src` into `dest` with a `maxBytes` cap (same error text as Net). On failure `dest` is removed. */

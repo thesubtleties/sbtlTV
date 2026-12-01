@@ -97,7 +97,7 @@ export function useLazyPlot(
           if (genreStr && !existingGenre) updates.genre = genreStr;
 
           if (Object.keys(updates).length > 0) {
-            await data.query({ type: 'updateVodDetails', kind: 'movie', itemId: item.stream_id, fields: updates });
+            await data.query({ type: 'updateVodDetails', kind: 'movie', itemId: item.stream_id, fields: updates, tmdbId: item.tmdb_id! });
           }
         } else {
           const details = await tmdbDetails(apiKey, 'series', item.tmdb_id!);
@@ -115,7 +115,7 @@ export function useLazyPlot(
           if (genreStr && !existingGenre) updates.genre = genreStr;
 
           if (Object.keys(updates).length > 0) {
-            await data.query({ type: 'updateVodDetails', kind: 'series', itemId: item.series_id, fields: updates });
+            await data.query({ type: 'updateVodDetails', kind: 'series', itemId: item.series_id, fields: updates, tmdbId: item.tmdb_id! });
           }
         }
 

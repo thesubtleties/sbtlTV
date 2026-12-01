@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeEpisodes } from './useContinueWatching';
+import { mergeEpisodes, uniqueSeriesHeads } from './useContinueWatching';
 
 const ep = (id: string, series_id: string, season_num: number, episode_num: number) => ({ id, series_id, season_num, episode_num, title: id, direct_url: '' });
 
@@ -47,5 +47,12 @@ describe('seriesNeedingEpisodes', () => {
     const { seriesNeedingEpisodes } = await import('./useContinueWatching');
     const heads = [{ active: { completed: true }, series: { series_id: 'a' }, relatedIds: ['a', 'a2'] }] as never;
     expect(seriesNeedingEpisodes(heads, [{ series_id: 'a2' }] as never)).toEqual([]);
+  });
+});
+
+describe('uniqueSeriesHeads', () => {
+  it('two progress groups that resolve to the same series (before and after its TMDB id changed) give one card, the newest', () => {
+    const h = (key: string, series_id: string) => ({ key, series: { series_id } });
+    expect(uniqueSeriesHeads([h('tmdb_1399', 's1_sr1'), h('stream_s1_sr1', 's1_sr1'), h('tmdb_5', 's1_sr2')]).map((x) => x.key)).toEqual(['tmdb_1399', 'tmdb_5']);
   });
 });
