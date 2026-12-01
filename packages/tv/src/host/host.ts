@@ -1,9 +1,9 @@
-import { Directory, Paths } from 'expo-file-system';
 import { checkProviderUrl, type Source, type SyncProgress, type DataSettings, type DataReply } from '@sbtltv/core';
 import { setUrlGuard } from '@sbtltv/local-adapter';
 import { openDatabase, PREBUILT_RELEASES_URL, routeRendererMessage, runJob, setRedactor, sweepStagingFiles, type Db, type StageContext, type SyncJob } from '@sbtltv/data';
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import { rnPlatform } from '../platform';
+import { native } from '../native/sbtl-native';
 import { clearTempDir, ensureDir } from './temp';
 import { confirmMoves, type TmdbMovesPolicy } from './moves';
 import { wrapJob } from './job';
@@ -14,11 +14,11 @@ export interface DataHost { sources: Source[]; dataDir: string; runJob(job: Sync
 // tmdbMoves: required on purpose (see TmdbMovesPolicy): a screen that saves items by TMDB id must not inherit 'ack-all'.
 export async function createHost(opts: { sources: Source[]; tmdbMoves: TmdbMovesPolicy; onLog(cat: string, msg: string): void; onProgress(p: SyncProgress): void }): Promise<DataHost> {
   const platform = rnPlatform();
-  const dataDir = Paths.document.uri.replace(/^file:\/\//, '').replace(/\/$/, '');
+  const { document: dataDir, cache } = native.dirs();
   // Our own folder inside the cache (the system may also clear it): emptied at start, see clearTempDir.
-  const tmp = new Directory(Paths.cache, 'sbtl-tmp');
+  const tempDir = `${cache}/sbtl-tmp`;
+  const tmp = { get exists() { return native.exists(tempDir); }, create: () => native.mkdirs(tempDir) };
   ensureDir(tmp);
-  const tempDir = tmp.uri.replace(/^file:\/\//, '').replace(/\/$/, '');
   const tmdbPath = `${dataDir}/tmdb-titles.sqlite`;
   const dbPath = `${dataDir}/sbtltv-data.sqlite`;
   setRedactor(cleanErrorText);

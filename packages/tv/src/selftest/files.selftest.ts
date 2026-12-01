@@ -1,13 +1,10 @@
-import { File, Paths } from 'expo-file-system';
 import { native as SbtlNative } from '../native/sbtl-native';
 import { rnFiles } from '../platform/files';
 import { assertEq, type SelfTestSuite } from './runner';
 
 const files = rnFiles(SbtlNative);
-const dir = () => { const d = `${Paths.cache.uri.replace(/^file:\/\//, '').replace(/\/$/, '')}/selftest-files-${Date.now()}-${Math.random().toString(16).slice(2)}`; new File(`file://${d}/.keep`).create({ intermediates: true }); return d; };
-// expo-file-system's write can return before the bytes are readable (a read right after it sometimes saw 0 bytes):
-// wait a moment. The data path only reads files the native module finished writing.
-const write = async (p: string, text: string) => { const f = new File(`file://${p}`); f.create({ overwrite: true }); f.write(text); await new Promise((r) => setTimeout(r, 50)); };
+const dir = () => { const d = `${SbtlNative.dirs().cache}/selftest-files-${Date.now()}-${Math.random().toString(16).slice(2)}`; SbtlNative.mkdirs(d); return d; };
+const write = async (p: string, text: string) => { SbtlNative.writeText(p, text); };
 
 export const filesSuite: SelfTestSuite = { name: 'files', tests: [
   { name: 'readHead returns the first bytes', run: async () => {
@@ -40,5 +37,9 @@ export const filesSuite: SelfTestSuite = { name: 'files', tests: [
     assertEq(await files.sha256(`${d}/old`), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'sha256(abc)');
     let rejected = false; try { await files.sha256(`${d}/missing`); } catch { rejected = true; }
     assertEq(rejected, true, 'missing rejects');
+  } },
+  { name: 'mkdirs, writeText and readHead round-trip UTF-8 bytes', run: async () => {
+    const d = dir(); SbtlNative.mkdirs(`${d}/a/b`); SbtlNative.writeText(`${d}/a/b/t.txt`, 'é€');
+    assertEq(Array.from(SbtlNative.readHead(`${d}/a/b/t.txt`, 5)), [0xc3, 0xa9, 0xe2, 0x82, 0xac], 'utf-8 bytes');
   } },
 ] };

@@ -1,9 +1,9 @@
-import { Paths } from 'expo-file-system';
+import { native as SbtlNative } from '../native/sbtl-native';
 import { rnPlatform } from '../platform';
 import { assertEq, type SelfTestSuite } from './runner';
 
 const P = rnPlatform();
-const cache = () => Paths.cache.uri.replace(/^file:\/\//, '').replace(/\/$/, '');
+const cache = () => SbtlNative.dirs().cache;
 const URL_TV = 'https://raw.githubusercontent.com/thesubtleties/sbtlTV-tmdb-cache/main/data/tmdb-tvs-enriched.ndjson.gz';
 
 export const netSuite: SelfTestSuite = { name: 'net', tests: [
@@ -37,5 +37,19 @@ export const netSuite: SelfTestSuite = { name: 'net', tests: [
     let msg = ''; try { await P.net.fetchToFile(`${base}/tmdb-titles-v1.json`, capped, { maxBytes: 10, allowLan: false, label: 'Provider list' }); } catch (e) { msg = (e as Error).message; }
     assertEq([msg, P.files.exists(capped)], ['Provider list exceeds 0MB limit', false], 'cap');
     P.files.remove(out);
+  } },
+  { name: 'a read finishes while a 54 MB download runs (own thread pool)', run: async () => {
+    const base = 'https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases';
+    const manifest = `${cache()}/selftest-${P.uuid()}.json`;
+    await P.net.fetchToFile(`${base}/latest/download/tmdb-titles-v1.json`, manifest, { maxBytes: 1024 * 1024, allowLan: false, label: 'x' });
+    let text = ''; for await (const c of P.files.readText(manifest, 65536)) text += c;
+    const asset = JSON.parse(text) as { tag: string; asset: string };
+    const gz = `${cache()}/selftest-${P.uuid()}.gz`; let downloadDone = 0;
+    const download = P.net.downloadToFile(`${base}/download/${asset.tag}/${asset.asset}`, gz, { maxBytes: 256 * 1024 * 1024, allowLan: false, label: 'x' }).then(() => { downloadDone = Date.now(); });
+    for await (const _ of P.files.readText(manifest, 16)) { /* many small reads on the pool */ }
+    const readDone = Date.now();
+    await download;
+    assertEq(readDone < downloadDone, true, 'read finished first');
+    P.files.remove(gz); P.files.remove(manifest);
   } },
 ] };
