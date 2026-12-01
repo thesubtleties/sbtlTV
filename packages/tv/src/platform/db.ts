@@ -1,39 +1,32 @@
-import { openDatabaseSync, type SQLiteDatabase, type SQLiteStatement } from 'expo-sqlite';
+import { open, type DB, type PreparedStatement } from '@op-engineering/op-sqlite';
 import type { Db, OpenDbOptions, RunResult, SqlNamed, SqlScalar, Statement } from '@sbtltv/data';
+import { bindValues, compileNamed } from './sql-params';
 
 type Params = (SqlScalar | SqlNamed)[];
-// node:sqlite takes positional values or one object of $named values first; expo-sqlite takes an array or an object.
-function bind(params: Params): SqlScalar[] | SqlNamed {
-  if (params.length > 0 && params[0] !== null && typeof params[0] === 'object' && !(params[0] instanceof Uint8Array)) {
-    if (params.length > 1) throw new Error('named and positional parameters together are not supported');
-    return params[0] as SqlNamed;
-  }
-  return params as SqlScalar[];
+
+// The Db contract over op-sqlite (JSI; it installs into whichever runtime opens it, a worker's included in PR C).
+// The shared code never reads blobs back, so rows are passed through as op-sqlite returns them.
+class OpStatement implements Statement {
+  constructor(private st: PreparedStatement, private names: string[]) {}
+  private exec(p: Params) { this.st.bindSync(bindValues(this.names, p)); return this.st.executeSync(); }
+  get(...p: Params): unknown { return this.exec(p).rows[0] ?? undefined; }
+  all(...p: Params): unknown[] { return this.exec(p).rows; }
+  run(...p: Params): RunResult { const r = this.exec(p); return { changes: r.rowsAffected, lastInsertRowid: r.insertId ?? 0 }; }
 }
 
-class RnStatement implements Statement {
-  constructor(private st: SQLiteStatement) {}
-  get(...p: Params): unknown { const r = this.st.executeSync(bind(p) as never); try { return r.getFirstSync() ?? undefined; } finally { r.resetSync(); } }
-  all(...p: Params): unknown[] { const r = this.st.executeSync(bind(p) as never); try { return r.getAllSync(); } finally { r.resetSync(); } }
-  run(...p: Params): RunResult { const r = this.st.executeSync(bind(p) as never); const out = { changes: r.changes, lastInsertRowid: r.lastInsertRowId }; r.resetSync(); return out; }
-  finalize(): void { this.st.finalizeSync(); }
+class OpDb implements Db {
+  constructor(private db: DB) {}
+  prepare(sql: string): Statement { const c = compileNamed(sql); return new OpStatement(this.db.prepareStatement(c.sql), c.names); }
+  exec(sql: string): void { this.db.executeSync(sql); }
+  close(): void { this.db.close(); }
 }
 
-class RnDb implements Db {
-  private statements: RnStatement[] = [];
-  constructor(private db: SQLiteDatabase) {}
-  prepare(sql: string): Statement { const s = new RnStatement(this.db.prepareSync(sql)); this.statements.push(s); return s; }
-  exec(sql: string): void { this.db.execSync(sql); }
-  close(): void { for (const s of this.statements) { try { s.finalize(); } catch { /* already finalized */ } } this.db.closeSync(); }
-}
-
-export function openRnDb(path: string, opts: OpenDbOptions): Db {
+export function openOpDb(path: string, opts: OpenDbOptions): Db {
   const slash = path.lastIndexOf('/');
-  // Its own connection every time (expo-sqlite shares one per file by default): the reader's query_only and the
-  // writers' transactions must not leak into each other, as with node:sqlite's separate connections on desktop.
-  const db = openDatabaseSync(path.slice(slash + 1), { useNewConnection: true }, path.slice(0, slash));
-  db.execSync(`pragma busy_timeout = ${opts.busyTimeoutMs}`);
-  db.execSync('pragma temp_store = file');   // sorts, index builds and scratch files on disk, never RAM (spec)
-  if (opts.readOnly) db.execSync('pragma query_only = 1');
-  return new RnDb(db);
+  // Its own connection every time: the reader's query_only and the writers' transactions never leak into each other.
+  const db = open({ name: path.slice(slash + 1), location: path.slice(0, slash) });
+  db.executeSync(`pragma busy_timeout = ${opts.busyTimeoutMs}`);
+  db.executeSync('pragma temp_store = file');   // sorts, index builds and scratch files on disk, never RAM (spec)
+  if (opts.readOnly) db.executeSync('pragma query_only = 1');
+  return new OpDb(db);
 }

@@ -4,7 +4,7 @@ import type { SyncJob } from '@sbtltv/data';
 import { native as SbtlNative } from '../native/sbtl-native';
 import { createHost } from '../host/host';
 import { readTestLogins, sendToTestComputer } from './handoff';
-import { openRnDb } from '../platform/db';
+import { openOpDb } from '../platform/db';
 import { startMeasure } from './measure';
 
 export interface StageResult { stage: string; ms: number; peakPssMb: number; peakJsHeapMb: number; longestFreezeMs: number; counts: Record<string, number>; diskMb: Record<string, number> }
@@ -25,7 +25,7 @@ export async function runStickTest(status: (s: string) => void): Promise<void> {
   const idle = SbtlNative.memoryInfo();
   const host = await createHost({ sources: await readTestLogins(), tmdbMoves: 'ack-all', onLog: log, onProgress: (p) => { log('progress', JSON.stringify(p)); status(`${p.stage} ${p.state}${p.message ? ': ' + p.message : ''}`); } });
   const dataFile = `${docs()}/sbtltv-data.sqlite`;
-  const read = openRnDb(dataFile, { readOnly: true, busyTimeoutMs: 5000 });
+  const read = openOpDb(dataFile, { readOnly: true, busyTimeoutMs: 5000 });
   const count = (sql: string) => (read.prepare(sql).get() as { c: number }).c;
   const size = (p: string) => (new File(`file://${p}`).exists ? new File(`file://${p}`).size ?? 0 : 0);
   const counts = () => ({

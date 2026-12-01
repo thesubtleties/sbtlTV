@@ -1,10 +1,10 @@
 import { Paths } from 'expo-file-system';
-import { openRnDb } from '../platform/db';
+import { openOpDb } from '../platform/db';
 import { assertEq, type SelfTestSuite } from './runner';
 
 const fresh = () => {
   const p = `${Paths.cache.uri.replace(/^file:\/\//, '')}/selftest-${Date.now()}-${Math.random().toString(16).slice(2)}.sqlite`;
-  return openRnDb(p, { readOnly: false, busyTimeoutMs: 5000 });
+  return openOpDb(p, { readOnly: false, busyTimeoutMs: 5000 });
 };
 
 export const dbSuite: SelfTestSuite = { name: 'db', tests: [
@@ -48,8 +48,8 @@ export const dbSuite: SelfTestSuite = { name: 'db', tests: [
   } },
   { name: 'a reader and a writer on one file are separate connections', run: () => {
     const p = `${Paths.cache.uri.replace(/^file:\/\//, '')}/selftest-rw-${Date.now()}.sqlite`;
-    const w = openRnDb(p, { readOnly: false, busyTimeoutMs: 5000 }); w.exec('create table t(a)');
-    const r = openRnDb(p, { readOnly: true, busyTimeoutMs: 5000 });
+    const w = openOpDb(p, { readOnly: false, busyTimeoutMs: 5000 }); w.exec('create table t(a)');
+    const r = openOpDb(p, { readOnly: true, busyTimeoutMs: 5000 });
     w.prepare('insert into t values (1)').run();
     assertEq(r.prepare('select count(*) c from t').get(), { c: 1 }, 'reader sees the write'); r.close(); w.close();
   } },

@@ -9,6 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@op-engineering/op-sqlite": "19.0.5",
     "expo": "58.1.0",
     "expo-asset": "~58.0.21",
     "expo-crypto": "~58.0.9",
@@ -60,5 +61,8 @@
     "android": {
       "javaPackageName": "com.sbtltv.sbtlnative"
     }
+  },
+  "op-sqlite": {
+    "fts5": true
   }
 }
