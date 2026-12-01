@@ -1,8 +1,9 @@
 import { File, Paths } from 'expo-file-system';
+import SbtlNative from '../../modules/sbtl-native';
 import { rnFiles } from '../platform/files';
 import { assertEq, type SelfTestSuite } from './runner';
 
-const files = rnFiles();
+const files = rnFiles(SbtlNative);
 const dir = () => { const d = `${Paths.cache.uri.replace(/^file:\/\//, '').replace(/\/$/, '')}/selftest-files-${Date.now()}-${Math.random().toString(16).slice(2)}`; new File(`file://${d}/.keep`).create({ intermediates: true }); return d; };
 // expo-file-system's write can return before the bytes are readable (a read right after it sometimes saw 0 bytes):
 // wait a moment. The data path only reads files the native module finished writing.
@@ -31,5 +32,13 @@ export const filesSuite: SelfTestSuite = { name: 'files', tests: [
     assertEq(files.list(d).includes('a.txt'), true, 'list'); assertEq(files.size(`${d}/a.txt`), 3, 'size');
     assertEq([files.exists(`${d}/a.txt`), files.exists(`${d}/nope`)], [true, false], 'exists');
     assertEq([files.join('/a', 'b', 'c.txt'), files.dirname('/a/b/c.txt'), files.basename('/a/b/c.txt')], ['/a/b/c.txt', '/a/b', 'c.txt'], 'paths');
+  } },
+  { name: 'rename replaces the target; sha256 matches a known digest; sha256 of a missing file rejects', run: async () => {
+    const d = dir(); await write(`${d}/new`, 'abc'); await write(`${d}/old`, 'older text');
+    await files.rename(`${d}/new`, `${d}/old`);
+    assertEq([files.exists(`${d}/new`), files.size(`${d}/old`)], [false, 3], 'renamed over');
+    assertEq(await files.sha256(`${d}/old`), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'sha256(abc)');
+    let rejected = false; try { await files.sha256(`${d}/missing`); } catch { rejected = true; }
+    assertEq(rejected, true, 'missing rejects');
   } },
 ] };
