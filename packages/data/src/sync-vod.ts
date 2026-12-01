@@ -165,20 +165,38 @@ function recheckMatches(ctx: StageContext, source: Source, kind: 'movie' | 'seri
 export async function matchTmdb(ctx: StageContext, source: Source): Promise<void> {
   ctx.progress({ sourceId: source.id, stage: 'tmdb', state: 'started' });
   let titles: Db | null = null;
+  const log = (m: string) => ctx.log('vod', m);
   try {
+    const freshRows = (kind: 'movie' | 'series'): MatchRow[] => {
+      const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
+      const key = kind === 'movie' ? 'stream_id' : 'series_id';
+      return ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and ((tmdb_id is null and match_attempted is null) or match_attempted = 0)`).all(source.id) as MatchRow[];
+    };
+    const freshBy = { movie: freshRows('movie'), series: freshRows('series') };
+    const installPrebuilt = (releasesUrl: string) => ensurePrebuiltTitles(ctx.platform, ctx.tmdbPath, { releasesUrl, tempDir: ctx.tempDir, nowMs: Date.now(), log });
+    // Opens the cache. Deciding to install reads only the meta (no quick_check), so damage the meta doesn't show is found
+    // here: openTitles then empties the file, and the TV installs the release rather than building locally.
+    const open = async (): Promise<Db> => {
+      let repaired = false;
+      const db = openTitles(ctx.platform, ctx.tmdbPath, log, () => { repaired = true; });
+      if (!repaired || !ctx.prebuiltTitles) return db;
+      db.close();
+      await installPrebuilt(ctx.prebuiltTitles.releasesUrl);
+      return openTitles(ctx.platform, ctx.tmdbPath, log);
+    };
+    // The prebuilt file replaces the whole cache, so it goes in once, before ANY kind opens the cache: a movie retry
+    // opening it first would otherwise leave the series' new rows a sync behind a newer release.
+    if (ctx.prebuiltTitles && (freshBy.movie.length > 0 || freshBy.series.length > 0)) {
+      await installPrebuilt(ctx.prebuiltTitles.releasesUrl);
+    }
     for (const kind of ['movie', 'series'] as const) {
       const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
       const key = kind === 'movie' ? 'stream_id' : 'series_id';
-      const fresh = ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and ((tmdb_id is null and match_attempted is null) or match_attempted = 0)`).all(source.id) as MatchRow[];
+      const fresh = freshBy[kind];
       const nowMs = Date.now();
-      const log = (m: string) => ctx.log('vod', m);
       let meta: TitlesMeta | null;
       if (fresh.length > 0) {
-        if (!titles) {
-          // The prebuilt file replaces the whole cache, so it goes in before the cache is opened.
-          if (ctx.prebuiltTitles) await ensurePrebuiltTitles(ctx.platform, ctx.tmdbPath, { releasesUrl: ctx.prebuiltTitles.releasesUrl, tempDir: ctx.tempDir, nowMs, log });
-          titles = openTitles(ctx.platform, ctx.tmdbPath, log);
-        }
+        titles ??= await open();
         const state = await ensureTitles(ctx.platform, titles, kind, titleSources(kind, nowMs), { tempDir: ctx.tempDir, allowLan: false, log, nowMs, preferCached: !!ctx.prebuiltTitles });
         if (state === 'none') throw new Error(`TMDB ${kind} titles unavailable`);
         meta = titlesMeta(titles, kind);
@@ -204,7 +222,7 @@ export async function matchTmdb(ctx: StageContext, source: Source): Promise<void
         continue;
       }
       if (fresh.length > 0) log(`TMDB match: ${fresh.length} new or renamed ${kind} rows`);
-      titles ??= openTitles(ctx.platform, ctx.tmdbPath, log);
+      titles ??= await open();
       if (rows.length > 0) {
         const matched = matchRows(ctx, source, kind, titleMatcher(titles, kind), rows, nowMs);
         log(`TMDB match: ${matched}/${rows.length} ${kind} rows matched (${fresh.length} new or renamed, ${retry.length} retried)`);
