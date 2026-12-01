@@ -102,3 +102,20 @@ test('redirect errors carry no login: downloadToFile drops the query, fetchToFil
   expect(await err(makeNet(native(hops), f).downloadToFile('http://a.example/0?pw=secret', '/d', { ...opts, label: 'x' }))).toBe('too many redirects (5) fetching http://a.example/5');
   expect(await err(makeNet(native(hops), f).fetchToFile('http://a.example/0?pw=secret', '/l', opts))).toBe('too many redirects (5)');
 });
+
+test('the URL the guard parsed is the one requested (no second parser reading the raw string)', async () => {
+  const n = native({ 'http://p.example/a%20b?x=1': { status: 200, bytes: 1 } }); const { f } = files();
+  await makeNet(n, f).fetchToFile('HTTP://P.EXAMPLE/a b?x=1', '/l', opts);
+  expect(n.calls).toEqual(['http://p.example/a%20b?x=1']);
+});
+test('a failing cleanup never hides the real error', async () => {
+  const capped = { async fetchToFile() { throw Object.assign(new Error('size cap exceeded'), { code: 'ERR_SIZE_CAP' }); } };
+  const f = { remove: () => { throw new Error('EACCES'); } } as never;
+  await expect(makeNet(capped as never, f).fetchToFile('http://p.example/a', '/l', opts)).rejects.toThrow('Provider list exceeds 0MB limit');
+  await expect(makeNet(capped as never, f).downloadToFile('http://p.example/a', '/d', { maxBytes: 1024 * 1024, allowLan: false, label: 'EPG download' })).rejects.toThrow('EPG download exceeds 1MB limit');
+});
+test('downloadToFile errors read like desktop: HTTP status and text', async () => {
+  const { f } = files();
+  await expect(makeNet(native({ 'http://a.example/x': { status: 404, statusText: 'Not Found' } }), f).downloadToFile('http://a.example/x', '/d', { maxBytes: 1, allowLan: false, label: 'x' })).rejects.toThrow(/^HTTP 404: Not Found$/);
+  await expect(makeNet(native({ 'http://a.example/x': { status: 500 } }), f).downloadToFile('http://a.example/x', '/d', { maxBytes: 1, allowLan: false, label: 'x' })).rejects.toThrow(/^HTTP 500$/);
+});
