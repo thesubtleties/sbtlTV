@@ -7,3 +7,9 @@ export function clearTempDir(files: Pick<Files, 'list' | 'join' | 'remove'>, dir
   for (const n of names) files.remove(files.join(dir, n));
   return names.length;
 }
+
+// The temp folder lives in the cache, which Android (storage pressure) or the user (Clear cache) may empty while the
+// app runs: checked before every job, not only at start, or every later download fails until a restart.
+export function ensureDir(dir: { exists: boolean; create(o: { intermediates: true }): void }): void {
+  if (!dir.exists) dir.create({ intermediates: true });
+}

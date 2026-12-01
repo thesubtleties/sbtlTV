@@ -4,7 +4,7 @@ import { setUrlGuard } from '@sbtltv/local-adapter';
 import { openDatabase, PREBUILT_RELEASES_URL, routeRendererMessage, runJob, setRedactor, sweepStagingFiles, type Db, type StageContext, type SyncJob } from '@sbtltv/data';
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import { rnPlatform } from '../platform';
-import { clearTempDir } from './temp';
+import { clearTempDir, ensureDir } from './temp';
 import { ackAllTmdbMoves } from './moves';
 
 export interface DataHost { sources: Source[]; dataDir: string; runJob(job: SyncJob): Promise<void>; query(req: { id: number; type: string } & Record<string, unknown>): DataReply | undefined; close(): void }
@@ -15,7 +15,7 @@ export async function createHost(opts: { sources: Source[]; onLog(cat: string, m
   const dataDir = Paths.document.uri.replace(/^file:\/\//, '').replace(/\/$/, '');
   // Our own folder inside the cache (the system may also clear it): emptied at start, see clearTempDir.
   const tmp = new Directory(Paths.cache, 'sbtl-tmp');
-  if (!tmp.exists) tmp.create({ intermediates: true });
+  ensureDir(tmp);
   const tempDir = tmp.uri.replace(/^file:\/\//, '').replace(/\/$/, '');
   const tmdbPath = `${dataDir}/tmdb-titles.sqlite`;
   const dbPath = `${dataDir}/sbtltv-data.sqlite`;
@@ -42,7 +42,7 @@ export async function createHost(opts: { sources: Source[]; onLog(cat: string, m
   return {
     sources, dataDir,
     runJob: async (job) => {
-      try { await runJob(ctx, sources, job); }
+      try { ensureDir(tmp); await runJob(ctx, sources, job); }
       finally {
         // A failing confirm must not hide the job's own error; it is retried after the next job.
         try { const n = ackAllTmdbMoves(writer); if (n > 0) opts.onLog('vod', `confirmed ${n} TMDB id moves (nothing on the TV to carry)`); }
