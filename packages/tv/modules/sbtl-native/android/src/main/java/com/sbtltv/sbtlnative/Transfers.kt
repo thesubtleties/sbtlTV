@@ -8,19 +8,23 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 class SizeCapException : IOException("size cap exceeded")
-data class FetchResult(val status: Int, val location: String?, val bytes: Long)
+data class FetchResult(val status: Int, val location: String?, val bytes: Long, val statusText: String = "")
 
 object Transfers {
   // One hop only: the redirect loop and the LAN guard live in TypeScript (net.ts), so they are the shared code's.
   private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
     .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
 
-  fun fetchToFile(url: String, dest: String, maxBytes: Long): FetchResult {
-    val req = Request.Builder().url(url).header("Accept-Encoding", "identity").header("Cache-Control", "no-cache").build()
-    client.newCall(req).execute().use { res ->
+  // decoded = false: a download (EPG, TMDB) byte for byte: identity encoding, no-cache.
+  // decoded = true: the request a provider client makes with fetch: OkHttp's default headers, so it asks for gzip
+  // and decodes it itself; the cap counts decoded bytes. Any non-2xx writes nothing and leaves `dest` as it was.
+  fun fetchToFile(url: String, dest: String, maxBytes: Long, decoded: Boolean = false): FetchResult {
+    val b = Request.Builder().url(url)
+    if (!decoded) b.header("Accept-Encoding", "identity").header("Cache-Control", "no-cache")
+    client.newCall(b.build()).execute().use { res ->
       val code = res.code
-      if (code in 300..399) return FetchResult(code, res.header("Location"), 0)
-      if (code !in 200..299) return FetchResult(code, null, 0)
+      if (code in 300..399) return FetchResult(code, res.header("Location"), 0, res.message)
+      if (code !in 200..299) return FetchResult(code, null, 0, res.message)
       val out = File(dest)
       try {
         var total = 0L
@@ -28,9 +32,25 @@ object Transfers {
           val buf = ByteArray(64 * 1024)
           while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); o.write(buf, 0, n) }
         } }
-        return FetchResult(code, null, total)
+        return FetchResult(code, null, total, res.message)
       } catch (e: Exception) { out.delete(); throw e }
     }
+  }
+
+  fun sha256File(path: String): String {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    File(path).inputStream().use { input ->
+      val buf = ByteArray(256 * 1024)
+      while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+    }
+    return md.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  // rename(2): replaces the target atomically on the same filesystem (callers keep both in one folder).
+  fun renameFile(from: String, to: String) {
+    val src = File(from)
+    if (!src.exists()) throw java.io.FileNotFoundException(from)
+    if (!src.renameTo(File(to))) throw IOException("rename failed")
   }
 
   fun gunzipFile(src: String, dest: String, maxBytes: Long) {
