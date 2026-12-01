@@ -2,6 +2,7 @@ package com.sbtltv.sbtlnative
 
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
@@ -107,5 +108,28 @@ class TransfersTest {
     val to = tmp("rt2"); to.writeText("old")
     assertThrows(java.io.IOException::class.java) { Transfers.renameFile(tmp("nope").path, to.path) }
     assertEquals("old", to.readText())
+  }
+  // Review additions (lens 7).
+  @Test fun `a body cut off mid-stream throws and leaves no partial file (both modes)`() {
+    for (decoded in listOf(false, true)) MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody("x".repeat(300_000)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+      val dest = tmp("cut$decoded")
+      assertThrows(java.io.IOException::class.java) { Transfers.fetchToFile(s.url("/l").toString(), dest.path, 1_000_000, decoded) }
+      assertFalse(dest.exists())
+    }
+  }
+  @Test fun `a body of exactly maxBytes is accepted (both modes)`() {
+    for (decoded in listOf(false, true)) MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody("x".repeat(100)))
+      val dest = tmp("eq$decoded")
+      val r = Transfers.fetchToFile(s.url("/l").toString(), dest.path, 100, decoded)
+      assertEquals(100L, r.bytes); assertEquals(100L, dest.length()); assertEquals("OK", r.statusText)
+    }
+  }
+  @Test fun `rename that the system refuses throws and keeps the source`() {
+    val from = tmp("rs"); from.writeText("new")
+    val to = File(tmp("missing-dir"), "child")
+    assertThrows(java.io.IOException::class.java) { Transfers.renameFile(from.path, to.path) }
+    assertEquals("new", from.readText()); assertFalse(to.exists())
   }
 }

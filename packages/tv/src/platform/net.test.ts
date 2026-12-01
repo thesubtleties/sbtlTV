@@ -70,3 +70,35 @@ test('downloadToFile still asks for raw bytes', async () => {
   await makeNet(n, f).downloadToFile('http://a.example/x', '/d', { maxBytes: 10, allowLan: false, label: 'x' });
   expect(n.decoded).toEqual([false]);
 });
+
+// Review additions (lens 7).
+test('the first hop is checked before any request (both modes), and allowLan lets a LAN host through', async () => {
+  const { f } = files();
+  const n = native({});
+  await expect(makeNet(n, f).fetchToFile('http://10.0.0.1/list', '/l', opts)).rejects.toThrow('Blocked: local network access is disabled');
+  await expect(makeNet(n, f).downloadToFile('http://10.0.0.1/epg', '/d', { ...opts, label: 'x' })).rejects.toThrow('Blocked: local network access is disabled');
+  expect(n.calls).toEqual([]);
+  const lan = native({ 'http://10.0.0.1/list': { status: 200, bytes: 3 } });
+  expect(await makeNet(lan, f).fetchToFile('http://10.0.0.1/list', '/l', { ...opts, allowLan: true })).toEqual({ status: 200, statusText: '', bytes: 3 });
+});
+test('fetchToFile: a non-2xx reports 0 bytes whatever the native side counted', async () => {
+  const { f } = files();
+  expect(await makeNet(native({ 'http://p.example/a': { status: 500, statusText: 'Server Error', bytes: 42 } }), f).fetchToFile('http://p.example/a', '/l', opts))
+    .toEqual({ status: 500, statusText: 'Server Error', bytes: 0 });
+});
+test('every hop gets the same dest and cap', async () => {
+  const seen: [string, number][] = [];
+  const n = { async fetchToFile(url: string, dest: string, max: number) { seen.push([dest, max]); return url.endsWith('/a') ? { status: 302, statusText: '', location: '/b', bytes: 0 } : { status: 200, statusText: 'OK', location: null, bytes: 1 }; } };
+  const { f } = files();
+  await makeNet(n, f).fetchToFile('http://p.example/a', '/l', opts);
+  await makeNet(n, f).downloadToFile('http://p.example/a', '/d', { ...opts, maxBytes: 7 });
+  expect(seen).toEqual([['/l', 100], ['/l', 100], ['/d', 7], ['/d', 7]]);
+});
+test('redirect errors carry no login: downloadToFile drops the query, fetchToFile names no URL', async () => {
+  const hops: Record<string, { status: number; location: string }> = {};
+  for (let i = 0; i < 7; i++) hops[`http://a.example/${i}?pw=secret`] = { status: 301, location: `http://a.example/${i + 1}?pw=secret` };
+  const { f } = files();
+  const err = (p: Promise<unknown>) => p.then(() => '', (e: Error) => e.message);
+  expect(await err(makeNet(native(hops), f).downloadToFile('http://a.example/0?pw=secret', '/d', { ...opts, label: 'x' }))).toBe('too many redirects (5) fetching http://a.example/5');
+  expect(await err(makeNet(native(hops), f).fetchToFile('http://a.example/0?pw=secret', '/l', opts))).toBe('too many redirects (5)');
+});

@@ -6,6 +6,7 @@ import { cleanErrorText } from '../../../electron/src/log-redact';
 import { rnPlatform } from '../platform';
 import { clearTempDir, ensureDir } from './temp';
 import { ackAllTmdbMoves } from './moves';
+import { wrapJob } from './job';
 
 export interface DataHost { sources: Source[]; dataDir: string; runJob(job: SyncJob): Promise<void>; query(req: { id: number; type: string } & Record<string, unknown>): DataReply | undefined; close(): void }
 
@@ -41,14 +42,12 @@ export async function createHost(opts: { sources: Source[]; onLog(cat: string, m
   };
   return {
     sources, dataDir,
-    runJob: async (job) => {
-      try { ensureDir(tmp); await runJob(ctx, sources, job); }
-      finally {
-        // A failing confirm must not hide the job's own error; it is retried after the next job.
-        try { const n = ackAllTmdbMoves(writer); if (n > 0) opts.onLog('vod', `confirmed ${n} TMDB id moves (nothing on the TV to carry)`); }
-        catch (e) { opts.onLog('vod', `confirming TMDB id moves failed: ${cleanErrorText(e instanceof Error ? e.message : String(e))}`); }
-      }
-    },
+    runJob: wrapJob<SyncJob>({
+      ensureTemp: () => ensureDir(tmp),
+      run: (job) => runJob(ctx, sources, job),
+      ack: () => ackAllTmdbMoves(writer),
+      log: (m) => opts.onLog('vod', cleanErrorText(m)),
+    }),
     // The router answers through `send` (synchronously for reads); control requests it would queue are ignored here.
     query: (req) => { let reply: DataReply | undefined; routeRendererMessage(reader, req, (r) => { reply = r; }, () => {}); return reply; },
     close: () => { reader.close(); writer.close(); },

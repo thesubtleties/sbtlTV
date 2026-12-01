@@ -22,3 +22,15 @@ test('numbering goes on after a confirm (a later move is not dropped by an old c
   expect(readTmdbMoves(d).map((m) => m.itemId)).toEqual(['c']);
   expect(readTmdbMoves(d)[0].seq).toBe(2);
 });
+test('confirms only what it read: a move recorded before the confirm commits stays (PR C lanes)', () => {
+  const d = db();
+  recordTmdbMoves(d, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }]);
+  let injected = false;
+  const racing = new Proxy(d as object, { get(t, k) {
+    const v = Reflect.get(t, k);
+    if (k !== 'exec') return typeof v === 'function' ? v.bind(t) : v;
+    return (sql: string) => { (v as (s: string) => void).call(t, sql); if (sql === 'begin immediate' && !injected) { injected = true; recordTmdbMoves(d, [{ kind: 'movie', itemId: 'late', from: 7, to: 8 }]); } };
+  } }) as Db;
+  expect(ackAllTmdbMoves(racing)).toBe(1);
+  expect(readTmdbMoves(d).map((m) => m.itemId)).toEqual(['late']);
+});
