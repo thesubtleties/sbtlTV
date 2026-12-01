@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { expect, test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { seedFixture } from './fixtures.js';
+import { createSchema } from '../src/schema.js';
 import { openStaging } from '../src/guide-staging.js';
 import { runQuery } from '../src/queries.js';
-import { commitStagedEpg, replaceChannels, replaceEpg, replaceVod, replaceEpisodes, applyTmdbMatches, updateVodDetails, deleteSource, clearAll, setSourceError } from '../src/writes.js';
+import { commitStagedEpg, commitStagedVod, replaceChannels, replaceEpg, replaceEpisodes, applyTmdbMatches, updateVodDetails, deleteSource, clearAll, setSourceError } from '../src/writes.js';
 
 const count = (db: DatabaseSync, sql: string) => (db.prepare(sql).get() as { c: number }).c;
 
@@ -165,6 +166,20 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db.js';
 import { nodePlatform } from '../src/node/index.js';
+import { openVodStaging } from '../src/vod-staging.js';
+import type { Movie, Series } from '@sbtltv/core';
+import type { VodCategoryInput } from '../src/writes.js';
+
+// What syncVod now does with full lists: stage them, then commit (replaceVod's behaviour, pinned by these tests).
+function replaceVod(db: DatabaseSync, sourceId: string, input: { movies: Movie[]; series: Series[]; categories: VodCategoryInput[] }) {
+  const st = openVodStaging(db, nodePlatform(), null);
+  try {
+    for (const m of input.movies) st.addMovie(m);
+    for (const x of input.series) st.addSeries(x);
+    st.flush();
+    return commitStagedVod(db, sourceId, st, { useMovies: true, useSeries: true, categories: input.categories, nowMs: Date.now() }).tables;
+  } finally { st.discard(); }
+}
 
 test('a reader on a second connection sees the old rows until the writer commits', () => {
   const p = path.join(mkdtempSync(path.join(tmpdir(), 'sbtltv-atomic-')), 'data.sqlite');
@@ -349,4 +364,116 @@ test('staging never waits for another connection\'s write lock (the quick lane s
     expect(() => s.flush()).not.toThrow();
     s.discard();
   } finally { a.exec('rollback'); }
+});
+
+// A provider rename or re-date gives the row another TMDB match: an unmatched row is simply new again; a row our matcher
+// matched (stamped) is marked 0 = "retry, keep the id until a new match"; a provider-supplied id (never stamped) stays.
+function stampsAfter(rows: { id: string; tmdb: number | null; stamp: number | null; name?: string; title?: string | null; year?: string | null }[], edit: (m: Movie) => Movie) {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const ins = db.prepare("insert into vod_movies(stream_id, source_id, name, title, year, direct_url, tmdb_id, match_attempted) values (?, 's1', ?, ?, ?, 'u', ?, ?)");
+  for (const r of rows) ins.run(r.id, r.name ?? 'Heat', r.title ?? null, r.year ?? null, r.tmdb, r.stamp);
+  const listed = rows.map((r) => edit({ stream_id: r.id, source_id: 's1', name: r.name ?? 'Heat', title: r.title ?? undefined, year: r.year ?? undefined, stream_icon: '', category_ids: [], direct_url: 'u' } as Movie));
+  replaceVod(db, 's1', { movies: listed, series: [], categories: [] });
+  return Object.fromEntries((db.prepare('select stream_id, tmdb_id, match_attempted from vod_movies').all() as { stream_id: string; tmdb_id: number | null; match_attempted: number | null }[]).map((r) => [r.stream_id, [r.tmdb_id, r.match_attempted]]));
+}
+const rename = (m: Movie) => ({ ...m, name: `${m.name} (Extended)` });
+
+test('a renamed unmatched row is new again; a renamed row we matched keeps its id and is marked for a retry', () => {
+  expect(stampsAfter([{ id: 'u', tmdb: null, stamp: 5 }, { id: 'ours', tmdb: 949, stamp: 5 }], rename)).toEqual({ u: [null, null], ours: [949, 0] });
+});
+
+test('a provider-supplied id is never marked for a retry, renamed or not', () => {
+  expect(stampsAfter([{ id: 'p', tmdb: 77, stamp: null }], rename)).toEqual({ p: [77, null] });
+});
+
+test('a new year, or a title appearing, counts as a change; a row the provider left as it was keeps its stamp', () => {
+  expect(stampsAfter([{ id: 'y', tmdb: 949, stamp: 5, year: '1995' }], (m) => ({ ...m, year: '1996' }))).toEqual({ y: [949, 0] });
+  expect(stampsAfter([{ id: 't', tmdb: null, stamp: 5 }], (m) => ({ ...m, title: 'Heat' }))).toEqual({ t: [null, null] });
+  expect(stampsAfter([{ id: 'same', tmdb: 949, stamp: 5, title: 'Heat', year: '1995' }], (m) => m)).toEqual({ same: [949, 5] });
+  expect(stampsAfter([{ id: 'icon', tmdb: 949, stamp: 5 }], (m) => ({ ...m, stream_icon: 'http://new/icon.png', plot: 'new plot' }))).toEqual({ icon: [949, 5] });
+});
+
+test('renamed series follow the same rule', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_series(series_id, source_id, name, tmdb_id, match_attempted) values ('a', 's1', 'Lost', 4607, 5), ('b', 's1', 'Lost', null, 5), ('c', 's1', 'Lost', 9, null), ('d', 's1', 'Lost', 4607, 5)");
+  const s = (id: string, name: string) => ({ series_id: id, source_id: 's1', name, cover: '', category_ids: [] } as Series);
+  replaceVod(db, 's1', { movies: [], series: [s('a', 'Lost (US)'), s('b', 'Lost (US)'), s('c', 'Lost (US)'), s('d', 'Lost')], categories: [] });
+  const got = Object.fromEntries((db.prepare('select series_id, tmdb_id, match_attempted from vod_series').all() as { series_id: string; tmdb_id: number | null; match_attempted: number | null }[]).map((r) => [r.series_id, [r.tmdb_id, r.match_attempted]]));
+  expect(got).toEqual({ a: [4607, 0], b: [null, null], c: [9, null], d: [4607, 5] });
+});
+
+test('an id the provider lists twice under two names is not a rename when the list did not change', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const m = (id: string, name: string) => ({ stream_id: id, source_id: 's1', name, stream_icon: '', category_ids: [], direct_url: 'u' } as Movie);
+  const list = [m('d', 'EN - Heat'), m('d', '4K - Heat'), m('e', 'A'), m('e', 'B')];
+  replaceVod(db, 's1', { movies: list, series: [], categories: [] });
+  db.exec("update vod_movies set tmdb_id = 949, match_attempted = 5 where stream_id = 'd'; update vod_movies set match_attempted = 5 where stream_id = 'e'");
+  replaceVod(db, 's1', { movies: list, series: [], categories: [] });
+  const got = Object.fromEntries((db.prepare('select stream_id, name, tmdb_id, match_attempted from vod_movies').all() as { stream_id: string; name: string; tmdb_id: number | null; match_attempted: number | null }[]).map((r) => [r.stream_id, [r.name, r.tmdb_id, r.match_attempted]]));
+  expect(got).toEqual({ d: ['4K - Heat', 949, 5], e: ['B', null, 5] });
+  // A real change to the last listing still counts.
+  replaceVod(db, 's1', { movies: [m('d', 'EN - Heat'), m('d', '4K - Heat (2)'), m('e', 'A'), m('e', 'B')], series: [], categories: [] });
+  expect((db.prepare("select match_attempted m from vod_movies where stream_id = 'd'").get() as { m: number }).m).toBe(0);
+});
+
+test('a row matched to a different TMDB id loses the old match\'s details (they are fetched again for the new one)', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into vod_movies(stream_id, source_id, name, direct_url, tmdb_id, plot, "cast", director, genre, backdrop_path, imdb_id, match_attempted) values
+    ('moved', 's1', 'Heat', 'u', 777, 'old plot', 'old cast', 'old dir', 'Drama', '/old.jpg', 'tt1', 0),
+    ('same', 's1', 'Heat', 'u', 949, 'p', 'c', 'd', 'g', '/b.jpg', 'tt2', 0),
+    ('miss', 's1', 'Heat', 'u', 778, 'p', 'c', 'd', 'g', '/b.jpg', 'tt3', 0),
+    ('first', 's1', 'Heat', 'u', null, 'provider plot', null, null, null, null, null, null)`);
+  db.exec(`insert into vod_series(series_id, source_id, name, tmdb_id, plot, "cast", genre, backdrop_path, match_attempted) values ('s', 's1', 'Lost', 1, 'p', 'c', 'g', '/b.jpg', 0)`);
+  applyTmdbMatches(db, 'movie', [
+    { id: 'moved', tmdb_id: 949, popularity: 5, matchAttemptedMs: 9 },
+    { id: 'same', tmdb_id: 949, popularity: 5, matchAttemptedMs: 9 },
+    { id: 'miss', matchAttemptedMs: 9 },
+    { id: 'first', tmdb_id: 949, popularity: 5, matchAttemptedMs: 9 },
+  ]);
+  applyTmdbMatches(db, 'series', [{ id: 's', tmdb_id: 4607, popularity: 3, matchAttemptedMs: 9 }]);
+  const rows = Object.fromEntries((db.prepare('select stream_id, tmdb_id, plot, "cast", director, genre, backdrop_path, imdb_id from vod_movies').all() as Record<string, unknown>[]).map((r) => [r.stream_id, [r.tmdb_id, r.plot, r.cast, r.director, r.genre, r.backdrop_path, r.imdb_id]]));
+  expect(rows).toEqual({
+    moved: [949, null, null, null, null, null, null],
+    same: [949, 'p', 'c', 'd', 'g', '/b.jpg', 'tt2'],
+    miss: [778, 'p', 'c', 'd', 'g', '/b.jpg', 'tt3'],
+    first: [949, 'provider plot', null, null, null, null, null],
+  });
+  expect({ ...(db.prepare('select tmdb_id, plot, "cast", genre, backdrop_path from vod_series').get() as object) }).toEqual({ tmdb_id: 4607, plot: null, cast: null, genre: null, backdrop_path: null });
+});
+
+test('a numeric year from the provider is not a rename on every sync', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const m = { stream_id: 'n', source_id: 's1', name: 'Heat', year: 1995 as unknown as string, stream_icon: '', category_ids: [], direct_url: 'u' } as Movie;
+  replaceVod(db, 's1', { movies: [m], series: [], categories: [] });
+  db.exec("update vod_movies set tmdb_id = 949, match_attempted = 5");
+  replaceVod(db, 's1', { movies: [m], series: [], categories: [] });
+  expect((db.prepare('select match_attempted m from vod_movies').get() as { m: number }).m).toBe(5);
+});
+
+test('series: the last listing decides, and a new year or title counts as a rename', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const s = (id: string, name: string, extra: Partial<Series> = {}) => ({ series_id: id, source_id: 's1', name, cover: '', category_ids: [], ...extra } as Series);
+  const list = [s('d', 'EN - Lost'), s('d', '4K - Lost'), s('y', 'Dark', { year: '2017' }), s('t', 'Lost')];
+  replaceVod(db, 's1', { movies: [], series: list, categories: [] });
+  db.exec("update vod_series set tmdb_id = 9, match_attempted = 5");
+  replaceVod(db, 's1', { movies: [], series: list, categories: [] });
+  const stamps = () => Object.fromEntries((db.prepare('select series_id, match_attempted m from vod_series').all() as { series_id: string; m: number }[]).map((r) => [r.series_id, r.m]));
+  expect(stamps()).toEqual({ d: 5, y: 5, t: 5 });
+  replaceVod(db, 's1', { movies: [], series: [s('d', 'EN - Lost'), s('d', '4K - Lost'), s('y', 'Dark', { year: '2018' }), s('t', 'Lost', { title: 'Lost' })], categories: [] });
+  expect(stamps()).toEqual({ d: 5, y: 0, t: 0 });
+});
+
+test('lazy details fetched for an old match are not written once the row has moved to another TMDB id', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, direct_url, tmdb_id) values ('m', 's1', 'Heat', 'u', 949)");
+  db.exec("insert into vod_series(series_id, source_id, name, tmdb_id) values ('s', 's1', 'Lost', 4607)");
+  updateVodDetails(db, 'movie', 'm', { plot: 'old match plot', backdrop_path: '/old.jpg', director: 'x' }, 777);   // fetched for 777, row is 949 now
+  updateVodDetails(db, 'series', 's', { plot: 'old' }, 1);
+  expect({ ...(db.prepare('select plot, backdrop_path, director from vod_movies').get() as object) }).toEqual({ plot: null, backdrop_path: null, director: null });
+  expect((db.prepare('select plot from vod_series').get() as { plot: string | null }).plot).toBeNull();
+  updateVodDetails(db, 'movie', 'm', { plot: 'new match plot' }, 949);
+  expect((db.prepare('select plot from vod_movies').get() as { plot: string }).plot).toBe('new match plot');
+  // A request without the id (an older UI) behaves as before.
+  updateVodDetails(db, 'series', 's', { plot: 'any' });
+  expect((db.prepare('select plot from vod_series').get() as { plot: string }).plot).toBe('any');
 });

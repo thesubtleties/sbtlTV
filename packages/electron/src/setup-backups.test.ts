@@ -22,6 +22,7 @@ test('only the newest three backups are kept, other files are never touched', ()
 test('the cache is reset on start only when marked, and only the cache files go', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbtltv-reset-'));
   for (const f of ['sbtltv-data.sqlite', 'sbtltv-data.sqlite-wal', 'sbtltv-config.json']) fs.writeFileSync(path.join(dir, f), 'x');
+  for (const f of ['job-state.sqlite', 'job-state.sqlite-wal']) fs.writeFileSync(path.join(dir, f), '');   // strikes belong to the old sources too
   assert.equal(resetCacheIfMarked(dir), false);
   assert.ok(fs.existsSync(path.join(dir, 'sbtltv-data.sqlite')));
   fs.writeFileSync(path.join(dir, CACHE_RESET_MARKER), '');

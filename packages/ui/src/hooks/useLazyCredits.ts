@@ -103,7 +103,7 @@ export function useLazyCredits(
           if (directorString && !hasDirector) updates.director = directorString;
 
           if (Object.keys(updates).length > 0) {
-            await data.query({ type: 'updateVodDetails', kind: 'movie', itemId: item.stream_id, fields: updates });
+            await data.query({ type: 'updateVodDetails', kind: 'movie', itemId: item.stream_id, fields: updates, tmdbId: item.tmdb_id! });
           }
         } else {
           const credits = await tmdbCredits(apiKey, 'series', item.tmdb_id!);
@@ -118,7 +118,7 @@ export function useLazyCredits(
 
           // Cache to the data process
           if (castString && !hasCast) {
-            await data.query({ type: 'updateVodDetails', kind: 'series', itemId: item.series_id, fields: { cast: castString } });
+            await data.query({ type: 'updateVodDetails', kind: 'series', itemId: item.series_id, fields: { cast: castString }, tmdbId: item.tmdb_id! });
           }
         }
 

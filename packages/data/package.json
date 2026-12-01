@@ -6,7 +6,7 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": { ".": "./src/index.ts", "./node": "./src/node/index.ts" },
-  "scripts": { "typecheck": "tsc --noEmit", "test": "vitest run" },
+  "scripts": { "typecheck": "tsc --noEmit", "test": "vitest run", "build:titles": "esbuild scripts/build-titles.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/build-titles.mjs" },
   "dependencies": { "@sbtltv/core": "workspace:*", "@sbtltv/local-adapter": "workspace:*" },
-  "devDependencies": { "@types/node": "^24.0.0", "typescript": "^5.3.0", "vitest": "^4.0.18" }
+  "devDependencies": { "@types/node": "^24.0.0", "esbuild": "^0.27.2", "typescript": "^5.3.0", "vitest": "^4.0.18" }
 }

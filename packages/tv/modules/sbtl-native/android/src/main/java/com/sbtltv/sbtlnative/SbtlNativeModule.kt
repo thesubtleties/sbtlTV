@@ -14,10 +14,12 @@ class SbtlNativeModule : Module() {
     Name("SbtlNative")
     Function("hello") { "sbtl-native" }
     // AsyncFunction runs off the JS thread.
-    AsyncFunction("fetchToFile") { url: String, dest: String, maxBytes: Double ->
-      try { val r = Transfers.fetchToFile(url, dest, maxBytes.toLong()); mapOf("status" to r.status, "location" to r.location, "bytes" to r.bytes.toDouble()) }
+    AsyncFunction("fetchToFile") { url: String, dest: String, maxBytes: Double, decoded: Boolean ->
+      try { val r = Transfers.fetchToFile(url, dest, maxBytes.toLong(), decoded); mapOf("status" to r.status, "statusText" to r.statusText, "location" to r.location, "bytes" to r.bytes.toDouble()) }
       catch (e: SizeCapException) { throw SizeCap() }
     }
+    AsyncFunction("sha256File") { path: String -> Transfers.sha256File(path) }
+    AsyncFunction("renameFile") { from: String, to: String -> Transfers.renameFile(from, to) }
     AsyncFunction("gunzipFile") { src: String, dest: String, maxBytes: Double ->
       try { Transfers.gunzipFile(src, dest, maxBytes.toLong()) } catch (e: SizeCapException) { throw SizeCap() } catch (e: java.io.IOException) { throw GzipFailed(e) }
     }

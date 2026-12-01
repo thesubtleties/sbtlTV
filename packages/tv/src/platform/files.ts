@@ -1,10 +1,12 @@
 import { Directory, File } from 'expo-file-system';
 import type { Files } from '@sbtltv/data';
 import { Utf8Stream } from './utf8';
+import type { SbtlNativeModule } from '../../modules/sbtl-native';
+type NativeFiles = Pick<SbtlNativeModule, 'sha256File' | 'renameFile'>;
 
 const uri = (p: string) => (p.startsWith('file://') ? p : `file://${p}`);
 
-export function rnFiles(): Files {
+export function rnFiles(native: NativeFiles): Files {
   return {
     join: (...parts) => parts.join('/').replace(/\/+/g, '/'),
     dirname: (p) => { const i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); },
@@ -31,5 +33,9 @@ export function rnFiles(): Files {
         const rest = dec.end(); if (rest) yield rest;
       } finally { h.close(); }
     },
+    // rename(2) natively: atomic replace on the same filesystem (tmdb-titles.sqlite.part -> tmdb-titles.sqlite).
+    rename: (from, to) => native.renameFile(from, to),
+    // Chunked natively (a 103 MB titles file is never held in JS).
+    sha256: (p) => native.sha256File(p),
   };
 }

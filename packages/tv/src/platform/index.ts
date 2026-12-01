@@ -7,6 +7,6 @@ import { makeNet } from './net';
 import { makeGunzip } from './gunzip';
 
 export function rnPlatform(): Platform {
-  const files = rnFiles();
+  const files = rnFiles(SbtlNative);
   return { openDb: openRnDb, files, net: makeNet(SbtlNative, files), gunzip: makeGunzip(SbtlNative, files), uuid: () => randomUUID() };
 }

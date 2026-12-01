@@ -4,8 +4,9 @@
  */
 import type { Source, Channel } from '@sbtltv/core';
 import type { StageContext } from './sync-stages.js';
-import { syncChannels, makeXtreamClient, syncEpg, syncVod, syncEpisodes, matchTmdb } from './sync-stages.js';
+import { syncChannels, makeXtreamClient, syncEpg, syncVod, xtreamVodClient, syncEpisodes, matchTmdb } from './sync-stages.js';
 import { deleteSource, clearAll, updateVodDetails } from './writes.js';
+import { ackTmdbMoves } from './tmdb-moves.js';
 import type { SyncJob } from './router.js';
 
 // The guide selection mirrors the old renderer sync: auto-load means the panel's
@@ -27,7 +28,8 @@ async function syncGuide(c: StageContext, source: Source, channels: Channel[], p
 export async function runJob(c: StageContext, sources: Source[], job: SyncJob): Promise<void> {
   if (job.kind === 'deleteSource') { c.changed(deleteSource(c.db, job.sourceId), job.sourceId); return; }
   if (job.kind === 'clearAll') { c.changed(clearAll(c.db), null); return; }
-  if (job.kind === 'vodDetails') { c.changed(updateVodDetails(c.db, job.itemKind, job.itemId, job.fields), null); return; }
+  if (job.kind === 'ackTmdbMoves') { ackTmdbMoves(c.db, job.upTo); return; }
+  if (job.kind === 'vodDetails') { c.changed(updateVodDetails(c.db, job.itemKind, job.itemId, job.fields, job.tmdbId), null); return; }
   const source = sources.find((s) => s.id === job.sourceId);
   if (!source) {
     c.log('sync', `Job ${job.kind} for unknown source ${job.sourceId} skipped`);
@@ -51,7 +53,7 @@ export async function runJob(c: StageContext, sources: Source[], job: SyncJob): 
     case 'vod': {
       const client = makeXtreamClient(source);
       if (!client) return;
-      const out = await syncVod(c, source, client);
+      const out = await syncVod(c, source, xtreamVodClient(client, c));
       if (out) await matchTmdb(c, source);
       return;
     }

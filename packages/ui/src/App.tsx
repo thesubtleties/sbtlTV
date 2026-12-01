@@ -42,6 +42,7 @@ import { VodLoading, playbackStarted } from './components/VodLoading';
 import { sendSnapshot, setSyncActive } from './services/sync/outbox';
 import { applyRecords } from './services/sync/apply';
 import { useRematchFavorites } from './hooks/useRematchFavorites';
+import { useApplyTmdbMoves } from './hooks/useApplyTmdbMoves';
 import { useSyncActive } from './hooks/useSyncActive';
 import { FirstRun, OfferSync } from './components/FirstRun';
 import { WhatsNew } from './components/WhatsNew';
@@ -49,6 +50,7 @@ import { WHATS_NEW, type WhatsNewItem } from './whatsNewItems';
 import { latestList, whatsNewOnLaunch } from './utils/whatsNew';
 import { rememberSeenVersion, rememberThisVersion } from './utils/seenVersion';
 import { firstRunMode, heldFirstRun, type FirstRunMode } from './utils/firstRun';
+import { syncFailureToast } from './data/sync-toast';
 
 // Auto-hide controls after this many milliseconds of inactivity
 const CONTROLS_AUTO_HIDE_MS = 3000;
@@ -357,6 +359,7 @@ function App() {
   const sourceCount = useUIStore((s) => s.sources.length);
   // Synced favorites waiting for a channel: matched again when this computer's channels change
   useRematchFavorites();
+  useApplyTmdbMoves();
   const firstRunMarker = useUIStore((s) => s.settings.firstRun);
   const [firstRun, setFirstRun] = useState<FirstRunMode | 'closed'>(null);
   const liveFirstRun = firstRunMode({ settingsLoaded, sourcesLoaded, sourceCount, marker: firstRunMarker });
@@ -983,15 +986,10 @@ function App() {
     // The channel banner covers the channels stage and the guide stage that
     // usually follows it: it clears when either stage ends, and the guide stage
     // starting raises it again. A source with no guide only ever sends channels.
-    const toast = (title: string) => useToastStore.getState().addToast({ kind: 'error', title, message: 'Check the source and your connection — details are in the debug log.', duration: 8000 });
-    if (p.stage === 'channels' || p.stage === 'epg') {
-      setChannelSyncing(p.state === 'started');
-      if (p.state === 'failed') toast(p.stage === 'channels' ? 'Sync failed' : 'Guide sync failed');
-    }
-    if (p.stage === 'vod') {
-      setVodSyncing(p.state === 'started');
-      if (p.state === 'failed') toast('Library sync failed');
-    }
+    const failure = syncFailureToast(p);
+    if (failure) useToastStore.getState().addToast({ kind: 'error', ...failure, duration: 8000 });
+    if (p.stage === 'channels' || p.stage === 'epg') setChannelSyncing(p.state === 'started');
+    if (p.stage === 'vod') setVodSyncing(p.state === 'started');
     if (p.stage === 'tmdb') useUIStore.getState().setTmdbMatching(p.state === 'started');
   }), [setChannelSyncing, setVodSyncing]);
 
