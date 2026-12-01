@@ -84,8 +84,10 @@ const MAX_MANIFEST_BYTES = 64 * 1024;
 const PREBUILT_SCHEMA = ['table meta', 'table movie_titles', 'index movie_titles_norm', 'table series_titles', 'index series_titles_norm', 'index sqlite_autoindex_meta_1'].join(',');
 
 // The local file's build time when both kinds are current, else null (missing, damaged, old version, year-less).
-// Meta only (peekTitlesMeta): no quick_check of the whole file just to decide; a damaged file reads as null and is
-// replaced, and matchTmdb's own open still checks whatever it ends up using.
+// Meta only (peekTitlesMeta): no quick_check of the whole 103 MB file just to decide. Damage that breaks the meta read
+// reads as null and is replaced here; other damage is found by matchTmdb's open (quick_check), which then empties the
+// file and installs the release. A hot journal left by a crashed local build can't be rolled back by this read-only
+// peek either: it reads as null and the same release is downloaded again (rare, safe; accepted).
 function localBuiltAt(platform: Platform, path: string): number | null {
   const m = peekTitlesMeta(platform, path, 'movie'); const s = peekTitlesMeta(platform, path, 'series');
   return m && s && isCurrent(m) && isCurrent(s) ? Math.min(m.loadedAt, s.loadedAt) : null;

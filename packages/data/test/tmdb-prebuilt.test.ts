@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync, openSync, writeSync, closeSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
@@ -10,6 +11,9 @@ import { nodePlatform } from '../src/node/index.js';
 import { buildPrebuiltTitles, ensurePrebuiltTitles, parseManifest, prebuiltAssetName, prebuiltManifestName, type PrebuiltManifest } from '../src/tmdb-prebuilt.js';
 import { openTitles, titlesMeta, TITLES_SIDECARS } from '../src/tmdb-store.js';
 import type { Db } from '../src/platform.js';
+import { createSchema } from '../src/schema.js';
+import { matchTmdb } from '../src/sync-vod.js';
+import type { StageContext } from '../src/sync-channels.js';
 
 const P = nodePlatform();
 const lines = (rows: { i: number; t: string; y?: number; p: number }[]) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
@@ -307,5 +311,34 @@ test.each([
     r.requests.length = 0;
     expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 2000, log: () => {} })).toBe('installed');
     expect(r.requests).toEqual([`/r/latest/download/${prebuiltManifestName()}`, `/r/download/titles-x/${prebuiltAssetName()}`]);
+  } finally { r.close(); }
+});
+
+test('a damaged titles file whose meta still reads is replaced by the prebuilt release, not rebuilt locally', async () => {
+  const builtAt = Date.now() - 2 * 60 * 60 * 1000;
+  const t = target(); const r = await release(undefined, builtAt);
+  // Only 127.0.0.1 (the fake releases host) answers: a local build would need the real cache repo, and fails.
+  const net = { ...lan.net, downloadToFile: (u: string, d: string, o: { maxBytes: number; allowLan: boolean; label: string }) => (u.startsWith('http://127.0.0.1') ? lan.net.downloadToFile(u, d, o) : Promise.reject(new Error('offline'))) };
+  const platform = { ...lan, net };
+  try {
+    expect(await ensurePrebuiltTitles(platform, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: Date.now(), log: () => {} })).toBe('installed');
+    // Damage the movie table's root page: quick_check fails, the meta row still reads.
+    const probe = new DatabaseSync(t.file, { readOnly: true });
+    const root = (probe.prepare("select rootpage from sqlite_schema where name = 'movie_titles'").get() as { rootpage: number }).rootpage;
+    const pageSize = (probe.prepare('pragma page_size').get() as { page_size: number }).page_size;
+    probe.close();
+    const fd = openSync(t.file, 'r+'); writeSync(fd, Buffer.alloc(64, 0xff), 0, 64, (root - 1) * pageSize); closeSync(fd);
+    const db = new DatabaseSync(':memory:'); createSchema(db);
+    db.exec("insert into vod_movies(stream_id, source_id, name, title, year, direct_url) values ('s1_m1', 's1', 'Heat (1995)', 'Heat', '1995', 'u')");
+    const logs: string[] = [];
+    const c: StageContext = { platform, db, tempDir: t.tempDir, tmdbPath: t.file, prebuiltTitles: { releasesUrl: r.releasesUrl }, stagingDir: t.d, allowLanSources: true,
+      log: (_cat, m) => logs.push(m), progress: () => {}, changed: () => {} };
+    await matchTmdb(c, { id: 's1', name: 'P', type: 'xtream', url: 'http://x', username: 'u', password: 'p', enabled: true });
+    const unreadable = logs.findIndex((m) => m.startsWith('TMDB titles cache was unreadable'));
+    const installed = logs.findIndex((m) => m.startsWith('TMDB match: installed prebuilt titles'));
+    expect(unreadable).toBeGreaterThanOrEqual(0);
+    expect(installed).toBeGreaterThan(unreadable);
+    expect(logs.some((m) => m.includes('titles load failed'))).toBe(false);
+    expect((db.prepare('select tmdb_id from vod_movies').get() as { tmdb_id: number }).tmdb_id).toBe(1);
   } finally { r.close(); }
 });

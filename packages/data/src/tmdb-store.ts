@@ -67,12 +67,15 @@ function tryOpen(platform: Platform, path: string): Db {
   }
 }
 
-export function openTitles(platform: Platform, path: string, log: Log): Db {
+// onRepaired: told when the file was damaged and replaced by an empty one (the TV then installs the prebuilt release
+// instead of building locally: matchTmdb).
+export function openTitles(platform: Platform, path: string, log: Log, onRepaired?: () => void): Db {
   try {
     return tryOpen(platform, path);
   } catch {
     removeTitlesFile(platform, path);
     log('TMDB titles cache was unreadable; removed it, it is rebuilt on the next match');
+    onRepaired?.();
     return tryOpen(platform, path);
   }
 }
