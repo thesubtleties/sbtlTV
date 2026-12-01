@@ -7,7 +7,7 @@
 import { TITLE_NORM_VERSION } from '@sbtltv/core';
 import type { Log, Platform } from './platform.js';
 import { downloadToTempFile } from './epg.js';
-import { isCurrent, isFresh, loadTitlesFile, openTitles, removeTitlesFile, titlesMeta, titleTable, TITLES_SIDECARS, TMDB_STALE_MAX_MS } from './tmdb-store.js';
+import { isCurrent, isFresh, loadTitlesFile, openTitles, peekTitlesMeta, removeTitlesFile, titlesMeta, titleTable, TITLES_SIDECARS, TMDB_STALE_MAX_MS } from './tmdb-store.js';
 
 export const PREBUILT_FORMAT = 1 as const;
 export const PREBUILT_RELEASES_URL = 'https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases';
@@ -84,13 +84,13 @@ const MAX_MANIFEST_BYTES = 64 * 1024;
 const PREBUILT_SCHEMA = ['table meta', 'table movie_titles', 'index movie_titles_norm', 'table series_titles', 'index series_titles_norm', 'index sqlite_autoindex_meta_1'].join(',');
 
 // The local file's build time when both kinds are current, else null (missing, damaged, old version, year-less).
-function localBuiltAt(platform: Platform, path: string, log: Log): number | null {
-  if (!platform.files.exists(path)) return null;
-  const db = openTitles(platform, path, log);
-  try {
-    const m = titlesMeta(db, 'movie'); const s = titlesMeta(db, 'series');
-    return m && s && isCurrent(m) && isCurrent(s) ? Math.min(m.loadedAt, s.loadedAt) : null;
-  } finally { db.close(); }
+// Meta only (peekTitlesMeta): no quick_check of the whole 103 MB file just to decide. Damage that breaks the meta read
+// reads as null and is replaced here; other damage is found by matchTmdb's open (quick_check), which then empties the
+// file and installs the release. A hot journal left by a crashed local build can't be rolled back by this read-only
+// peek either: it reads as null and the same release is downloaded again (rare, safe; accepted).
+function localBuiltAt(platform: Platform, path: string): number | null {
+  const m = peekTitlesMeta(platform, path, 'movie'); const s = peekTitlesMeta(platform, path, 'series');
+  return m && s && isCurrent(m) && isCurrent(s) ? Math.min(m.loadedAt, s.loadedAt) : null;
 }
 
 async function readSmallText(platform: Platform, p: string): Promise<string> {
@@ -132,7 +132,7 @@ export async function ensurePrebuiltTitles(platform: Platform, path: string, o: 
   const part = `${path}.part`;
   const temps: string[] = [];
   try {
-    const local = localBuiltAt(platform, path, o.log);
+    const local = localBuiltAt(platform, path);
     if (local !== null && isFresh(local, o.nowMs)) return 'current';
     files.remove(part);
     const manifestFile = await downloadToTempFile(platform, `${o.releasesUrl}/latest/download/${prebuiltManifestName()}`, o.tempDir, o.log, false, { prefix: 'tmdb-manifest', maxBytes: MAX_MANIFEST_BYTES, label: 'TMDB manifest' });
