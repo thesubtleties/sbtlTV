@@ -22,15 +22,20 @@ export const netSuite: SelfTestSuite = { name: 'net', tests: [
     let msg = ''; try { await P.net.downloadToFile('http://192.168.0.1/x', `${cache()}/nope`, { maxBytes: 1, allowLan: false, label: 'x' }); } catch (e) { msg = (e as Error).message; }
     assertEq(msg.startsWith('Blocked: local network access is disabled'), true, 'blocked');
   } },
-  { name: 'fetchToFile: a real JSON body (GitHub API, gzip-capable) lands decoded; a 404 comes back as a status', run: async () => {
+  { name: 'fetchToFile: the prebuilt manifest through a real redirect lands whole; a 404 comes back as a status', run: async () => {
+    // No API rate limit here (github.com release downloads), and a real redirect to the asset host on every run.
+    const base = 'https://github.com/thesubtleties/sbtlTV-tmdb-cache/releases/latest/download';
     const out = `${cache()}/selftest-${P.uuid()}.json`;
-    const r = await P.net.fetchToFile('https://api.github.com/repos/thesubtleties/sbtlTV-tmdb-cache', out, { maxBytes: 1024 * 1024, allowLan: false, label: 'Provider list' });
-    assertEq(r.status, 200, 'status'); assertEq(r.bytes, P.files.size(out), 'bytes = decoded size');
+    const r = await P.net.fetchToFile(`${base}/tmdb-titles-v1.json`, out, { maxBytes: 1024 * 1024, allowLan: false, label: 'Provider list' });
+    assertEq(r.status, 200, 'status'); assertEq(r.bytes, P.files.size(out), 'bytes = size on disk');
     let text = ''; for await (const c of P.files.readText(out, 65536)) text += c;
-    assertEq((JSON.parse(text) as { name: string }).name, 'sbtlTV-tmdb-cache', 'parsed');
+    assertEq((JSON.parse(text) as { normVersion: number }).normVersion, 1, 'parsed manifest');
     const missing = `${cache()}/selftest-${P.uuid()}.json`;
-    const nf = await P.net.fetchToFile('https://api.github.com/repos/thesubtleties/does-not-exist-sbtl', missing, { maxBytes: 1024 * 1024, allowLan: false, label: 'Provider list' });
+    const nf = await P.net.fetchToFile(`${base}/does-not-exist-sbtl.json`, missing, { maxBytes: 1024 * 1024, allowLan: false, label: 'Provider list' });
     assertEq([nf.status, nf.bytes, P.files.exists(missing)], [404, 0, false], '404');
+    const capped = `${cache()}/selftest-${P.uuid()}.json`;
+    let msg = ''; try { await P.net.fetchToFile(`${base}/tmdb-titles-v1.json`, capped, { maxBytes: 10, allowLan: false, label: 'Provider list' }); } catch (e) { msg = (e as Error).message; }
+    assertEq([msg, P.files.exists(capped)], ['Provider list exceeds 0MB limit', false], 'cap');
     P.files.remove(out);
   } },
 ] };
