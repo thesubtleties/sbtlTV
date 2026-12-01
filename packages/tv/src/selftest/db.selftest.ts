@@ -59,4 +59,10 @@ export const dbSuite: SelfTestSuite = { name: 'db', tests: [
     db.prepare('update t set a = coalesce($id, a) where $id is null or $id > 0').run({ $id: null });
     assertEq(db.prepare('select a, length(b) n from t').get(), { a: 5, n: 2 }, 'row'); db.close();
   } },
+  { name: 'close finalizes every statement (op-sqlite finalize patch is in the build)', run: () => {
+    const db = fresh(); db.exec('create table t(a)'); const st = db.prepare('select count(*) n from t'); st.get();
+    db.close();   // throws "missing the finalize patch" when the native patch did not apply
+    let freed = ''; try { st.get(); } catch (e) { freed = (e as Error).message; }
+    assertEq(freed !== '', true, 'a statement of a closed connection is unusable');
+  } },
 ] };
