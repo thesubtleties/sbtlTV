@@ -272,6 +272,24 @@ test('matchTmdb with prebuiltTitles tries the prebuilt file before opening the c
   assert.equal(progress.at(-1)?.state, 'finished');
 });
 
+test('matchTmdb with prebuiltTitles installs before ANY kind opens the cache (movie retries first, series new rows)', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  // Movies: nothing new, one unmatched row tried against an older table -> the movie pass retries it (opens the cache).
+  db.exec("insert into vod_movies(stream_id, source_id, name, title, year, direct_url, match_attempted) values ('s1_m1', 's1', 'Heat (1995)', 'Heat', '1995', 'u', 5)");
+  saveMatchBasis(db, 's1', 'movie', '1|1|2');
+  // Series: a new row -> the TV must try the newer prebuilt release before anything opened the cache.
+  db.exec("insert into vod_series(series_id, source_id, name) values ('s1_sr1', 's1', 'Lost')");
+  const { c } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now() - 3 * 24 * 60 * 60 * 1000);
+  c.prebuiltTitles = { releasesUrl: 'https://example.invalid/r' };
+  await matchTmdb(c, source);
+  const tried = logs.indexOf('TMDB match: prebuilt titles unavailable: offline');
+  assert.ok(tried >= 0, 'the prebuilt release was tried');
+  assert.ok(tried < logs.findIndex((m) => m.startsWith('TMDB match: retrying')), 'before the movie retry opened the cache');
+  assert.equal(logs.filter((m) => m.includes('prebuilt')).length, 1, 'once per match');
+});
+
 test('matchTmdb without prebuiltTitles never asks for the prebuilt file (desktop)', async () => {
   const db = new DatabaseSync(':memory:'); createSchema(db);
   db.exec("insert into vod_movies(stream_id, source_id, name, title, year, direct_url) values ('s1_m1', 's1', 'Heat (1995)', 'Heat', '1995', 'u')");

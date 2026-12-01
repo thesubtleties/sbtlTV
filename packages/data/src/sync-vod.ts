@@ -165,20 +165,27 @@ function recheckMatches(ctx: StageContext, source: Source, kind: 'movie' | 'seri
 export async function matchTmdb(ctx: StageContext, source: Source): Promise<void> {
   ctx.progress({ sourceId: source.id, stage: 'tmdb', state: 'started' });
   let titles: Db | null = null;
+  const log = (m: string) => ctx.log('vod', m);
   try {
+    const freshRows = (kind: 'movie' | 'series'): MatchRow[] => {
+      const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
+      const key = kind === 'movie' ? 'stream_id' : 'series_id';
+      return ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and ((tmdb_id is null and match_attempted is null) or match_attempted = 0)`).all(source.id) as MatchRow[];
+    };
+    const freshBy = { movie: freshRows('movie'), series: freshRows('series') };
+    // The prebuilt file replaces the whole cache, so it goes in once, before ANY kind opens the cache: a movie retry
+    // opening it first would otherwise leave the series' new rows a sync behind a newer release.
+    if (ctx.prebuiltTitles && (freshBy.movie.length > 0 || freshBy.series.length > 0)) {
+      await ensurePrebuiltTitles(ctx.platform, ctx.tmdbPath, { releasesUrl: ctx.prebuiltTitles.releasesUrl, tempDir: ctx.tempDir, nowMs: Date.now(), log });
+    }
     for (const kind of ['movie', 'series'] as const) {
       const table = kind === 'movie' ? 'vod_movies' : 'vod_series';
       const key = kind === 'movie' ? 'stream_id' : 'series_id';
-      const fresh = ctx.db.prepare(`select ${key} as id, name, title, year from ${table} where source_id = ? and ((tmdb_id is null and match_attempted is null) or match_attempted = 0)`).all(source.id) as MatchRow[];
+      const fresh = freshBy[kind];
       const nowMs = Date.now();
-      const log = (m: string) => ctx.log('vod', m);
       let meta: TitlesMeta | null;
       if (fresh.length > 0) {
-        if (!titles) {
-          // The prebuilt file replaces the whole cache, so it goes in before the cache is opened.
-          if (ctx.prebuiltTitles) await ensurePrebuiltTitles(ctx.platform, ctx.tmdbPath, { releasesUrl: ctx.prebuiltTitles.releasesUrl, tempDir: ctx.tempDir, nowMs, log });
-          titles = openTitles(ctx.platform, ctx.tmdbPath, log);
-        }
+        titles ??= openTitles(ctx.platform, ctx.tmdbPath, log);
         const state = await ensureTitles(ctx.platform, titles, kind, titleSources(kind, nowMs), { tempDir: ctx.tempDir, allowLan: false, log, nowMs, preferCached: !!ctx.prebuiltTitles });
         if (state === 'none') throw new Error(`TMDB ${kind} titles unavailable`);
         meta = titlesMeta(titles, kind);

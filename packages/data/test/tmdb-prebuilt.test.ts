@@ -132,6 +132,18 @@ test('a fresh current table never touches the network', async () => {
   } finally { r.close(); }
 });
 
+test('deciding whether to install never runs a full quick_check of the local file (the TV runs it on its JS thread)', async () => {
+  const t = target(); const r = await release();
+  try {
+    await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} });
+    const sql: string[] = [];
+    const spy = { ...lan, openDb: (f: string, o: { readOnly: boolean; busyTimeoutMs: number }) => { const db = lan.openDb(f, o); return { ...db, prepare: (q: string) => { sql.push(q); return db.prepare(q); }, exec: (q: string) => { sql.push(q); db.exec(q); }, close: () => db.close() }; } };
+    expect(await ensurePrebuiltTitles(spy, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + DAY - 1, log: () => {} })).toBe('current');
+    expect(await ensurePrebuiltTitles(spy, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 2 * DAY, log: () => {} })).toBe('current');
+    expect(sql.filter((q) => /quick_check/i.test(q))).toEqual([]);
+  } finally { r.close(); }
+});
+
 test('the same release as the local table is not downloaded again (no loop), whatever the clocks say', async () => {
   const t = target(); const r = await release();
   try {
