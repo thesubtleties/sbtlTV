@@ -61,7 +61,9 @@ class TransfersTest {
       val dest = tmp("g")
       val r = Transfers.fetchToFile(s.url("/l").toString(), dest.path, 1_000_000, decoded = true)
       assertEquals(200, r.status); assertEquals(raw.toByteArray().size.toLong(), r.bytes); assertEquals(raw, dest.readText())
-      val req = s.takeRequest(); assertEquals("gzip", req.getHeader("Accept-Encoding")); assertNull(req.getHeader("Cache-Control"))
+      val req = s.takeRequest(); assertEquals("gzip", req.getHeader("Accept-Encoding"))
+      // As desktop fetch with cache: no-store: a cache must not answer the empty-answer retry.
+      assertEquals("no-cache", req.getHeader("Cache-Control")); assertEquals("no-cache", req.getHeader("Pragma"))
     }
   }
   @Test fun `decoded mode caps on decoded bytes and deletes the file`() {
@@ -131,5 +133,9 @@ class TransfersTest {
     val to = File(tmp("missing-dir"), "child")
     assertThrows(java.io.IOException::class.java) { Transfers.renameFile(from.path, to.path) }
     assertEquals("new", from.readText()); assertFalse(to.exists())
+  }
+  @Test fun `provider requests wait 300 s for an answer, downloads 120 s`() {
+    assertEquals(300_000, Transfers.clientFor(decoded = true).readTimeoutMillis)
+    assertEquals(120_000, Transfers.clientFor(decoded = false).readTimeoutMillis)
   }
 }

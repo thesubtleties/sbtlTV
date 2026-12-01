@@ -14,14 +14,19 @@ object Transfers {
   // One hop only: the redirect loop and the LAN guard live in TypeScript (net.ts), so they are the shared code's.
   private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
     .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
+  // Provider API requests wait as long as desktop's fetch does for a slow panel's first byte (undici: 300 s).
+  private val providerClient = client.newBuilder().readTimeout(300, TimeUnit.SECONDS).build()
+  internal fun clientFor(decoded: Boolean): OkHttpClient = if (decoded) providerClient else client
 
   // decoded = false: a download (EPG, TMDB) byte for byte: identity encoding, no-cache.
-  // decoded = true: the request a provider client makes with fetch: OkHttp's default headers, so it asks for gzip
+  // decoded = true: the request a provider client makes with fetch (no-cache, as cache: 'no-store'): OkHttp asks for gzip
   // and decodes it itself; the cap counts decoded bytes. Any non-2xx writes nothing and leaves `dest` as it was.
   fun fetchToFile(url: String, dest: String, maxBytes: Long, decoded: Boolean = false): FetchResult {
     val b = Request.Builder().url(url)
     if (!decoded) b.header("Accept-Encoding", "identity").header("Cache-Control", "no-cache")
-    client.newCall(b.build()).execute().use { res ->
+    // What desktop's fetch sends for cache: 'no-store'; Accept-Encoding stays OkHttp's own (gzip, decoded by it).
+    else b.header("Cache-Control", "no-cache").header("Pragma", "no-cache")
+    clientFor(decoded).newCall(b.build()).execute().use { res ->
       val code = res.code
       if (code in 300..399) return FetchResult(code, res.header("Location"), 0, res.message)
       if (code !in 200..299) return FetchResult(code, null, 0, res.message)
