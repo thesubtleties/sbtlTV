@@ -649,3 +649,14 @@ test('a rule update that fails part-way keeps the old basis, so it runs again', 
   expect(progress.at(-1)?.state).toBe('failed');
   expect(readMatchBasis(db, 's1', 'movie')?.endsWith('|1')).toBe(true);
 });
+
+test('matchTmdb with prebuiltTitles tries the newer release when only movies have new rows', async () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec("insert into vod_movies(stream_id, source_id, name, title, year, direct_url) values ('s1_m1', 's1', 'Heat (1995)', 'Heat', '1995', 'u')");
+  const { c } = ctx(db);
+  const logs: string[] = []; c.log = (_cat, m) => logs.push(m);
+  titlesCache(c, Date.now() - 3 * 24 * 60 * 60 * 1000);
+  c.prebuiltTitles = { releasesUrl: 'https://example.invalid/r' };
+  await matchTmdb(c, source);
+  assert.equal(logs.filter((m) => m === 'TMDB match: prebuilt titles unavailable: offline').length, 1);
+});

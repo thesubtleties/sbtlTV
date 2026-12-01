@@ -291,3 +291,21 @@ test.each([
     expect(readdirSync(t.tempDir)).toEqual([]);
   } finally { r.close(); }
 });
+
+const edit = (file: string, sql: string) => { const db = P.openDb(file, { readOnly: false, busyTimeoutMs: 1000 }); try { db.exec(sql); } finally { db.close(); } };
+test.each([
+  ['series titles year-less (TMDB export)', "update meta set origin = 'tmdb' where kind = 'series'"],
+  ['series titles of another normalisation version', `update meta set norm_version = ${TITLE_NORM_VERSION + 1} where kind = 'series'`],
+  ['both kinds of another normalisation version', `update meta set norm_version = ${TITLE_NORM_VERSION + 1}`],
+  ['no series titles', "delete from meta where kind = 'series'"],
+  ['series titles older than a day', `update meta set loaded_at = ${BUILT - 2 * DAY} where kind = 'series'`],
+])('a fresh movie table with %s is not "current": the release is installed', async (_why, sql) => {
+  const t = target(); const r = await release();
+  try {
+    await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 1000, log: () => {} });
+    edit(t.file, sql);
+    r.requests.length = 0;
+    expect(await ensurePrebuiltTitles(lan, t.file, { releasesUrl: r.releasesUrl, tempDir: t.tempDir, nowMs: BUILT + 2000, log: () => {} })).toBe('installed');
+    expect(r.requests).toEqual([`/r/latest/download/${prebuiltManifestName()}`, `/r/download/titles-x/${prebuiltAssetName()}`]);
+  } finally { r.close(); }
+});
