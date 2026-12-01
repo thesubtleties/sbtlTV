@@ -52,5 +52,13 @@
     "@react-native/virtualized-lists": {
       "react-native": "$react-native"
     }
+  },
+  "codegenConfig": {
+    "name": "SbtlNativeSpec",
+    "type": "modules",
+    "jsSrcsDir": "specs",
+    "android": {
+      "javaPackageName": "com.sbtltv.sbtlnative"
+    }
   }
 }

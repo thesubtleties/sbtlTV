@@ -1,7 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import { Platform as RNPlatform } from 'react-native';
 import type { SyncJob } from '@sbtltv/data';
-import SbtlNative from '../../modules/sbtl-native';
+import { native as SbtlNative } from '../native/sbtl-native';
 import { createHost } from '../host/host';
 import { readTestLogins, sendToTestComputer } from './handoff';
 import { openRnDb } from '../platform/db';

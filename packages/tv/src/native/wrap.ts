@@ -1,0 +1,41 @@
+import type { Spec } from '../../specs/NativeSbtlNative';
+
+export interface FetchResult { status: number; statusText: string; location: string | null; bytes: number }
+export interface TextFetch { status: number; statusText: string; location: string | null; text: string }
+export interface SbtlNative {
+  dirs(): { document: string; cache: string };
+  exists(p: string): boolean; list(dir: string): string[]; size(p: string): number; remove(p: string): void;
+  mkdirs(p: string): void; writeText(p: string, text: string): void; readHead(p: string, bytes: number): Uint8Array;
+  uuid(): string; memoryInfo(): { pssKb: number; rssKb: number; freeDiskBytes: number };
+  removeAsync(p: string): Promise<void>; rename(from: string, to: string): Promise<void>;
+  readText(p: string, chunkBytes: number): AsyncIterable<string>;
+  fetchToFile(url: string, dest: string, maxBytes: number, decoded: boolean): Promise<FetchResult>;
+  fetchText(url: string, maxBytes: number): Promise<TextFetch>;
+  gunzipFile(src: string, dest: string, maxBytes: number): Promise<void>; sha256File(p: string): Promise<string>;
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function fromBase64(s: string): Uint8Array {
+  const clean = s.replace(/=+$/, ''); const out = new Uint8Array(Math.floor((clean.length * 3) / 4)); let bits = 0; let val = 0; let j = 0;
+  for (const ch of clean) { val = ((val << 6) | B64.indexOf(ch)) & 0xffffff; bits += 6; if (bits >= 8) { bits -= 8; out[j++] = (val >> bits) & 0xff; } }
+  return out.subarray(0, j);
+}
+
+// Adapts the codegen shapes (no nulls across codegen: '' and done flags) to what the platform code uses.
+export function wrapNative(n: Spec): SbtlNative {
+  return {
+    dirs: () => n.dirs(), exists: (p) => n.exists(p), list: (d) => n.list(d), size: (p) => n.size(p), remove: (p) => n.remove(p),
+    mkdirs: (p) => n.mkdirs(p), writeText: (p, t) => n.writeText(p, t), readHead: (p, b) => fromBase64(n.readHead(p, b)),
+    uuid: () => n.uuid(), memoryInfo: () => n.memoryInfo(),
+    removeAsync: (p) => n.removeAsync(p), rename: (f, t) => n.rename(f, t),
+    // Each chunk arrives on a later turn of the JS thread (decoded on the module's pool), so the UI runs in between.
+    async *readText(p, chunkBytes) {
+      const id = await n.openText(p, chunkBytes);
+      try { for (;;) { const r = await n.readText(id); if (r.done) break; if (r.text) yield r.text; } }
+      finally { await n.closeText(id); }
+    },
+    fetchToFile: async (u, d, m, dec) => { const r = await n.fetchToFile(u, d, m, dec); return { ...r, location: r.location || null }; },
+    fetchText: async (u, m) => { const r = await n.fetchText(u, m); return { ...r, location: r.location || null }; },
+    gunzipFile: (s, d, m) => n.gunzipFile(s, d, m), sha256File: (p) => n.sha256File(p),
+  };
+}

@@ -1,4 +1,4 @@
-import SbtlNative from '../../modules/sbtl-native';
+import { native as SbtlNative } from '../native/sbtl-native';
 // Samples memory every 250 ms and the longest gap between animation frames (= how long the JS thread was blocked).
 export function startMeasure() {
   let peakPss = 0; let peakHeap = 0; let longest = 0; let last = performance.now(); let raf = 0; let live = true;

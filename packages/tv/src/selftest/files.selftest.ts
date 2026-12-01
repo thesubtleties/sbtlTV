@@ -1,5 +1,5 @@
 import { File, Paths } from 'expo-file-system';
-import SbtlNative from '../../modules/sbtl-native';
+import { native as SbtlNative } from '../native/sbtl-native';
 import { rnFiles } from '../platform/files';
 import { assertEq, type SelfTestSuite } from './runner';
 
