@@ -23,7 +23,7 @@ export async function runStickTest(status: (s: string) => void): Promise<void> {
     await sendToTestComputer(name, text);
   };
   const idle = SbtlNative.memoryInfo();
-  const host = await createHost({ sources: await readTestLogins(), onLog: log, onProgress: (p) => { log('progress', JSON.stringify(p)); status(`${p.stage} ${p.state}${p.message ? ': ' + p.message : ''}`); } });
+  const host = await createHost({ sources: await readTestLogins(), tmdbMoves: 'ack-all', onLog: log, onProgress: (p) => { log('progress', JSON.stringify(p)); status(`${p.stage} ${p.state}${p.message ? ': ' + p.message : ''}`); } });
   const dataFile = `${docs()}/sbtltv-data.sqlite`;
   const read = openRnDb(dataFile, { readOnly: true, busyTimeoutMs: 5000 });
   const count = (sql: string) => (read.prepare(sql).get() as { c: number }).c;

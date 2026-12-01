@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { createSchema, readTmdbMoves, recordTmdbMoves, type Db } from '@sbtltv/data';
-import { ackAllTmdbMoves } from './moves';
+import { ackAllTmdbMoves, confirmMoves } from './moves';
 
 const db = () => { const d = new DatabaseSync(':memory:'); createSchema(d as unknown as Db); return d as unknown as Db; };
 
@@ -33,4 +33,11 @@ test('confirms only what it read: a move recorded before the confirm commits sta
   } }) as Db;
   expect(ackAllTmdbMoves(racing)).toBe(1);
   expect(readTmdbMoves(d).map((m) => m.itemId)).toEqual(['late']);
+});
+
+test('the host must name its moves policy; ack-all confirms, anything else is refused', () => {
+  const d = db();
+  recordTmdbMoves(d, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }]);
+  expect(confirmMoves(d, 'ack-all')).toBe(1);
+  expect(() => confirmMoves(d, undefined as never)).toThrow('TMDB moves policy');
 });

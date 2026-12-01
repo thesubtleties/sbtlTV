@@ -5,13 +5,14 @@ import { openDatabase, PREBUILT_RELEASES_URL, routeRendererMessage, runJob, setR
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import { rnPlatform } from '../platform';
 import { clearTempDir, ensureDir } from './temp';
-import { ackAllTmdbMoves } from './moves';
+import { confirmMoves, type TmdbMovesPolicy } from './moves';
 import { wrapJob } from './job';
 
 export interface DataHost { sources: Source[]; dataDir: string; runJob(job: SyncJob): Promise<void>; query(req: { id: number; type: string } & Record<string, unknown>): DataReply | undefined; close(): void }
 
 // The sources come from the caller (the real app's own setup later; the debug screen's handoff for the stick test).
-export async function createHost(opts: { sources: Source[]; onLog(cat: string, msg: string): void; onProgress(p: SyncProgress): void }): Promise<DataHost> {
+// tmdbMoves: required on purpose (see TmdbMovesPolicy): a screen that saves items by TMDB id must not inherit 'ack-all'.
+export async function createHost(opts: { sources: Source[]; tmdbMoves: TmdbMovesPolicy; onLog(cat: string, msg: string): void; onProgress(p: SyncProgress): void }): Promise<DataHost> {
   const platform = rnPlatform();
   const dataDir = Paths.document.uri.replace(/^file:\/\//, '').replace(/\/$/, '');
   // Our own folder inside the cache (the system may also clear it): emptied at start, see clearTempDir.
@@ -45,7 +46,7 @@ export async function createHost(opts: { sources: Source[]; onLog(cat: string, m
     runJob: wrapJob<SyncJob>({
       ensureTemp: () => ensureDir(tmp),
       run: (job) => runJob(ctx, sources, job),
-      ack: () => ackAllTmdbMoves(writer),
+      ack: () => confirmMoves(writer, opts.tmdbMoves),
       log: (m) => opts.onLog('vod', cleanErrorText(m)),
     }),
     // The router answers through `send` (synchronously for reads); control requests it would queue are ignored here.

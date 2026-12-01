@@ -8,3 +8,15 @@ export function ackAllTmdbMoves(db: Db): number {
   ackTmdbMoves(db, items[items.length - 1].seq);
   return items.length;
 }
+
+/**
+ * What the host does with TMDB-id moves; whoever creates the host must say. Only 'ack-all' exists while the TV saves
+ * nothing keyed by TMDB id. The first TV feature that saves (or receives through Sync) a watchlist, progress or
+ * anything else keyed by TMDB id must add a policy that carries moves to the new id, as desktop's useApplyTmdbMoves
+ * does: confirming them unread would quietly orphan those items (gone from My List, resume back at zero).
+ */
+export type TmdbMovesPolicy = 'ack-all';
+export function confirmMoves(db: Db, policy: TmdbMovesPolicy): number {
+  if (policy === 'ack-all') return ackAllTmdbMoves(db);
+  throw new Error(`unknown TMDB moves policy: ${String(policy)}`);
+}
