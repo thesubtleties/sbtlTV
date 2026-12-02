@@ -36,6 +36,7 @@ export interface CoordinatorDeps {
 export const SYNC_IDLE_MS = 3 * 60_000;           // spec: a worker closes after a few idle minutes
 export const SCHEDULER_INTERVAL_MS = 5 * 60_000;  // as desktop
 const CLOSE_GRACE_MS = 2000;                      // a closing worker gets this long to close its writer itself
+export const LOW_MEMORY_HOLD_MS = 60_000;         // after Android's low-memory signal, new jobs wait this long
 export const WATCHDOG_MS = 10 * 60_000;          // spec: a job worker silent this long is stopped (a strike)
 const WATCHDOG_CHECK_MS = 60_000;
 const LANES: LaneName[] = ['sync', 'quick'];
@@ -77,6 +78,10 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   const lastHeard: Record<LaneName, number> = { sync: 0, quick: 0 };
   // In the background (owner): the running job finishes, the next one is held here until the app is back in front.
   let background = false;
+  // Low memory (onTrimMemory): workers close as soon as their running job ends; no new worker until this time.
+  let lowMemoryUntil = 0;
+  let lowMemoryTimer: unknown = null;
+  const lowMemory = () => now() < lowMemoryUntil;
   const held: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
   let watchdogTimer: unknown = null;
   const inFlight: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
@@ -116,6 +121,9 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
 
   function done(lane: LaneName): void {
     const job = inFlight[lane]; inFlight[lane] = null;
+    // Low memory: this worker takes nothing more (rest before finished, so the next job isn't sent) and goes.
+    const leaving = lowMemory() && links[lane] !== null;
+    if (leaving) lanes.rest(lane);
     lanes.finished(lane);
     if (job) {
       for (const tag of tags.get(job) ?? []) ctl({ type: 'debug-job-done', tag });
@@ -126,7 +134,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         catch (e) { log('data', `reading TMDB moves failed: ${errorText(e)}`); }
       }
     }
-    if (lanes.pending(lane).length === 0) startIdleTimer(lane);
+    if (leaving) closeWorker(lane, 'low memory');
+    else if (lanes.pending(lane).length === 0) startIdleTimer(lane);
   }
 
   function enqueue(job: SyncJob, opts?: EnqueueOptions): boolean {
@@ -137,7 +146,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   }
 
   function ensureWorker(lane: LaneName): void {
-    if (links[lane] || state !== 'running' || restartTimers[lane] !== null) return;   // a dead lane waits out its backoff
+    // A dead lane waits out its backoff; after a low-memory signal nothing starts until the hold ends.
+    if (links[lane] || state !== 'running' || restartTimers[lane] !== null || lowMemory()) return;
     const mine: SyncLink = d.startWorker(lane, (m) => { if (links[lane] === mine) { lastHeard[lane] = now(); onWorker(lane, m); } }, (why) => { if (links[lane] === mine) onWorkerExit(lane, why); });
     links[lane] = mine;
     mine.post({ type: 'init', dbPath, tempDir, tmdbPath, stagingDir: d.dataDir, settings: settings!, sources });
@@ -185,16 +195,32 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     stopIdleTimer(lane);
     idleTimers[lane] = timers.setTimeout(() => {
       idleTimers[lane] = null;
-      const closing = links[lane];
-      if (!closing || lanes.pending(lane).length > 0) return;
-      links[lane] = null;
-      // JobLanes has no "asleep" state: crashed() with nothing in flight only marks the lane not ready (no report, no
-      // strike); the lane's next job starts a new worker, which sets it ready again.
-      lanes.crashed(lane);
-      closing.post({ type: 'shutdown' });
-      timers.setTimeout(() => { try { closing.terminate(); } catch { /* already gone */ } }, CLOSE_GRACE_MS);
-      log('data', `${lane} worker closed after idle time`);
+      if (links[lane] && lanes.pending(lane).length === 0) closeWorker(lane, 'idle time');
     }, SYNC_IDLE_MS);
+  }
+
+  // A normal close (idle, low memory): the lane rests (no report, no strike); its next job starts a new worker.
+  function closeWorker(lane: LaneName, why: string): void {
+    const closing = links[lane]; if (!closing) return;
+    stopIdleTimer(lane);
+    links[lane] = null;
+    lanes.rest(lane);
+    closing.post({ type: 'shutdown' });
+    timers.setTimeout(() => { try { closing.terminate(); } catch { /* already gone */ } }, CLOSE_GRACE_MS);
+    log('data', `${lane} worker closed (${why})`);
+  }
+
+  function onLowMemory(level: number): void {
+    log('data', `low memory (level ${level}): workers close after their running job`);
+    lowMemoryUntil = now() + LOW_MEMORY_HOLD_MS;
+    if (lowMemoryTimer !== null) timers.clearTimeout(lowMemoryTimer);
+    lowMemoryTimer = timers.setTimeout(endLowMemory, LOW_MEMORY_HOLD_MS);
+    for (const lane of LANES) if (links[lane] && !inFlight[lane]) closeWorker(lane, 'low memory');
+  }
+  function endLowMemory(): void {
+    lowMemoryUntil = 0;
+    if (lowMemoryTimer !== null) { timers.clearTimeout(lowMemoryTimer); lowMemoryTimer = null; }
+    for (const lane of LANES) if (lanes.pending(lane).length > 0) ensureWorker(lane);
   }
   function stopIdleTimer(lane: LaneName): void { if (idleTimers[lane] !== null) { timers.clearTimeout(idleTimers[lane]); idleTimers[lane] = null; } }
 
@@ -256,6 +282,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     lanes.stop();
     if (schedulerTimer !== null) { timers.clearInterval(schedulerTimer); schedulerTimer = null; }
     if (watchdogTimer !== null) { timers.clearInterval(watchdogTimer); watchdogTimer = null; }
+    if (lowMemoryTimer !== null) { timers.clearTimeout(lowMemoryTimer); lowMemoryTimer = null; }
     for (const lane of LANES) {
       stopIdleTimer(lane);
       if (restartTimers[lane] !== null) { timers.clearTimeout(restartTimers[lane]); restartTimers[lane] = null; }
@@ -314,7 +341,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         break;
       case 'deleteSource': forgetSource(m.sourceId); enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
       case 'shutdown': shutdown(); break;
-      case 'lifecycle': setBackground(m.state === 'background'); break;
+      case 'lifecycle': setBackground(m.state === 'background'); if (m.state === 'active' && lowMemoryUntil > 0) endLowMemory(); break;
+      case 'trim': onLowMemory(m.level); break;
       case 'debug-job': debugJob(m.job, m.tag); break;
       case 'debug-counts': {
         const counts: Record<string, number> = {};

@@ -431,4 +431,35 @@ describe('coordinator', () => {
       expect(parked(c.out)).toBe(0);
     });
   });
+
+  describe('low memory', () => {
+    const trim = (s: ReturnType<typeof setup>) => s.c.handle({ t: 'ctl', msg: { type: 'trim', level: 15 } });
+    it('a worker closes as soon as its running job ends (not after the idle minutes); queued jobs wait, no failure', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' }); s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+      const l = s.of('sync')[0]; l.send({ type: 'ready' });
+      trim(s);
+      expect(l.posts.some((p) => p.type === 'shutdown')).toBe(false);   // the running job finishes first
+      l.send({ type: 'job-finished' });
+      expect(l.posts.at(-1)).toEqual({ type: 'shutdown' });
+      expect(jobsOf(l.posts)).toEqual(['channels']);
+      expect(failedStage(s.out)).toBe(false);
+      s.timers.tick(59_000); expect(s.of('sync')).toHaveLength(1);
+      s.timers.tick(1_000);   // 60 s later the queued job gets a new worker
+      expect(s.of('sync')).toHaveLength(2);
+      s.of('sync')[1].send({ type: 'ready' });
+      expect(jobsOf(s.of('sync')[1].posts)).toEqual(['vod']);
+    });
+    it('an idle worker closes at once; coming back in front ends the wait early', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncEpisodes', seriesId: '42' });
+      const q = s.of('quick')[0]; q.send({ type: 'ready' }); q.send({ type: 'job-finished' });
+      trim(s);
+      expect(q.posts.at(-1)).toEqual({ type: 'shutdown' });
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      expect(s.of('sync')).toHaveLength(0);   // held during the low-memory wait
+      s.c.handle({ t: 'ctl', msg: { type: 'lifecycle', state: 'active' } });
+      expect(s.of('sync')).toHaveLength(1);
+    });
+  });
 });

@@ -128,6 +128,13 @@ export class JobLanes {
     }
   }
 
+  // The lane's worker is going away for a normal reason (idle, low memory on the TV): it takes no more jobs, and what
+  // is queued waits for the next worker (setReady). Not a crash: nothing is reported, struck or moved. Call it before
+  // finished() of the job the worker just ran, or with nothing in flight.
+  rest(name: LaneName): void {
+    this.lanes[name].ready = false;
+  }
+
   // The lane cannot be brought back (its worker failed to start); its jobs run
   // on the sync lane instead.
   dead(name: LaneName): void {
