@@ -6,5 +6,7 @@ export function startMeasure() {
   const timer = setInterval(() => { const m = SbtlNative.memoryInfo(); peakPss = Math.max(peakPss, m.pssKb / 1024); peakHeap = Math.max(peakHeap, heap() / 1048576); }, 250);
   const frame = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; if (live) raf = requestAnimationFrame(frame); };
   raf = requestAnimationFrame(frame);
-  return () => { live = false; cancelAnimationFrame(raf); clearInterval(timer); return { peakPssMb: Math.round(peakPss), peakJsHeapMb: Math.round(peakHeap), longestFreezeMs: Math.round(longest) }; };
+  // stop() also counts the time since the last frame: a reply decoded on this thread right before stop() blocks it
+  // without a frame in between, and would otherwise never show.
+  return () => { live = false; longest = Math.max(longest, performance.now() - last); cancelAnimationFrame(raf); clearInterval(timer); return { peakPssMb: Math.round(peakPss), peakJsHeapMb: Math.round(peakHeap), longestFreezeMs: Math.round(longest) }; };
 }

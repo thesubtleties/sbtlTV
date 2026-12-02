@@ -6,7 +6,10 @@ const shared = { '@sbtltv/core': 'core', '@sbtltv/local-adapter': 'local-adapter
 const config = getDefaultConfig(__dirname);
 config.watchFolders = [...Object.values(shared).map((p) => path.join(root, p)), path.join(root, 'electron/src')];
 config.resolver.nodeModulesPaths = [path.join(__dirname, 'node_modules')];
+const { appScreenFile } = require('./screen');
 config.resolver.resolveRequest = (context, name, platform) => {
+  // The debug screen only when the bundle is built with SBTL_DEBUG_SCREEN=1 (screen.js).
+  if (name === './src/app-screen' && context.originModulePath === path.join(__dirname, 'App.tsx')) return { type: 'sourceFile', filePath: path.join(__dirname, appScreenFile(process.env)) };
   if (shared[name]) return { type: 'sourceFile', filePath: path.join(root, shared[name], 'src/index.ts') };
   // The shared packages import their own files as './x.js' (TypeScript ESM style): those are .ts on disk.
   if (name.startsWith('.') && name.endsWith('.js')) {

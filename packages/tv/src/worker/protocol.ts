@@ -1,9 +1,50 @@
-// C1 only: the proof's messages. C2 replaces them with @sbtltv/core's DataRequest / DataReply / ControlMessage.
+// Messages between the UI, the data worker and the sync worker. The data requests, replies and events are desktop's
+// (@sbtltv/core data-protocol); the envelopes and the TV's control set are here.
+import type { ControlReply, DataEvent, DataReply, DataRequest, DataSettings, DataTable, Source, SyncProgress } from '@sbtltv/core';
+import type { SyncJob } from '@sbtltv/data';
 import type { SelfTestResult } from '../selftest/runner';
 export type { SelfTestResult };
-export type ProofRequest = { cmd: 'selftest' } | { cmd: 'cancel-test' };
+
+// UI -> data worker. Logins travel inside `sources`; workers never write them anywhere.
+export type TvControl =
+  | { type: 'init'; sources: Source[]; settings: DataSettings; appVersion: string }
+  | { type: 'sources'; sources: Source[] }
+  | { type: 'settings'; settings: DataSettings }
+  | { type: 'deleteSource'; sourceId: string }
+  | { type: 'shutdown' }
+  // Debug screen only (stick test, proofs): run one job and say when it ended; row counts; worker proofs.
+  | { type: 'debug-job'; job: SyncJob; tag: number }
+  | { type: 'debug-counts'; tag: number }
+  | { type: 'debug-proof'; cmd: 'selftest' | 'cancel-test' };
+export type ToData = { t: 'req'; req: DataRequest } | { t: 'ctl'; msg: TvControl };
+
 export type ProofReply =
   | { runtime: 'data' | 'sync'; results: SelfTestResult[] }
   | { runtime: 'sync'; cancel: { ok: boolean; detail: string } }
   | { error: string };
-export type ProbeReply = { probe: string };
+export type TvControlReply =
+  | ControlReply
+  | { type: 'debug-job-done'; tag: number }
+  | { type: 'debug-counts'; tag: number; counts: Record<string, number> }
+  | { type: 'debug-proof'; reply: ProofReply };
+export type FromData = { t: 'reply'; reply: DataReply } | { t: 'event'; ev: DataEvent } | { t: 'ctl'; reply: TvControlReply };
+
+// data worker <-> sync worker
+export interface SyncInit { dbPath: string; tempDir: string; tmdbPath: string; stagingDir: string; settings: DataSettings; sources: Source[] }
+export type ToSync =
+  | ({ type: 'init' } & SyncInit)
+  | { type: 'sources'; sources: Source[] }
+  | { type: 'settings'; settings: DataSettings }
+  | { type: 'job'; job: SyncJob }
+  | { type: 'shutdown' }
+  | { type: 'debug-proof'; cmd: 'selftest' | 'cancel-test' };
+export type FromSync =
+  | { type: 'ready' }
+  | { type: 'job-finished' }
+  | { type: 'progress'; progress: SyncProgress }
+  | { type: 'changed'; tables: DataTable[]; sourceId: string | null }
+  | { type: 'log'; category: string; message: string }
+  | { type: 'reset'; reason: string }
+  | { type: 'fatal'; error: string }
+  | { type: 'debug-proof'; reply: ProofReply }
+  | { type: 'probe'; part: string };

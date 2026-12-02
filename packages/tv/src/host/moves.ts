@@ -20,3 +20,11 @@ export function confirmMoves(db: Db, policy: TmdbMovesPolicy): number {
   if (policy === 'ack-all') return ackAllTmdbMoves(db);
   throw new Error(`unknown TMDB moves policy: ${String(policy)}`);
 }
+
+// For the data worker (PR C): which seq to confirm, read from any connection; the quick lane's ackTmdbMoves job
+// writes it. null = nothing to confirm.
+export function movesUpTo(db: Db, policy: TmdbMovesPolicy): number | null {
+  if (policy !== 'ack-all') throw new Error(`unknown TMDB moves policy: ${String(policy)}`);
+  const items = readTmdbMoves(db);
+  return items.length === 0 ? null : items[items.length - 1].seq;
+}

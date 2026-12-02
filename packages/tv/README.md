@@ -15,6 +15,17 @@ stale CMake fingerprint.
 
 Tests: `npx vitest run`, `npx tsc --noEmit`, `cd android && ./gradlew :app:testDebugUnitTest`.
 
+## Data worker
+
+- The UI never opens the database. `src/client/start.ts` starts the data worker and returns the client:
+  `query(body)` (desktop's data requests), `subscribe(event)`, `control(msg)` (`init` with sources and settings,
+  `sources`, `settings`, `deleteSource`, `shutdown`). Logins travel in `sources` and are never written by a worker.
+- The data worker (`src/worker/coordinator.ts`) opens the write connection first (recovery, migrations), then the read
+  connection; runs quick jobs itself and starts the sync worker (`src/worker/sync-runner.ts`) for bulk jobs, closing it
+  after 3 idle minutes. Both cores run under vitest on real SQLite (`@sbtltv/data/node`).
+- The debug screen ships only in bundles built with `SBTL_DEBUG_SCREEN=1`
+  (`SBTL_DEBUG_SCREEN=1 ./gradlew :app:assembleRelease`, or start Metro with it); otherwise the app shows a placeholder.
+
 ## Workers
 
 - Entries live in `src/worker/`: `data-worker.ts` starts `sync-worker.ts` itself (nested). Each imports `./prelude`
