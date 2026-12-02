@@ -1,8 +1,9 @@
 package com.sbtltv.sbtlnative
 
 // Streaming UTF-8 decoder, the Kotlin twin of src/platform/utf8.ts: a character split across chunks is carried into
-// the next call; invalid sequences become U+FFFD exactly as WHATWG TextDecoder (maximal subpart). Checked against
-// Node's TextDecoder (test resources utf8-fixture.tsv). Keep the two in step.
+// the next call; invalid sequences become U+FFFD exactly as WHATWG TextDecoder (maximal subpart). A leading BOM is
+// kept (TextDecoder with ignoreBOM: true; desktop's createReadStream keeps it too; json-items drops BOMs itself).
+// Checked against Node's TextDecoder (test resources utf8-fixture.tsv, shared with utf8.test.ts). Keep the two in step.
 class Utf8Decoder {
   private var carry = ByteArray(0)
 

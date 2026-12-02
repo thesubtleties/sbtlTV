@@ -1,5 +1,6 @@
 // Streaming UTF-8 decoder (Hermes has no streaming TextDecoder): a character split across chunks is carried into the
-// next call; invalid sequences become U+FFFD, matching TextDecoder's replacement behaviour.
+// next call; invalid sequences become U+FFFD, matching TextDecoder's replacement behaviour. A leading BOM is kept
+// (TextDecoder with ignoreBOM: true). The reference twin of the Kotlin Utf8Decoder: both are tested on one fixture.
 export class Utf8Stream {
   private carry = new Uint8Array(0);
   decode(input: Uint8Array): string {

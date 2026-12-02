@@ -37,3 +37,20 @@ test('streamed in random chunks, random bytes decode exactly as TextDecoder deco
     expect(out).toBe(new TextDecoder().decode(bytes));
   }
 });
+
+// The same fixture the Kotlin decoder is checked against (scripts/gen-utf8-fixture.mjs, Node's TextDecoder with the
+// BOM kept): both decoders answer to one source, whole and split at every position.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+test('matches the shared TextDecoder fixture, whole and split at every position', () => {
+  const lines = readFileSync(path.resolve(__dirname, '../../android/app/src/test/resources/utf8-fixture.tsv'), 'utf8').split('\n').filter(Boolean);
+  expect(lines.length).toBeGreaterThan(10000);
+  for (const line of lines) {
+    const [hex, units] = line.split('\t');
+    const bytes = Uint8Array.from(hex.match(/../g)!.map((h) => parseInt(h, 16)));
+    const expected = units ? String.fromCharCode(...units.split(',').map((u) => parseInt(u, 16))) : '';
+    for (let p = 0; p <= bytes.length; p++) {
+      const d = new Utf8Stream(); expect(d.decode(bytes.subarray(0, p)) + d.decode(bytes.subarray(p)) + d.end()).toBe(expected);
+    }
+  }
+});
