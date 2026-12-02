@@ -8,6 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
 
 class TransfersTest {
@@ -171,6 +172,27 @@ class TransfersTest {
     MockWebServer().use { s ->
       s.enqueue(MockResponse().setBody("x".repeat(100)))
       assertEquals(100, Transfers.fetchText(s.url("/a").toString(), 100).text.length)
+    }
+  }
+  @Test fun `fetchText drops a leading BOM like fetch's text() and keeps a later one`() {
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody(Buffer().write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())).writeUtf8("[\"a\uFEFFb\"]")))
+      assertEquals("[\"a\uFEFFb\"]", Transfers.fetchText(s.url("/a").toString(), 1000).text)
+    }
+  }
+  @Test fun `a BOM split across network reads is still dropped once`() {
+    MockWebServer().use { s ->
+      val body = Buffer().write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())).writeUtf8("é".repeat(100))
+      s.enqueue(MockResponse().setBody(body).throttleBody(2, 1, TimeUnit.MILLISECONDS))   // 2-byte reads: both BOMs split
+      val t = Transfers.fetchText(s.url("/a").toString(), 10_000).text
+      assertEquals('\uFEFF', t[0]); assertEquals(101, t.length)   // only the first BOM goes; the second is content
+    }
+  }
+  @Test fun `characters split across 64 KiB reads arrive whole`() {
+    MockWebServer().use { s ->
+      val text = "€".repeat(100_000)   // 3 bytes each: chunk edges fall inside characters
+      s.enqueue(MockResponse().setBody(text))
+      assertEquals(text, Transfers.fetchText(s.url("/a").toString(), 10_000_000).text)
     }
   }
 }

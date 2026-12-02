@@ -84,13 +84,26 @@ object Transfers {
       val code = res.code
       if (code in 300..399) return@track TextResult(code, res.message, res.header("Location"), "")
       if (code !in 200..299) return@track TextResult(code, res.message, null, "")
-      val out = java.io.ByteArrayOutputStream()
-      res.body!!.byteStream().use { input ->
-        val buf = ByteArray(64 * 1024); var total = 0L
-        while (true) { life.check(); val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); out.write(buf, 0, n) }
+      // Decoded as it arrives (no whole-body byte copy): about the text's own size plus one chunk, where the
+      // ByteArrayOutputStream + toByteArray + String path held ~4x. A leading BOM goes, as fetch's text() does.
+      val len = res.body!!.contentLength()
+      val sb = StringBuilder(if (len in 1..maxBytes && len <= Int.MAX_VALUE) len.toInt() else 16 * 1024)
+      val dec = Utf8Decoder(); var started = false; var total = 0L
+      fun add(piece: String) {
+        if (piece.isEmpty()) return
+        if (!started) { started = true; sb.append(piece, if (piece[0] == '\uFEFF') 1 else 0, piece.length) } else sb.append(piece)
       }
-      val bytes = out.toByteArray()
-      TextResult(code, res.message, null, Utf8Decoder.decodeComplete(bytes, 0, bytes.size))
+      res.body!!.byteStream().use { input ->
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+          life.check()
+          val n = input.read(buf); if (n < 0) break
+          total += n; if (total > maxBytes) throw SizeCapException()
+          add(dec.decode(buf, n))
+        }
+      }
+      add(dec.end())
+      TextResult(code, res.message, null, sb.toString())
     } }
   }
 }
