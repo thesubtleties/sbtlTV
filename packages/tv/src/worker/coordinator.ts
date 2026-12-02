@@ -36,6 +36,8 @@ export interface CoordinatorDeps {
 export const SYNC_IDLE_MS = 3 * 60_000;           // spec: a worker closes after a few idle minutes
 export const SCHEDULER_INTERVAL_MS = 5 * 60_000;  // as desktop
 const CLOSE_GRACE_MS = 2000;                      // a closing worker gets this long to close its writer itself
+export const WATCHDOG_MS = 10 * 60_000;          // spec: a job worker silent this long is stopped (a strike)
+const WATCHDOG_CHECK_MS = 60_000;
 const LANES: LaneName[] = ['sync', 'quick'];
 
 // Every log line built from text a worker or an error sent goes through the redactor: provider errors can carry URLs
@@ -72,6 +74,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   // Restart backoff per lane (desktop's): 1 s, 2 s, 4 s ... 30 s; a worker that gets ready resets it.
   const restarts: Record<LaneName, number> = { sync: 0, quick: 0 };
   const restartTimers: Record<LaneName, unknown> = { sync: null, quick: null };
+  const lastHeard: Record<LaneName, number> = { sync: 0, quick: 0 };
+  let watchdogTimer: unknown = null;
   const inFlight: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
   const tags = new Map<SyncJob, number[]>();
 
@@ -84,7 +88,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   };
 
   const lanes = new JobLanes({
-    send: (lane, job) => { inFlight[lane] = job; links[lane]?.post({ type: 'job', job }); },
+    send: (lane, job) => { inFlight[lane] = job; lastHeard[lane] = now(); links[lane]?.post({ type: 'job', job }); },
     // A worker died mid-job: its stage is reported failed (the banner clears); the job runs again first when the
     // lane's next worker is ready.
     failed: (job) => progress(workerStoppedProgress(job)),
@@ -123,7 +127,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
 
   function ensureWorker(lane: LaneName): void {
     if (links[lane] || state !== 'running' || restartTimers[lane] !== null) return;   // a dead lane waits out its backoff
-    const mine: SyncLink = d.startWorker(lane, (m) => { if (links[lane] === mine) onWorker(lane, m); }, (why) => { if (links[lane] === mine) onWorkerExit(lane, why); });
+    const mine: SyncLink = d.startWorker(lane, (m) => { if (links[lane] === mine) { lastHeard[lane] = now(); onWorker(lane, m); } }, (why) => { if (links[lane] === mine) onWorkerExit(lane, why); });
     links[lane] = mine;
     mine.post({ type: 'init', dbPath, tempDir, tmdbPath, stagingDir: d.dataDir, settings: settings!, sources });
   }
@@ -137,6 +141,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       case 'log': log(m.category, m.message); break;
       case 'reset': ctl({ type: 'reset', reason: cleanErrorText(m.reason) }); break;
       case 'fatal': log('data', `${lane} worker: ${m.error}`); onWorkerExit(lane, 'fatal error'); break;
+      case 'alive': break;   // lastHeard is updated for every message
       default: break;   // proof messages never come from the coordinator's own workers
     }
   }
@@ -152,6 +157,17 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     const delay = Math.min(30_000, 1000 * 2 ** (restarts[lane] - 1));
     log('data', `${lane} worker restarting in ${delay} ms`);
     restartTimers[lane] = timers.setTimeout(() => { restartTimers[lane] = null; ensureWorker(lane); }, delay);
+  }
+
+  // A worker with a job in flight that has said nothing for WATCHDOG_MS is stuck: stopped and treated as a crash, so
+  // the job fails, counts a strike and runs again on a new worker (or is parked).
+  function watchdog(): void {
+    for (const lane of LANES) {
+      if (links[lane] && inFlight[lane] && now() - lastHeard[lane] > WATCHDOG_MS) {
+        log('data', `${lane} worker said nothing for ${WATCHDOG_MS / 60_000} minutes during a job; stopping it`);
+        onWorkerExit(lane, 'no answer during a job');
+      }
+    }
   }
 
   function startIdleTimer(lane: LaneName): void {
@@ -221,12 +237,14 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     reconcileSources();
     scheduleDue();
     schedulerTimer = timers.setInterval(scheduleDue, SCHEDULER_INTERVAL_MS);
+    watchdogTimer = timers.setInterval(watchdog, WATCHDOG_CHECK_MS);
   }
 
   function shutdown(): void {
     state = 'stopped';
     lanes.stop();
     if (schedulerTimer !== null) { timers.clearInterval(schedulerTimer); schedulerTimer = null; }
+    if (watchdogTimer !== null) { timers.clearInterval(watchdogTimer); watchdogTimer = null; }
     for (const lane of LANES) {
       stopIdleTimer(lane);
       if (restartTimers[lane] !== null) { timers.clearTimeout(restartTimers[lane]); restartTimers[lane] = null; }

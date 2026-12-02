@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -111,5 +111,23 @@ describe('sync worker runner', () => {
     expect(s.applied.at(-1)?.allowLanSources).toBe(false);
     s.r.handle({ type: 'shutdown' });
     expect(s.exited).toBe(true);
+  });
+  it('says it is alive every 30 s while a job runs, and stops when it ends', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const s = setup();
+      let release: () => void = () => {};
+      const out: FromSync[] = [];
+      const r = createSyncRunner({ platform: nodePlatform(), mkdirs: (p) => mkdirSync(p, { recursive: true }), post: (m) => out.push(m), exit: () => {}, applySettings: () => {},
+        run: () => new Promise<void>((res) => { release = res; }) });
+      r.handle({ type: 'init', ...s.init() });
+      r.handle({ type: 'job', job: { kind: 'ackTmdbMoves', upTo: 0 } });
+      vi.advanceTimersByTime(95_000);
+      expect(out.filter((m) => m.type === 'alive')).toHaveLength(3);
+      release();
+      for (let i = 0; i < 50 && !out.some((m) => m.type === 'job-finished'); i++) await Promise.resolve();
+      vi.advanceTimersByTime(120_000);
+      expect(out.filter((m) => m.type === 'alive')).toHaveLength(3);   // none after the job ended
+    } finally { vi.useRealTimers(); }
   });
 });

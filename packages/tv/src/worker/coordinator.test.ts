@@ -47,7 +47,7 @@ function setup(opts: { enabled?: boolean; dataDirIsFile?: boolean; root?: string
   const out: FromData[] = []; const links: FakeLink[] = [];
   const applied: DataSettings[] = [];
   const c = createCoordinator({
-    platform: nodePlatform(), dataDir, cacheDir, timers, tmdbMoves: 'ack-all', mkdirs: (p) => mkdirSync(p, { recursive: true }),
+    platform: nodePlatform(), dataDir, cacheDir, timers, now: () => timers.now, tmdbMoves: 'ack-all', mkdirs: (p) => mkdirSync(p, { recursive: true }),
     post: (m) => out.push(m), applySettings: (s) => applied.push(s),
     startWorker: (lane, onMessage, onExit): SyncLink => {
       const l: FakeLink = { lane, posts: [], terminated: false, send: onMessage, exit: onExit };
@@ -362,6 +362,29 @@ describe('coordinator', () => {
       s.timers.tick(1999); expect(s.of('sync')).toHaveLength(2);   // second death in a row: 2 s
       s.timers.tick(1);
       expect(s.of('sync')).toHaveLength(3);
+    });
+  });
+
+  describe('hang watchdog', () => {
+    it('a worker running a job that says nothing for 10 minutes is stopped; that is a crash (stage failed, strike)', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      const l = s.of('sync')[0]; l.send({ type: 'ready' });
+      s.timers.tick(9 * 60_000);
+      expect(l.terminated).toBe(false);
+      s.timers.tick(2 * 60_000);
+      expect(l.terminated).toBe(true);
+      expect(failedStage(s.out)).toBe(true);
+    });
+    it('heartbeats keep a long job alive; an idle worker is never stopped by the watchdog', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+      const l = s.of('sync')[0]; l.send({ type: 'ready' });
+      for (let i = 0; i < 40; i++) { s.timers.tick(30_000); l.send({ type: 'alive' }); }   // 20 minutes of work
+      expect(l.terminated).toBe(false);
+      l.send({ type: 'job-finished' });
+      s.timers.tick(SYNC_IDLE_MS - 1);
+      expect(l.terminated).toBe(false);
     });
   });
 });
