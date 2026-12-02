@@ -11,8 +11,9 @@
  * tick. Restart backoff, two strikes, the hang watchdog and onTrimMemory are C3.
  */
 import { needsLogin, type DataSettings, type Source, type SyncProgress } from '@sbtltv/core';
-import { deletedSourceIds, dueJobs, JobLanes, jobKey, laneFor, openDatabase, routeRendererMessage, sweepStagingFiles, workerStoppedProgress,
-  type Db, type EnqueueOptions, type LaneName, type Platform, type SyncJob } from '@sbtltv/data';
+import { changedSourceIds, deletedSourceIds, dueJobs, JobLanes, jobKey, laneFor, openDatabase, openStrikeStore, orphanStrikeSources, parkedProgress,
+  parkedReports, recoverStrikes, routeRendererMessage, sweepStagingFiles, workerStoppedProgress,
+  type Db, type EnqueueOptions, type LaneName, type Platform, type StrikeStore, type SyncJob } from '@sbtltv/data';
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import { clearTempDir } from '../host/temp';
 import { movesUpTo, type TmdbMovesPolicy } from '../host/moves';
@@ -64,6 +65,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   let sources: Source[] = [];
   let settings: DataSettings | null = null;
   let read: Db | null = null;
+  let strikes: StrikeStore | null = null;
   let schedulerTimer: unknown = null;
   const links: Record<LaneName, SyncLink | null> = { sync: null, quick: null };
   const idleTimers: Record<LaneName, unknown> = { sync: null, quick: null };
@@ -83,8 +85,16 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     // A worker died mid-job: its stage is reported failed (the banner clears); the job runs again first when the
     // lane's next worker is ready.
     failed: (job) => progress(workerStoppedProgress(job)),
-    parked: () => {},   // C3 wires the strike store; without one nothing is ever parked
+    // Two crashes in a row (job-strikes.ts, desktop's rule): a manual sync, an edit of the source or an app update
+    // retries it; every client that connects later is told again (parkedReports).
+    parked: (job) => {
+      log('data', `job ${jobKey(job)} crashed its worker twice; parked until a manual sync or an app update`);
+      progress(parkedProgress(job));
+    },
   });
+
+  // A deleted or edited source starts clean: a new URL or login may be what fixes the crash.
+  const forgetSource = (sourceId: string) => strikes?.clearSource(sourceId);
 
   function done(lane: LaneName): void {
     const job = inFlight[lane]; inFlight[lane] = null;
@@ -167,7 +177,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   // transient empty list can't wipe the file (deletedSourceIds' rule).
   function reconcileSources(): void {
     if (!read) return;
-    for (const id of deletedSourceIds(read, sources)) { log('data', `removing rows of deleted source ${id}`); enqueue({ kind: 'deleteSource', sourceId: id }); }
+    for (const id of deletedSourceIds(read, sources)) { log('data', `removing rows of deleted source ${id}`); forgetSource(id); enqueue({ kind: 'deleteSource', sourceId: id }); }
+    if (strikes) for (const id of orphanStrikeSources(strikes, sources.map((s) => s.id))) forgetSource(id);
   }
 
   function init(m: Extract<TvControl, { type: 'init' }>): void {
@@ -184,6 +195,12 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       // The first writer of the run checks, migrates and if needed recovers the file; the workers' writers skip that.
       openDatabase(d.platform, dbPath, { readOnly: false, busyTimeoutMs: 120_000, recover: true, log: (msg) => log('data', msg), onReset: (reason) => ctl({ type: 'reset', reason }) }).close();
       read = openDatabase(d.platform, dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+      // Strikes live next to the data file in their own small file (never waits behind a sync transaction). A job still
+      // marked running died with the app (a Hermes out-of-memory aborts the whole process): that is a strike too.
+      strikes = openStrikeStore(d.platform, `${d.dataDir}/job-state.sqlite`, m.appVersion, (msg) => log('data', msg));
+      recoverStrikes(strikes, (msg) => log('data', msg));
+      for (const key of strikes.listParked()) log('data', `job ${key} is parked after crashing twice; waiting for a manual sync or an app update`);
+      lanes.useStrikes(strikes);
     } catch (e) {
       state = 'failed';
       ctl({ type: 'fatal', error: `data worker could not start: ${errorText(e)}` });
@@ -192,6 +209,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     state = 'running';
     ctl({ type: 'ready' });
     d.post({ t: 'event', ev: { kind: 'ready' } });
+    for (const p of parkedReports(strikes!, sources.map((s) => s.id))) progress(p);
     reconcileSources();
     scheduleDue();
     schedulerTimer = timers.setInterval(scheduleDue, SCHEDULER_INTERVAL_MS);
@@ -207,6 +225,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       if (l) { l.post({ type: 'shutdown' }); timers.setTimeout(() => { try { l.terminate(); } catch { /* gone */ } }, CLOSE_GRACE_MS); }
     }
     try { read?.close(); } catch { /* already closed */ }
+    try { strikes?.close(); } catch { /* already closed */ }
     read = null;
   }
 
@@ -225,6 +244,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     switch (m.type) {
       case 'sources': {
         const gone = sources.filter((s) => !m.sources.some((n) => n.id === s.id));
+        for (const id of changedSourceIds(sources, m.sources)) forgetSource(id);
+        for (const s of gone) forgetSource(s.id);
         sources = m.sources;
         for (const lane of LANES) links[lane]?.post({ type: 'sources', sources });
         for (const s of gone) enqueue({ kind: 'deleteSource', sourceId: s.id });
@@ -236,7 +257,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         for (const lane of LANES) links[lane]?.post({ type: 'settings', settings });
         scheduleDue();
         break;
-      case 'deleteSource': enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
+      case 'deleteSource': forgetSource(m.sourceId); enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
       case 'shutdown': shutdown(); break;
       case 'debug-job': debugJob(m.job, m.tag); break;
       case 'debug-counts': {

@@ -38,10 +38,11 @@ afterEach(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true
 
 type FakeLink = { lane: LaneName; posts: ToSync[]; terminated: boolean; send(m: FromSync): void; exit(why: string): void };
 
-function setup(opts: { enabled?: boolean; dataDirIsFile?: boolean } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'sbtl-coord-')); dirs.push(root);
-  const dataDir = join(root, 'docs'); const cacheDir = join(root, 'cache'); mkdirSync(cacheDir);
-  if (opts.dataDirIsFile) writeFileSync(dataDir, 'not a folder'); else mkdirSync(dataDir);
+function setup(opts: { enabled?: boolean; dataDirIsFile?: boolean; root?: string } = {}) {
+  // root: reuse an earlier setup's folders (the app started again after dying).
+  const root = opts.root ?? mkdtempSync(join(tmpdir(), 'sbtl-coord-')); if (!opts.root) dirs.push(root);
+  const dataDir = join(root, 'docs'); const cacheDir = join(root, 'cache'); mkdirSync(cacheDir, { recursive: true });
+  if (opts.dataDirIsFile) writeFileSync(dataDir, 'not a folder'); else mkdirSync(dataDir, { recursive: true });
   const timers = new FakeTimers();
   const out: FromData[] = []; const links: FakeLink[] = [];
   const applied: DataSettings[] = [];
@@ -58,7 +59,7 @@ function setup(opts: { enabled?: boolean; dataDirIsFile?: boolean } = {}) {
   const req = (r: Record<string, unknown>) => { const rid = id++; c.handle({ t: 'req', req: { id: rid, ...r } } as ToData); return out.find((m) => m.t === 'reply' && m.reply.id === rid) as Extract<FromData, { t: 'reply' }> | undefined; };
   const init = (sources: Source[] = [source(opts.enabled)]) => c.handle({ t: 'ctl', msg: { type: 'init', sources, settings, appVersion: '0.0.1' } });
   const of = (lane: LaneName) => links.filter((l) => l.lane === lane);
-  return { c, out, links, of, applied, timers, dataDir, cacheDir, req, init };
+  return { c, out, links, of, applied, timers, root, dataDir, cacheDir, req, init };
 }
 const jobsOf = (posts: ToSync[]) => posts.filter((p) => p.type === 'job').map((p) => (p as { job: { kind: string } }).job.kind);
 const failedStage = (out: FromData[]) => out.some((m) => m.t === 'event' && m.ev.kind === 'sync' && m.ev.progress.state === 'failed');
@@ -265,5 +266,64 @@ describe('coordinator', () => {
     expect(s.req({ type: 'syncStatus' })?.reply).toMatchObject({ ok: false, error: 'data worker stopped' });
     s.timers.tick(10 * SCHEDULER_INTERVAL_MS);
     expect(s.links).toHaveLength(2);
+  });
+
+  describe('two strikes', () => {
+    const parkedEvents = (out: FromData[]) => out.filter((m) => m.t === 'event' && m.ev.kind === 'sync' && m.ev.progress.parked);
+    // A worker death with the job in flight: the job comes back first on the lane's next worker.
+    const crashRunning = (s: ReturnType<typeof setup>) => { const l = s.of('sync').at(-1)!; l.send({ type: 'ready' }); l.exit('crashed'); };
+
+    it('a job that takes its worker down twice in a row is parked and reported, not run again', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      crashRunning(s);
+      s.timers.tick(SCHEDULER_INTERVAL_MS);   // the lane gets a new worker, the job first
+      crashRunning(s);
+      expect(parkedEvents(s.out)).toHaveLength(1);
+      expect(parkedEvents(s.out)[0]).toMatchObject({ ev: { progress: { sourceId: 'src-1', stage: 'channels', state: 'failed', parked: true } } });
+      const workers = s.of('sync').length;
+      s.timers.tick(10 * SCHEDULER_INTERVAL_MS);
+      expect(s.of('sync')).toHaveLength(workers);   // nothing left to run: no new worker, the job is not retried
+    });
+
+    it('the whole app dying mid-job counts too (the next start finds it marked running); the parked job is reported at start', () => {
+      const a = setup(); a.init();
+      a.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      a.of('sync')[0].send({ type: 'ready' });   // running; then the app dies (no shutdown, no exit)
+      const b = setup({ root: a.root }); b.init();
+      b.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      b.of('sync')[0].send({ type: 'ready' });   // dies again
+      const c = setup({ root: a.root }); c.init();
+      expect(parkedEvents(c.out)).toHaveLength(1);
+      expect(c.out).toContainEqual(expect.objectContaining({ t: 'ctl', reply: expect.objectContaining({ type: 'log', message: expect.stringContaining('parked') }) }));
+    });
+
+    it('a manual sync unparks; editing the source forgets its strikes', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      crashRunning(s); s.timers.tick(SCHEDULER_INTERVAL_MS); crashRunning(s);
+      expect(s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' })?.reply).toMatchObject({ ok: true });
+      s.timers.tick(SCHEDULER_INTERVAL_MS);
+      const l = s.of('sync').at(-1)!; l.send({ type: 'ready' });
+      expect(jobsOf(l.posts)).toEqual(['channels']);
+      crashRunning(s); s.timers.tick(SCHEDULER_INTERVAL_MS); crashRunning(s);   // parked again
+      s.c.handle({ t: 'ctl', msg: { type: 'sources', sources: [{ ...source(), url: 'http://other.example' }] } });
+      s.c.handle({ t: 'ctl', msg: { type: 'debug-job', job: { kind: 'channels', sourceId: 'src-1' }, tag: 3 } });
+      s.timers.tick(SCHEDULER_INTERVAL_MS);
+      const m = s.of('sync').at(-1)!; m.send({ type: 'ready' });
+      expect(jobsOf(m.posts)).toContain('channels');
+    });
+
+    it('a normal stop is not a strike', () => {
+      const a = setup(); a.init();
+      a.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      a.of('sync')[0].send({ type: 'ready' });
+      a.c.handle({ t: 'ctl', msg: { type: 'shutdown' } });
+      const b = setup({ root: a.root }); b.init();
+      b.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      b.of('sync')[0].send({ type: 'ready' });
+      const c = setup({ root: a.root }); c.init();
+      expect(parkedEvents(c.out)).toHaveLength(0);
+    });
   });
 });
