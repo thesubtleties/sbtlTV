@@ -1,3 +1,20 @@
+# sbtlTV TV app
+
+## Install (packages/tv, outside the pnpm workspace)
+
+```sh
+npm ci --ignore-scripts && npm run patch
+```
+
+`npm run patch` applies `patches/@op-engineering+op-sqlite+19.0.5.patch` (finalize on close, extension loading off) and
+fails if it doesn't apply cleanly. Without it the app fails loudly at the first database close.
+After reinstalling, delete `node_modules/@op-engineering/op-sqlite/android/{.cxx,build}` if a build complains about a
+stale CMake fingerprint.
+
+Tests: `npx vitest run`, `npx tsc --noEmit`, `cd android && ./gradlew :app:testDebugUnitTest`.
+
+---
+
 This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
 
 # Getting Started

@@ -1,3 +1,17 @@
+diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp
+index 88da179..24d0b8b 100644
+--- a/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp
++++ b/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp
+@@ -180,7 +180,8 @@ sqlite3 *opsqlite_open(std::string const &name, std::string const &path,
+ #endif
+ 
+ #ifndef OP_SQLITE_USE_PHONE_VERSION
+-  sqlite3_enable_load_extension(db, 1);
++  // sbtlTV patch: extension loading stays off (desktop's node:sqlite has it off too); nothing here loads extensions.
++  sqlite3_enable_load_extension(db, 0);
+ #endif
+ 
+ #ifdef OP_SQLITE_USE_SQLITE_VEC
 diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp
 index ab39ee4..d10e73f 100644
 --- a/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp

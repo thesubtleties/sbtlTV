@@ -61,7 +61,8 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
     Pools.io.execute {
       try { promise.resolve(work()) }
       catch (e: SizeCapException) { promise.reject("ERR_SIZE_CAP", "size cap exceeded") }
-      catch (e: Exception) { promise.reject(code, e.message ?: e.javaClass.simpleName, e) }
+      // Throwable, not Exception: an OutOfMemoryError on a pool thread would otherwise kill the app with the promise unsettled.
+      catch (e: Throwable) { promise.reject(code, e.message ?: e.javaClass.simpleName, e) }
     }
   }
 

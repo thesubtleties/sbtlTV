@@ -7,7 +7,7 @@
     "lint": "eslint .",
     "start": "react-native start",
     "test": "vitest run",
-    "postinstall": "patch-package"
+    "patch": "patch-package --error-on-fail --error-on-warn"
   },
   "dependencies": {
     "@op-engineering/op-sqlite": "19.0.5",

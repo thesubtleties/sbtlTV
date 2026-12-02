@@ -51,18 +51,30 @@ export const dbSuite: SelfTestSuite = { name: 'db', tests: [
     const w = openOpDb(p, { readOnly: false, busyTimeoutMs: 5000 }); w.exec('create table t(a)');
     const r = openOpDb(p, { readOnly: true, busyTimeoutMs: 5000 });
     w.prepare('insert into t values (1)').run();
-    assertEq(r.prepare('select count(*) c from t').get(), { c: 1 }, 'reader sees the write'); r.close(); w.close();
+    assertEq(r.prepare('select count(*) c from t').get(), { c: 1 }, 'reader sees the write');
+    let refused = ''; try { r.exec('insert into t values (2)'); } catch (e) { refused = (e as Error).message; }
+    assertEq(refused !== '', true, 'the reader refuses writes (query_only)'); r.close(); w.close();
   } },
-  { name: 'a repeated $name binds once, a null named value binds NULL, blobs and bigints bind', run: () => {
-    const db = fresh(); db.exec('create table t(k text, a integer, b blob)');
-    db.prepare('insert into t values ($k, $a, $b)').run({ $k: 'x', $a: 5n, $b: new Uint8Array([1, 2]) });
-    db.prepare('update t set a = coalesce($id, a) where $id is null or $id > 0').run({ $id: null });
-    assertEq(db.prepare('select a, length(b) n from t').get(), { a: 5, n: 2 }, 'row'); db.close();
+  { name: 'a repeated non-null $name binds the same value, a null named value binds NULL, blobs and bigints bind', run: () => {
+    const db = fresh(); db.exec('create table t(k text, a integer, b blob, c integer)');
+    db.prepare('insert into t values ($k, $a, $b, $a)').run({ $k: 'x', $a: 5n, $b: new Uint8Array([1, 2]) });
+    db.prepare('update t set c = coalesce($id, 9) where k = $k').run({ $id: null, $k: 'x' });
+    assertEq(db.prepare('select a, length(b) n, c from t').get(), { a: 5, n: 2, c: 9 }, 'row'); db.close();
   } },
-  { name: 'close finalizes every statement (op-sqlite finalize patch is in the build)', run: () => {
-    const db = fresh(); db.exec('create table t(a)'); const st = db.prepare('select count(*) n from t'); st.get();
-    db.close();   // throws "missing the finalize patch" when the native patch did not apply
-    let freed = ''; try { st.get(); } catch (e) { freed = (e as Error).message; }
-    assertEq(freed !== '', true, 'a statement of a closed connection is unusable');
+  { name: 'close finalizes every statement: no zombie connection is left holding the WAL', run: () => {
+    const p = `${SbtlNative.dirs().cache}/selftest-zombie-${Date.now()}.sqlite`;
+    const db = openOpDb(p, { readOnly: false, busyTimeoutMs: 5000 });
+    db.exec("pragma journal_mode = wal; create table t(a); insert into t values (1)");
+    const live = db.prepare('select a from t'); live.get();   // still referenced when the connection closes
+    assertEq(SbtlNative.exists(`${p}-wal`), true, 'WAL in use');
+    db.close();   // last connection, nothing left unfinalized: SQLite checkpoints and deletes the WAL now
+    assertEq(SbtlNative.exists(`${p}-wal`), false, 'WAL gone at close (a zombie connection would keep it)');
+    let refused = ''; try { live.get(); } catch (e) { refused = (e as Error).message; }
+    assertEq(refused !== '', true, 'a statement of a closed connection refuses');
+  } },
+  { name: 'extension loading is off (op-sqlite patch)', run: () => {
+    const db = fresh(); let msg = '';
+    try { db.prepare("select load_extension('/nonexistent/x.so')").get(); } catch (e) { msg = (e as Error).message; }
+    assertEq(/not authorized/i.test(msg), true, `refused (${msg})`); db.close();
   } },
 ] };
