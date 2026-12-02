@@ -1,0 +1,70 @@
+package com.sbtltv.sbtlnative
+
+import android.os.Debug
+import android.os.StatFs
+import android.util.Base64
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.WritableArray
+import com.facebook.react.bridge.WritableMap
+import java.io.File
+import java.util.UUID
+
+// The TurboModule (spec: packages/tv/specs/NativeSbtlNative.ts). Thin: the logic lives in FileOps, TextReaders,
+// Transfers and Utf8Decoder (JVM-tested). Slow calls run on Pools.io, never on React Native's serial module queue.
+class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNativeSpec(ctx) {
+  override fun getName() = NAME
+
+  override fun dirs(): WritableMap = Arguments.createMap().apply {
+    putString("document", ctx.filesDir.absolutePath); putString("cache", ctx.cacheDir.absolutePath)
+  }
+  override fun exists(path: String) = FileOps.exists(path)
+  override fun list(dir: String): WritableArray = Arguments.createArray().apply { FileOps.list(dir).forEach { pushString(it) } }
+  override fun size(path: String) = FileOps.size(path).toDouble()
+  // Boolean, not Unit: a void TurboModule method would run asynchronously (see the spec).
+  override fun remove(path: String): Boolean { FileOps.remove(path); return true }
+  override fun mkdirs(path: String): Boolean { FileOps.mkdirs(path); return true }
+  override fun writeText(path: String, text: String): Boolean { FileOps.writeText(path, text); return true }
+  override fun readHead(path: String, bytes: Double): String = Base64.encodeToString(FileOps.readHead(path, bytes.toInt()), Base64.NO_WRAP)
+  override fun uuid(): String = UUID.randomUUID().toString()
+  override fun memoryInfo(): WritableMap {
+    val mi = Debug.MemoryInfo(); Debug.getMemoryInfo(mi)
+    val rssKb = File("/proc/self/status").readLines().firstOrNull { it.startsWith("VmRSS:") }?.filter { it.isDigit() }?.toLongOrNull() ?: -1
+    return Arguments.createMap().apply {
+      putDouble("pssKb", mi.totalPss.toDouble()); putDouble("rssKb", rssKb.toDouble())
+      putDouble("freeDiskBytes", StatFs(ctx.filesDir.path).availableBytes.toDouble())
+    }
+  }
+
+  override fun removeAsync(path: String, promise: Promise) = slow(promise, "ERR_FILE") { FileOps.removeStrict(path); null }
+  override fun rename(from: String, to: String, promise: Promise) = slow(promise, "ERR_FILE") { Transfers.renameFile(from, to); null }
+  override fun openText(path: String, chunkBytes: Double, promise: Promise) = slow(promise, "ERR_FILE") { TextReaders.open(path, chunkBytes.toInt()).toDouble() }
+  override fun readText(id: Double, promise: Promise) = slow(promise, "ERR_FILE") {
+    val t = TextReaders.read(id.toInt())
+    Arguments.createMap().apply { putString("text", t ?: ""); putBoolean("done", t == null) }
+  }
+  override fun closeText(id: Double, promise: Promise) = slow(promise, "ERR_FILE") { TextReaders.close(id.toInt()); null }
+  override fun fetchToFile(url: String, dest: String, maxBytes: Double, decoded: Boolean, promise: Promise) = slow(promise, "ERR_NETWORK") {
+    val r = Transfers.fetchToFile(url, dest, maxBytes.toLong(), decoded)
+    Arguments.createMap().apply { putInt("status", r.status); putString("statusText", r.statusText); putString("location", r.location ?: ""); putDouble("bytes", r.bytes.toDouble()) }
+  }
+  override fun fetchText(url: String, maxBytes: Double, promise: Promise) = slow(promise, "ERR_NETWORK") {
+    val r = Transfers.fetchText(url, maxBytes.toLong())
+    Arguments.createMap().apply { putInt("status", r.status); putString("statusText", r.statusText); putString("location", r.location ?: ""); putString("text", r.text) }
+  }
+  override fun gunzipFile(src: String, dest: String, maxBytes: Double, promise: Promise) = slow(promise, "ERR_GZIP") { Transfers.gunzipFile(src, dest, maxBytes.toLong()); null }
+  override fun sha256File(path: String, promise: Promise) = slow(promise, "ERR_FILE") { Transfers.sha256File(path) }
+
+  // Runs on the module's pool; the size cap keeps its own code everywhere (TS adapters turn it into today's text).
+  private fun slow(promise: Promise, code: String, work: () -> Any?) {
+    Pools.io.execute {
+      try { promise.resolve(work()) }
+      catch (e: SizeCapException) { promise.reject("ERR_SIZE_CAP", "size cap exceeded") }
+      // Throwable, not Exception: an OutOfMemoryError on a pool thread would otherwise kill the app with the promise unsettled.
+      catch (e: Throwable) { promise.reject(code, e.message ?: e.javaClass.simpleName, e) }
+    }
+  }
+
+  companion object { const val NAME = "SbtlNative" }
+}

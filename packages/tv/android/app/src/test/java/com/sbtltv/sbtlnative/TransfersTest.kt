@@ -138,4 +138,39 @@ class TransfersTest {
     assertEquals(300_000, Transfers.clientFor(decoded = true).readTimeoutMillis)
     assertEquals(120_000, Transfers.clientFor(decoded = false).readTimeoutMillis)
   }
+  @Test fun `fetchText - the provider request, decoded body as text, status and location`() {
+    MockWebServer().use { s ->
+      val raw = "{\"user_info\":{\"auth\":1},\"é\":\"😀\"}"
+      val gz = Buffer().also { b -> GZIPOutputStream(b.outputStream()).use { it.write(raw.toByteArray()) } }
+      s.enqueue(MockResponse().addHeader("Content-Encoding", "gzip").setBody(gz))
+      s.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/next"))
+      s.enqueue(MockResponse().setResponseCode(404).setStatus("HTTP/1.1 404 Not Found").setBody("nope"))
+      val ok = Transfers.fetchText(s.url("/a").toString(), 1000)
+      assertEquals(200, ok.status); assertEquals(raw, ok.text)
+      val req = s.takeRequest(); assertEquals("gzip", req.getHeader("Accept-Encoding")); assertEquals("no-cache", req.getHeader("Pragma"))
+      val moved = Transfers.fetchText(s.url("/b").toString(), 1000)
+      assertEquals(302, moved.status); assertEquals("/next", moved.location); assertEquals("", moved.text)
+      val missing = Transfers.fetchText(s.url("/c").toString(), 1000)
+      assertEquals(listOf("404", "Not Found", ""), listOf(missing.status.toString(), missing.statusText, missing.text))
+    }
+  }
+  @Test fun `fetchText caps on decoded bytes`() {
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody("x".repeat(5000)))
+      assertThrows(SizeCapException::class.java) { Transfers.fetchText(s.url("/a").toString(), 100) }
+    }
+  }
+  @Test fun `fetchText decodes invalid bytes like TextDecoder`() {
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody(Buffer().write(byteArrayOf(0x61, 0xff.toByte(), 0x62))))
+      assertEquals("a\uFFFDb", Transfers.fetchText(s.url("/a").toString(), 100).text)
+    }
+  }
+  // Review additions (PR #224 lens 4).
+  @Test fun `fetchText accepts a body of exactly maxBytes`() {
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody("x".repeat(100)))
+      assertEquals(100, Transfers.fetchText(s.url("/a").toString(), 100).text.length)
+    }
+  }
 }

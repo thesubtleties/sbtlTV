@@ -1,0 +1,92 @@
+diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp
+index 88da179..24d0b8b 100644
+--- a/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp
++++ b/node_modules/@op-engineering/op-sqlite/cpp/OPBridge.cpp
+@@ -180,7 +180,8 @@ sqlite3 *opsqlite_open(std::string const &name, std::string const &path,
+ #endif
+ 
+ #ifndef OP_SQLITE_USE_PHONE_VERSION
+-  sqlite3_enable_load_extension(db, 1);
++  // sbtlTV patch: extension loading stays off (desktop's node:sqlite has it off too); nothing here loads extensions.
++  sqlite3_enable_load_extension(db, 0);
+ #endif
+ 
+ #ifdef OP_SQLITE_USE_SQLITE_VEC
+diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp
+index 35d316c..8030581 100644
+--- a/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp
++++ b/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp
+@@ -369,8 +369,15 @@ void OPDatabase::create_jsi_functions(jsi::Runtime &rt,
+     opsqlite_libsql_close(db);
+     db = {};
+ #else
++    // sbtlTV patch: report how many statements were still unfinalized. With any left, sqlite3_close_v2 keeps the
++    // connection alive as a zombie that later deletes the -wal/-shm by name; the caller treats > 0 as a bug.
++    int pending = 0;
++    if (db != nullptr) {
++      for (sqlite3_stmt *s = sqlite3_next_stmt(db, nullptr); s != nullptr; s = sqlite3_next_stmt(db, s)) pending++;
++    }
+     opsqlite_close(db);
+     db = nullptr;
++    return jsi::Value(pending);
+ #endif
+ 
+     return {};
+diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp
+index ab39ee4..d10e73f 100644
+--- a/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp
++++ b/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp
+@@ -31,6 +31,23 @@ jsi::Value PreparedStatementHostObject::get(jsi::Runtime &rt,
+                                             const jsi::PropNameID &propNameID) {
+   auto name = propNameID.utf8(rt);
+ 
++  // sbtlTV patch: finalize now, not when Hermes collects this object. close() is sqlite3_close_v2, which keeps a
++  // connection alive as a zombie while any statement exists; when the zombie finally closes, SQLite deletes the
++  // -wal/-shm files by name, which may belong to a new database file of the same name by then.
++  if (name == "finalize") {
++    return HFN(this) {
++      if (_stmt != nullptr) {
++#ifdef OP_SQLITE_USE_LIBSQL
++        libsql_free_stmt(_stmt);
++#else
++        opsqlite_finalize_statement(_stmt);
++#endif
++        _stmt = nullptr;
++      }
++      return {};
++    });
++  }
++
+   if (name == "bind") {
+     return HFN(this) {
+       throw_if_closed("bind");
+diff --git a/node_modules/@op-engineering/op-sqlite/lib/module/functions.js b/node_modules/@op-engineering/op-sqlite/lib/module/functions.js
+index db751df..e5c679c 100644
+--- a/node_modules/@op-engineering/op-sqlite/lib/module/functions.js
++++ b/node_modules/@op-engineering/op-sqlite/lib/module/functions.js
+@@ -141,7 +141,9 @@ function enhanceDB(db, options) {
+         // async, like bind: a native throw (e.g. database is closed) becomes
+         // a rejection, as it does for db.execute
+         execute: async () => stmt.execute(),
+-        executeSync: stmt.executeSync
++        executeSync: stmt.executeSync,
++        // sbtlTV patch: finalize now (see OPPreparedStatementHostObject.cpp)
++        finalize: () => stmt.finalize()
+       };
+     },
+     transaction: async fn => {
+diff --git a/node_modules/@op-engineering/op-sqlite/src/functions.ts b/node_modules/@op-engineering/op-sqlite/src/functions.ts
+index d26722e..689f4f2 100644
+--- a/node_modules/@op-engineering/op-sqlite/src/functions.ts
++++ b/node_modules/@op-engineering/op-sqlite/src/functions.ts
+@@ -180,7 +180,9 @@ function enhanceDB(db: _InternalDB, options: DBParams): DB {
+         // a rejection, as it does for db.execute
+         execute: async () => stmt.execute(),
+         executeSync: stmt.executeSync,
+-      };
++        // sbtlTV patch: finalize now (see OPPreparedStatementHostObject.cpp)
++        finalize: () => (stmt as unknown as { finalize(): void }).finalize(),
++      } as PreparedStatement;
+     },
+     transaction: async (fn: (tx: Transaction) => Promise<void>): Promise<void> => {
+       let isFinalized = false;

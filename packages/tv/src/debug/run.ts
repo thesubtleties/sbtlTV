@@ -1,33 +1,35 @@
-import { File, Paths } from 'expo-file-system';
 import { Platform as RNPlatform } from 'react-native';
 import type { SyncJob } from '@sbtltv/data';
-import SbtlNative from '../../modules/sbtl-native';
+import { native as SbtlNative } from '../native/sbtl-native';
 import { createHost } from '../host/host';
 import { readTestLogins, sendToTestComputer } from './handoff';
-import { openRnDb } from '../platform/db';
+import { openOpDb } from '../platform/db';
 import { startMeasure } from './measure';
 
 export interface StageResult { stage: string; ms: number; peakPssMb: number; peakJsHeapMb: number; longestFreezeMs: number; counts: Record<string, number>; diskMb: Record<string, number> }
 export interface QueryResult { query: string; ms: number; rows: number; ok: boolean; error?: string }
 
-const docs = () => Paths.document.uri.replace(/^file:\/\//, '').replace(/\/$/, '');
+const docs = () => SbtlNative.dirs().document;
 const mb = (b: number) => Math.round((b / 1048576) * 10) / 10;
 
 // The stick test: the real sync stages in desktop order, then the TV's real queries; results to stick-results.json.
 export async function runStickTest(status: (s: string) => void): Promise<void> {
+  // Before the host opens (or creates) the data file: an install over an earlier build must find its data here.
+  const present = SbtlNative.exists(`${docs()}/sbtltv-data.sqlite`);
   const logs: string[] = [];
   const log = (c: string, m: string) => { logs.push(`${new Date().toISOString()} [${c}] ${m}`); if (logs.length > 20000) logs.shift(); };
+  log('stick', `data file present before sync: ${present} (${docs()})`);
   // Results go to the private documents and to the external files folder (adb pulls them from there; no secrets).
   const write = async (name: string, text: string) => {
-    const f = new File(Paths.document, name); f.create({ overwrite: true }); f.write(text);
+    SbtlNative.writeText(`${docs()}/${name}`, text);
     await sendToTestComputer(name, text);
   };
   const idle = SbtlNative.memoryInfo();
   const host = await createHost({ sources: await readTestLogins(), tmdbMoves: 'ack-all', onLog: log, onProgress: (p) => { log('progress', JSON.stringify(p)); status(`${p.stage} ${p.state}${p.message ? ': ' + p.message : ''}`); } });
   const dataFile = `${docs()}/sbtltv-data.sqlite`;
-  const read = openRnDb(dataFile, { readOnly: true, busyTimeoutMs: 5000 });
+  const read = openOpDb(dataFile, { readOnly: true, busyTimeoutMs: 5000 });
   const count = (sql: string) => (read.prepare(sql).get() as { c: number }).c;
-  const size = (p: string) => (new File(`file://${p}`).exists ? new File(`file://${p}`).size ?? 0 : 0);
+  const size = (p: string) => (SbtlNative.exists(p) ? SbtlNative.size(p) : 0);
   const counts = () => ({
     channels: count('select count(*) c from channels'), programmes: count('select count(*) c from epg_programs'), links: count('select count(*) c from epg_links'),
     movies: count('select count(*) c from vod_movies'), series: count('select count(*) c from vod_series'),

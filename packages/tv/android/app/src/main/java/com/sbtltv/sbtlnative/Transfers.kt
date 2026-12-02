@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 class SizeCapException : IOException("size cap exceeded")
+data class TextResult(val status: Int, val statusText: String, val location: String?, val text: String)
 data class FetchResult(val status: Int, val location: String?, val bytes: Long, val statusText: String = "")
 
 object Transfers {
@@ -67,5 +68,23 @@ object Transfers {
         while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); o.write(buf, 0, n) }
       } }
     } catch (e: Exception) { out.delete(); throw e }
+  }
+
+  // One hop of a provider API request with the body as text (the worker's fetch in PR C): the same request as
+  // fetchToFile(decoded = true); the body decoded like TextDecoder; only a 2xx body is read.
+  fun fetchText(url: String, maxBytes: Long): TextResult {
+    val req = Request.Builder().url(url).header("Cache-Control", "no-cache").header("Pragma", "no-cache").build()
+    clientFor(decoded = true).newCall(req).execute().use { res ->
+      val code = res.code
+      if (code in 300..399) return TextResult(code, res.message, res.header("Location"), "")
+      if (code !in 200..299) return TextResult(code, res.message, null, "")
+      val out = java.io.ByteArrayOutputStream()
+      res.body!!.byteStream().use { input ->
+        val buf = ByteArray(64 * 1024); var total = 0L
+        while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); out.write(buf, 0, n) }
+      }
+      val bytes = out.toByteArray()
+      return TextResult(code, res.message, null, Utf8Decoder.decodeComplete(bytes, 0, bytes.size))
+    }
   }
 }

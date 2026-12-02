@@ -1,0 +1,31 @@
+// The sbtl-native TurboModule (Kotlin: android/app/src/main/java/com/sbtltv/sbtlnative/SbtlNativeModule.kt).
+// Codegen reads this file: object types stay inline, nulls are encoded ('' / done flags) and adapted in src/native.
+import type { TurboModule } from 'react-native';
+import { TurboModuleRegistry } from 'react-native';
+
+// A method returning void runs ASYNCHRONOUSLY in a TurboModule (fire-and-forget on the native module queue): the
+// file calls the code relies on finishing first return a boolean (always true), which makes them synchronous.
+
+export interface Spec extends TurboModule {
+  dirs(): { document: string; cache: string };
+  exists(path: string): boolean;
+  list(dir: string): Array<string>;
+  size(path: string): number;
+  remove(path: string): boolean;
+  mkdirs(path: string): boolean;
+  writeText(path: string, text: string): boolean;
+  readHead(path: string, bytes: number): string;
+  uuid(): string;
+  memoryInfo(): { pssKb: number; rssKb: number; freeDiskBytes: number };
+  removeAsync(path: string): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  openText(path: string, chunkBytes: number): Promise<number>;
+  readText(id: number): Promise<{ text: string; done: boolean }>;
+  closeText(id: number): Promise<void>;
+  fetchToFile(url: string, dest: string, maxBytes: number, decoded: boolean): Promise<{ status: number; statusText: string; location: string; bytes: number }>;
+  fetchText(url: string, maxBytes: number): Promise<{ status: number; statusText: string; location: string; text: string }>;
+  gunzipFile(src: string, dest: string, maxBytes: number): Promise<void>;
+  sha256File(path: string): Promise<string>;
+}
+
+export default TurboModuleRegistry.getEnforcing<Spec>('SbtlNative');

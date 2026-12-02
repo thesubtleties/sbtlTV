@@ -1,6 +1,6 @@
 import { checkProviderUrl, redactUrl } from '@sbtltv/core';
 import type { Files, Net } from '@sbtltv/data';
-import type { FetchResult } from '../../modules/sbtl-native';
+import type { FetchResult } from '../native/sbtl-native';
 
 const MAX_REDIRECTS = 5;
 type NativeFetch = { fetchToFile(url: string, dest: string, maxBytes: number, decoded: boolean): Promise<FetchResult> };
