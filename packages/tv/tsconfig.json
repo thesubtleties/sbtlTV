@@ -10,6 +10,9 @@
   ],
   "compilerOptions": {
     "paths": {
+      "@sbtltv/data/node": [
+        "../data/src/node/index.ts"
+      ],
       "@sbtltv/data": [
         "../data/src/index.ts"
       ],
