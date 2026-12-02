@@ -24,20 +24,31 @@ export function DebugScreen() {
     setStatus(failed.length ? `self-test FAILED: ${failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ')}` : `self-test passed (${r.length})`);
   };
   // C1 proof: the data worker runs the self-tests, then starts the sync worker nested and has it run them too.
+  // One run at a time; an error, a dead worker or 5 minutes of silence ends the run (busy never sticks), and a
+  // worker that errored is replaced on the next run.
   const dataWorker = useRef<Worker | null>(null);
   const viaWorker = (cmd: 'selftest' | 'cancel-test', expect: number) => {
     setBusy(true); setStatus(`worker ${cmd}...`);
     const w = (dataWorker.current ??= new Worker('../worker/data-worker', { nativeModules: true }));
-    const lines: string[] = [];
-    const done = (line: string) => { lines.push(line); console.log('WORKERTEST ' + line); setStatus(lines.join(' | ')); if (lines.length >= expect) setBusy(false); };
+    const lines: string[] = []; let over = false;
+    const finish = (dropWorker: boolean) => {
+      over = true; clearTimeout(timer); setBusy(false);
+      if (dropWorker) { try { w.terminate(); } catch { /* already gone */ } if (dataWorker.current === w) dataWorker.current = null; }
+    };
+    const add = (line: string, last = false) => {
+      if (over) return;   // a late reply from a run that already ended
+      lines.push(line); console.log('WORKERTEST ' + line); setStatus(lines.join(' | '));
+      if (last || lines.length >= expect) finish(false);
+    };
+    const timer = setTimeout(() => { if (!over) { add('FAILED no answer in 5 min', true); finish(true); } }, 5 * 60_000);
     w.onmessage = (e: { data: ProofReply }) => {
       const d = e.data;
-      if ('error' in d) return done(`FAILED ${d.error}`);
-      if ('cancel' in d) return done(`cancel ${d.cancel.ok ? 'ok' : 'FAILED'}: ${d.cancel.detail}`);
+      if ('error' in d) return add(`FAILED ${d.error}`, true);
+      if ('cancel' in d) return add(`cancel ${d.cancel.ok ? 'ok' : 'FAILED'}: ${d.cancel.detail}`);
       const r: SelfTestResult[] = d.results; const failed = r.filter((x) => !x.ok);
-      done(`${d.runtime} ${r.length - failed.length}/${r.length}${failed.length ? ': ' + failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ') : ''}`);
+      add(`${d.runtime} ${r.length - failed.length}/${r.length}${failed.length ? ': ' + failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ') : ''}`);
     };
-    w.onerror = (e: unknown) => done(`FAILED data worker: ${String((e as { message?: string }).message ?? e)}`);
+    w.onerror = (e: unknown) => { add(`FAILED data worker: ${String((e as { message?: string }).message ?? e)}`, true); finish(true); };
     w.postMessage({ cmd });
   };
   const sync = async () => {

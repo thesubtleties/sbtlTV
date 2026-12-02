@@ -30,15 +30,19 @@ self.onmessage = async (e) => {
     if (e.data.cmd === 'cancel-test') {
       const w = startSync(async (d) => {
         if (!('probe' in d)) { self.postMessage(d); w.terminate(); return; }
-        const part = d.probe; const before = native.size(part);
-        w.terminate();
-        const t0 = Date.now();
-        while (native.exists(part) && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 100));
-        const gone = !native.exists(part);
-        if (!gone) native.remove(part);   // never leave the probe's file behind either way
-        self.postMessage({ runtime: 'sync', cancel: { ok: gone, detail: `${before} bytes when terminated; ${gone ? `gone after ${Date.now() - t0} ms` : 'STILL THERE after 5 s'}` } });
+        // Runs outside the onmessage try (a later callback): failures still answer, never an unhandled rejection.
+        try {
+          const part = d.probe; const before = native.size(part);
+          w.terminate();
+          const t0 = Date.now();
+          while (native.exists(part) && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 100));
+          const gone = !native.exists(part);
+          if (!gone) native.remove(part);   // never leave the probe's file behind either way
+          self.postMessage({ runtime: 'sync', cancel: { ok: gone, detail: `${before} bytes when terminated; ${gone ? `gone after ${Date.now() - t0} ms` : 'STILL THERE after 5 s'}` } });
+        } catch (err) { self.postMessage({ error: `cancel test: ${err instanceof Error ? err.message : String(err)}` }); }
       });
       w.postMessage({ cmd: 'cancel-test' });
     }
+    if (e.data.cmd !== 'selftest' && e.data.cmd !== 'cancel-test') self.postMessage({ error: `unknown command ${String((e.data as { cmd?: unknown }).cmd)}` });
   } catch (err) { self.postMessage({ error: err instanceof Error ? err.message : String(err) }); }
 };

@@ -41,3 +41,53 @@ describe('worker fetch', () => {
     await expect(r.json()).rejects.toThrow(/already read/);
   });
 });
+
+describe('worker fetch: the guard fails closed', () => {
+  it('refuses a LAN address with no guard installed anywhere, before any request', async () => {
+    const { n, calls } = fake({ status: 200 });
+    await expect(makeWorkerFetch(n)('http://192.168.0.10/player_api.php', { redirect: 'manual' })).rejects.toThrow(/Blocked: local network access is disabled/);
+    expect(calls).toEqual([]);
+  });
+  it('allows a LAN address only when the setting says so', async () => {
+    const { n, calls } = fake({ status: 200 });
+    await makeWorkerFetch(n, { allowLan: () => true })('http://192.168.0.10/x', { redirect: 'manual' });
+    expect(calls).toEqual(['http://192.168.0.10/x']);
+  });
+  it('sends the URL exactly as the guard parsed it', async () => {
+    const { n, calls } = fake({ status: 200 });
+    await makeWorkerFetch(n)('HTTP://Example.COM:80/a/../b', { redirect: 'manual' });
+    expect(calls).toEqual(['http://example.com/b']);
+  });
+  it('a body over the cap fails with the same text as other downloads', async () => {
+    const n = { fetchText: async () => { throw Object.assign(new Error('size cap exceeded'), { code: 'ERR_SIZE_CAP' }); } };
+    await expect(makeWorkerFetch(n, { maxBytes: 32 * 1024 * 1024 })('http://p/x', { redirect: 'manual' })).rejects.toThrow('Response exceeds 32MB limit');
+  });
+  it('guardedFetch runs through it (the shared clients\' path)', async () => {
+    const { n, calls } = fake({ status: 200, text: '{"user_info":{}}' });
+    const prev = globalThis.fetch;
+    Object.defineProperty(globalThis, 'fetch', { value: makeWorkerFetch(n), writable: true, configurable: true });
+    try {
+      const { guardedFetch } = await import('@sbtltv/local-adapter');
+      const r = await guardedFetch('http://p/x', { cache: 'no-store' });
+      expect([r.status, await r.json()]).toEqual([200, { user_info: {} }]);
+      expect(calls).toEqual(['http://p/x']);
+    } finally { Object.defineProperty(globalThis, 'fetch', { value: prev, writable: true, configurable: true }); }
+  });
+});
+
+describe('worker fetch: Metro worker bundles in debug builds', () => {
+  const bundle = 'http://localhost:8081/src/worker/sync-worker.bundle?platform=android&dev=true&minify=false&modulesOnly=false&runModule=true&resolver.rnworkers=true';
+  it('loads a worker bundle from the app\'s own Metro (no init, as the library calls it)', async () => {
+    const { n, calls } = fake({ status: 200, text: 'code' });
+    const r = await makeWorkerFetch(n, { devBundleOrigin: 'http://localhost:8081' })(bundle);
+    expect([r.ok, await r.text(), calls]).toEqual([true, 'code', [bundle]]);
+  });
+  it('refuses it in release (no Metro origin) and for any other URL or origin', async () => {
+    const { n, calls } = fake({ status: 200 });
+    await expect(makeWorkerFetch(n)(bundle)).rejects.toThrow(/guardedFetch/);
+    await expect(makeWorkerFetch(n, { devBundleOrigin: 'http://localhost:8081' })('http://localhost:8081/other.bundle?resolver.rnworkers=true&x=1'.replace('other.bundle', 'player_api.php'))).rejects.toThrow(/guardedFetch/);
+    await expect(makeWorkerFetch(n, { devBundleOrigin: 'http://localhost:8081' })(bundle.replace('localhost:8081', '192.168.0.10:8081'))).rejects.toThrow(/guardedFetch/);
+    await expect(makeWorkerFetch(n, { devBundleOrigin: 'http://localhost:8081' })(bundle.replace('&resolver.rnworkers=true', ''))).rejects.toThrow(/guardedFetch/);
+    expect(calls).toEqual([]);
+  });
+});
