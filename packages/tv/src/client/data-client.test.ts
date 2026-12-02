@@ -52,4 +52,18 @@ describe('data client', () => {
     c.control({ type: 'deleteSource', sourceId: 's1' });
     expect(f.sent).toEqual([{ t: 'ctl', msg: { type: 'deleteSource', sourceId: 's1' } }]);
   });
+  it('a worker error also stops the worker and tells control listeners at once (no waiting out a timeout)', () => {
+    const f = fakeLink(); const c = createDataClient(f.link); const ctl: unknown[] = [];
+    c.onControl((r) => ctl.push(r));
+    f.fail('boom');
+    expect(f.terminated).toBe(true);
+    expect(ctl).toEqual([{ type: 'fatal', error: 'data worker stopped: boom' }]);
+  });
+  it('a listener that throws does not keep the others from hearing the event', () => {
+    const f = fakeLink(); const c = createDataClient(f.link); const heard: string[] = [];
+    c.subscribe(() => { throw new Error('bad listener'); }); c.subscribe(() => heard.push('second'));
+    c.onControl(() => { throw new Error('bad'); }); c.onControl(() => heard.push('ctl'));
+    f.deliver({ t: 'event', ev: { kind: 'ready' } }); f.deliver({ t: 'ctl', reply: { type: 'ready' } });
+    expect(heard).toEqual(['second', 'ctl']);
+  });
 });

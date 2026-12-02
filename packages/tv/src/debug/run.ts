@@ -19,7 +19,11 @@ const STAGE_TIMEOUT_MS = 30 * 60_000;
 function nextControl<R extends TvControlReply>(client: DataClient, match: (r: TvControlReply) => r is R, ms: number): Promise<R> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { off(); reject(new Error('no answer from the data worker')); }, ms);
-    const off = client.onControl((r) => { if (match(r)) { clearTimeout(timer); off(); resolve(r); } });
+    const off = client.onControl((r) => {
+      if (match(r)) { clearTimeout(timer); off(); resolve(r); return; }
+      // The data worker died: fail now (retryable: the debug screen starts a new one on the next press).
+      if (r.type === 'fatal') { clearTimeout(timer); off(); reject(Object.assign(new Error(r.error), { retryable: true })); }
+    });
   });
 }
 

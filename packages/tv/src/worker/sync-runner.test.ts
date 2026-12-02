@@ -79,13 +79,13 @@ describe('sync worker runner', () => {
     expect(existsSync(s.tempDir)).toBe(true);
   });
 
-  it('logins never leave in progress or log messages', async () => {
+  it('logins never leave in log messages: a crash whose error holds one is cleaned', async () => {
     const s = setup();
-    const src: Source = { id: 'src-1', name: 'T', type: 'xtream', url: 'http://127.0.0.1:9', username: 'someone', password: 'sekrit-pw', enabled: true };
-    s.r.handle({ type: 'init', ...s.init([src]) });
-    s.r.handle({ type: 'job', job: { kind: 'episodes', sourceId: 'src-1', seriesId: '42' } });
+    const leaky = { id: 'src-1', get type(): string { throw new Error('GET http://someone:sekrit-pw@provider.example/player_api.php?username=someone&password=sekrit-pw failed'); } } as unknown as Source;
+    s.r.handle({ type: 'init', ...s.init([leaky]) });
+    s.r.handle({ type: 'job', job: { kind: 'channels', sourceId: 'src-1' } });
     await s.until(() => s.finished() === 1);
-    expect(s.out.some((m) => m.type === 'progress' && m.progress.state === 'failed')).toBe(true);
+    expect(s.out).toContainEqual(expect.objectContaining({ type: 'log', message: expect.stringContaining('Job channels crashed') }));
     expect(JSON.stringify(s.out)).not.toContain('sekrit-pw');
   });
 

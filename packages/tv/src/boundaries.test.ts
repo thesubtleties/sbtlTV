@@ -3,8 +3,8 @@
 //   sync-only Db interface may leave src/platform);
 // - the native network calls are made only behind the LAN guard (net.ts, the worker fetch) and in their wrapper;
 // - nothing on the data side imports Expo (workers must never load it).
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const root = join(__dirname);
@@ -25,10 +25,39 @@ describe('source boundaries', () => {
   it('native network calls only behind the LAN guard (and in their wrapper)', () => {
     expect(where(/\b(native|n|SbtlNative)\.fetch(Text|ToFile)\(/)).toEqual(['native/wrap.ts', 'platform/net.ts', 'worker/globals.ts']);
   });
-  it('the UI (debug screen, client) never touches the data layer: no runtime @sbtltv/data, host or platform import', () => {
-    const ui = sources.filter((s) => /^(debug|client|home)\//.test(s.path));
-    const bad = ui.filter((s) => /^import (?!type )[^;]*from '(@sbtltv\/data|\.\.\/host\/[^']*|\.\.\/platform[^']*)'/m.test(s.text)).map((s) => s.path);
+  // Follows runtime imports (import/export ... from, require, import(), either quote; `import type` / `export type`
+  // skipped) from an entry through every file it reaches.
+  function reach(entry: string): Set<string> {
+    const seen = new Set<string>(); const todo = [resolve(root, entry)];
+    const spec = /(?:^|\n)\s*(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]|\brequire\(\s*['"]([^'"]+)['"]\s*\)|\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
+    while (todo.length) {
+      const file = todo.pop()!;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      if (!file.startsWith('/')) continue;   // a package name: recorded, not followed
+      const text = readFileSync(file, 'utf8');
+      for (const m of text.matchAll(spec)) {
+        const name = m[1] ?? m[2] ?? m[3];
+        if (!name.startsWith('.')) { seen.add(name); continue; }
+        const base = resolve(dirname(file), name);
+        const hit = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'].map((e) => base + e).find((p) => existsSync(p) && statSync(p).isFile());
+        if (hit) todo.push(hit);
+      }
+    }
+    return seen;
+  }
+  const rel = (p: string) => (p.startsWith('/') ? relative(root, p) : p);
+
+  it('a plain release (App -> app-screen) never reaches the data layer, the workers, the self-tests or the debug screen', () => {
+    const reached = [...reach('../App.tsx')].map(rel);
+    expect(reached).toContain('app-screen.ts');
+    const bad = reached.filter((p) => /^(@sbtltv\/data|@sbtltv\/local-adapter|@op-engineering\/op-sqlite|platform\/|host\/|worker\/|selftest\/|debug\/)/.test(p) || p.includes('electron/src'));
     expect(bad).toEqual([]);
+  });
+  it('the debug screen may run the self-tests in the UI, but never reaches the coordinator, job runner or host', () => {
+    const reached = [...reach('app-screen.debug.ts')].map(rel);
+    expect(reached).toContain('debug/DebugScreen.tsx');
+    expect(reached.filter((p) => /^(host\/|worker\/(coordinator|sync-runner|data-worker|sync-worker|proofs)\.ts|@sbtltv\/data\/node)/.test(p))).toEqual([]);
   });
   it('no Expo on the data side', () => {
     expect(where(/from 'expo/).filter((p) => /^(worker|selftest|native|platform|host)\//.test(p))).toEqual([]);
