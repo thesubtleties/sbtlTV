@@ -75,6 +75,9 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   const restarts: Record<LaneName, number> = { sync: 0, quick: 0 };
   const restartTimers: Record<LaneName, unknown> = { sync: null, quick: null };
   const lastHeard: Record<LaneName, number> = { sync: 0, quick: 0 };
+  // In the background (owner): the running job finishes, the next one is held here until the app is back in front.
+  let background = false;
+  const held: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
   let watchdogTimer: unknown = null;
   const inFlight: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
   const tags = new Map<SyncJob, number[]>();
@@ -88,7 +91,15 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   };
 
   const lanes = new JobLanes({
-    send: (lane, job) => { inFlight[lane] = job; lastHeard[lane] = now(); links[lane]?.post({ type: 'job', job }); },
+    send: (lane, job) => {
+      inFlight[lane] = job;
+      if (background) {
+        // Not started: an app killed now must not strike it (the lanes marked it running before sending).
+        held[lane] = job; const key = jobKey(job); if (key) strikes?.abandon(key);
+        return;
+      }
+      lastHeard[lane] = now(); links[lane]?.post({ type: 'job', job });
+    },
     // A worker died mid-job: its stage is reported failed (the banner clears); the job runs again first when the
     // lane's next worker is ready.
     failed: (job) => progress(workerStoppedProgress(job)),
@@ -147,7 +158,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   }
 
   function onWorkerExit(lane: LaneName, why: string): void {
-    const dead = links[lane]; links[lane] = null; inFlight[lane] = null;
+    const dead = links[lane]; links[lane] = null; inFlight[lane] = null; held[lane] = null;
     stopIdleTimer(lane);
     try { dead?.terminate(); } catch { /* already gone */ }
     log('data', `${lane} worker stopped: ${why}`);
@@ -163,7 +174,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   // the job fails, counts a strike and runs again on a new worker (or is parked).
   function watchdog(): void {
     for (const lane of LANES) {
-      if (links[lane] && inFlight[lane] && now() - lastHeard[lane] > WATCHDOG_MS) {
+      if (links[lane] && inFlight[lane] && !held[lane] && now() - lastHeard[lane] > WATCHDOG_MS) {
         log('data', `${lane} worker said nothing for ${WATCHDOG_MS / 60_000} minutes during a job; stopping it`);
         onWorkerExit(lane, 'no answer during a job');
       }
@@ -256,6 +267,23 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     read = null;
   }
 
+  function setBackground(on: boolean): void {
+    if (on === background) return;
+    background = on;
+    if (on) {
+      // Running jobs go on, but Android may kill a background app at any moment: that is not a crash of the job.
+      for (const lane of LANES) { const job = inFlight[lane]; const key = job && jobKey(job); if (key) strikes?.abandon(key); }
+      log('data', 'in the background: running jobs finish, new ones wait');
+      return;
+    }
+    for (const lane of LANES) {
+      const job = held[lane]; held[lane] = null;
+      if (!job || !links[lane]) continue;
+      const key = jobKey(job); if (key) strikes?.started(key);
+      lastHeard[lane] = now(); links[lane]!.post({ type: 'job', job });
+    }
+  }
+
   // A debug job that joined an equal job already queued or running (the scheduler's, say) is answered when that one ends.
   function debugJob(job: SyncJob, tag: number): void {
     const tagJob = (j: SyncJob) => tags.set(j, [...(tags.get(j) ?? []), tag]);
@@ -286,6 +314,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         break;
       case 'deleteSource': forgetSource(m.sourceId); enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
       case 'shutdown': shutdown(); break;
+      case 'lifecycle': setBackground(m.state === 'background'); break;
       case 'debug-job': debugJob(m.job, m.tag); break;
       case 'debug-counts': {
         const counts: Record<string, number> = {};

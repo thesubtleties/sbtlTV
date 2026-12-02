@@ -387,4 +387,48 @@ describe('coordinator', () => {
       expect(l.terminated).toBe(false);
     });
   });
+
+  describe('background', () => {
+    const lifecycle = (s: ReturnType<typeof setup>, state: 'background' | 'active') => s.c.handle({ t: 'ctl', msg: { type: 'lifecycle', state } });
+    const parked = (out: FromData[]) => out.filter((m) => m.t === 'event' && m.ev.kind === 'sync' && m.ev.progress.parked).length;
+
+    it('the running job finishes, the next one waits until the app is back in front', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' }); s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+      const l = s.of('sync')[0]; l.send({ type: 'ready' });
+      lifecycle(s, 'background');
+      l.send({ type: 'job-finished' });
+      expect(jobsOf(l.posts)).toEqual(['channels']);
+      s.timers.tick(20 * 60_000);   // held for a long time: the watchdog leaves a job that isn't running alone
+      expect(l.terminated).toBe(false);
+      lifecycle(s, 'active');
+      expect(jobsOf(l.posts)).toEqual(['channels', 'vod']);
+    });
+
+    it('Android killing the app while it is in the background is not a strike', () => {
+      const a = setup(); a.init();
+      a.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      a.of('sync')[0].send({ type: 'ready' });
+      lifecycle(a, 'background');   // then the process is killed
+      const b = setup({ root: a.root }); b.init();
+      b.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      b.of('sync')[0].send({ type: 'ready' });
+      lifecycle(b, 'background');
+      const c = setup({ root: a.root }); c.init();
+      expect(parked(c.out)).toBe(0);
+    });
+
+    it('a job held in the background is not a strike either when the app is killed before it runs', () => {
+      const a = setup(); a.init();
+      a.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      lifecycle(a, 'background');
+      a.of('sync')[0].send({ type: 'ready' });   // the job is held, not started
+      expect(jobsOf(a.of('sync')[0].posts)).toEqual([]);
+      const b = setup({ root: a.root }); b.init();
+      b.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      lifecycle(b, 'background'); b.of('sync')[0].send({ type: 'ready' });
+      const c = setup({ root: a.root }); c.init();
+      expect(parked(c.out)).toBe(0);
+    });
+  });
 });
