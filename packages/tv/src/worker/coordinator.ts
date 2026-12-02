@@ -33,6 +33,9 @@ export const SYNC_IDLE_MS = 3 * 60_000;           // spec: the sync worker close
 export const SCHEDULER_INTERVAL_MS = 5 * 60_000;  // as desktop
 const CLOSE_GRACE_MS = 2000;                      // a closing sync worker gets this long to close its writer itself
 
+// Every log line built from an error goes through the redactor: provider errors can carry URLs with logins.
+const errorText = (e: unknown) => cleanErrorText(e instanceof Error ? e.stack ?? e.message : String(e));
+
 const realTimers: Timers = {
   setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   setInterval: (f, ms) => setInterval(f, ms), clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
@@ -73,7 +76,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       // Later, never inside send: finishing a job pumps the lanes, which would call send again from within itself.
       timers.setTimeout(() => {
         runJob(quickCtx(), sources, job)
-          .catch((e) => log('sync', `Job ${job.kind} crashed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`))
+          .catch((e) => log('sync', `Job ${job.kind} crashed: ${errorText(e)}`))
           .finally(() => done('quick'));
       }, 0);
     },
@@ -127,7 +130,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       case 'changed': for (const table of m.tables) d.post({ t: 'event', ev: { kind: 'changed', table, sourceId: m.sourceId } }); break;
       case 'log': log(m.category, m.message); break;
       case 'reset': ctl({ type: 'reset', reason: m.reason }); break;
-      case 'fatal': log('data', m.error); onSyncExit(m.error); break;
+      case 'fatal': log('data', cleanErrorText(m.error)); onSyncExit('fatal error'); break;
       default: break;   // proof messages never come from the coordinator's own sync worker
     }
   }
@@ -135,7 +138,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   function onSyncExit(why: string): void {
     const dead = link; link = null; inFlight.sync = null;
     try { dead?.terminate(); } catch { /* already gone */ }
-    log('data', `sync worker stopped: ${why}`);
+    log('data', `sync worker stopped: ${cleanErrorText(why)}`);
     lanes.crashed('sync');   // reports the job in flight as failed and queues it first again
   }
 
@@ -185,7 +188,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       quickDb = openDatabase(d.platform, dbPath, { readOnly: false, busyTimeoutMs: 120_000, recover: true, log: (msg) => log('data', msg), onReset: (reason) => ctl({ type: 'reset', reason }) });
       read = openDatabase(d.platform, dbPath, { readOnly: true, busyTimeoutMs: 5000 });
     } catch (e) {
-      ctl({ type: 'fatal', error: `data worker could not open the data file: ${e instanceof Error ? e.stack ?? e.message : String(e)}` });
+      ctl({ type: 'fatal', error: `data worker could not open the data file: ${errorText(e)}` });
       return;
     }
     state = 'running';

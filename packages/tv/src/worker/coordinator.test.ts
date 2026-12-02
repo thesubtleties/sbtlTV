@@ -229,6 +229,16 @@ describe('coordinator', () => {
     expect(s.out).toContainEqual({ t: 'ctl', reply: { type: 'debug-counts', tag: 9, counts: { channels: 0, programmes: 0, links: 0, movies: 0, series: 0, moviesMatched: 0, seriesMatched: 0 } } });
   });
 
+  it('a quick job that crashes is logged without the login in its error', async () => {
+    const s = setup();
+    const leaky = { id: 'src-1', get type(): string { throw new Error('GET http://someone:sekrit-pw@provider.example/player_api.php?username=someone&password=sekrit-pw failed'); } } as unknown as Source;
+    s.init([leaky]);
+    s.c.handle({ t: 'ctl', msg: { type: 'debug-job', job: { kind: 'episodes', sourceId: 'src-1', seriesId: 'x' }, tag: 1 } });
+    await s.settle();
+    expect(s.out).toContainEqual(expect.objectContaining({ t: 'ctl', reply: expect.objectContaining({ type: 'log', message: expect.stringContaining('Job episodes crashed') }) }));
+    expect(JSON.stringify(s.out)).not.toContain('sekrit-pw');
+  });
+
   it('shutdown stops the sync worker and the timers; later requests are told the worker stopped', () => {
     const s = setup(); s.init();
     s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
