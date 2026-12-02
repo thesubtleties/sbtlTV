@@ -6,16 +6,18 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 // Chunked text reading for Files.readText: about chunkBytes bytes per read, decoded by Utf8Decoder, so every chunk is
-// whole characters (a split one waits for the next read). Ids are process-wide: any runtime may read its own reader.
+// whole characters (a split one waits for the next read). Ids are process-wide; each runtime's readers close when
+// that runtime goes away (its Lifetime).
 object TextReaders {
   private class Reader(val input: InputStream, val buf: ByteArray) { val decoder = Utf8Decoder(); var done = false }
   private val readers = ConcurrentHashMap<Int, Reader>()
   private val nextId = AtomicInteger(1)
 
-  fun open(path: String, chunkBytes: Int): Int {
+  fun open(path: String, chunkBytes: Int, life: Lifetime = Lifetime.NONE): Int {
     val input = File(path).inputStream()   // FileNotFoundException for a missing file
     val id = nextId.getAndIncrement()
     readers[id] = Reader(input, ByteArray(chunkBytes.coerceIn(1, 4 * 1024 * 1024)))
+    life.ownReader(id)
     return id
   }
 
@@ -30,5 +32,5 @@ object TextReaders {
     }
   }
 
-  fun close(id: Int) { readers.remove(id)?.input?.close() }
+  fun close(id: Int, life: Lifetime = Lifetime.NONE) { life.releaseReader(id); readers.remove(id)?.input?.close() }
 }

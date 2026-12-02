@@ -22,32 +22,35 @@ object Transfers {
   // decoded = false: a download (EPG, TMDB) byte for byte: identity encoding, no-cache.
   // decoded = true: the request a provider client makes with fetch (no-cache, as cache: 'no-store'): OkHttp asks for gzip
   // and decodes it itself; the cap counts decoded bytes. Any non-2xx writes nothing and leaves `dest` as it was.
-  fun fetchToFile(url: String, dest: String, maxBytes: Long, decoded: Boolean = false): FetchResult {
+  fun fetchToFile(url: String, dest: String, maxBytes: Long, decoded: Boolean = false, life: Lifetime = Lifetime.NONE): FetchResult {
+    life.check()
     val b = Request.Builder().url(url)
     if (!decoded) b.header("Accept-Encoding", "identity").header("Cache-Control", "no-cache")
     // What desktop's fetch sends for cache: 'no-store'; Accept-Encoding stays OkHttp's own (gzip, decoded by it).
     else b.header("Cache-Control", "no-cache").header("Pragma", "no-cache")
-    clientFor(decoded).newCall(b.build()).execute().use { res ->
+    val call = clientFor(decoded).newCall(b.build())
+    return life.track(call) { call.execute().use { res ->
       val code = res.code
-      if (code in 300..399) return FetchResult(code, res.header("Location"), 0, res.message)
-      if (code !in 200..299) return FetchResult(code, null, 0, res.message)
+      if (code in 300..399) return@track FetchResult(code, res.header("Location"), 0, res.message)
+      if (code !in 200..299) return@track FetchResult(code, null, 0, res.message)
       val out = File(dest)
       try {
         var total = 0L
         res.body!!.byteStream().use { input -> out.outputStream().use { o ->
           val buf = ByteArray(64 * 1024)
-          while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); o.write(buf, 0, n) }
+          while (true) { life.check(); val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); o.write(buf, 0, n) }
         } }
-        return FetchResult(code, null, total, res.message)
+        FetchResult(code, null, total, res.message)
       } catch (e: Exception) { out.delete(); throw e }
-    }
+    } }
   }
 
-  fun sha256File(path: String): String {
+  fun sha256File(path: String, life: Lifetime = Lifetime.NONE): String {
+    life.check()
     val md = java.security.MessageDigest.getInstance("SHA-256")
     File(path).inputStream().use { input ->
       val buf = ByteArray(256 * 1024)
-      while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+      while (true) { life.check(); val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
     }
     return md.digest().joinToString("") { "%02x".format(it) }
   }
@@ -59,32 +62,35 @@ object Transfers {
     if (!src.renameTo(File(to))) throw IOException("rename failed")
   }
 
-  fun gunzipFile(src: String, dest: String, maxBytes: Long) {
+  fun gunzipFile(src: String, dest: String, maxBytes: Long, life: Lifetime = Lifetime.NONE) {
+    life.check()
     val out = File(dest)
     try {
       var total = 0L
       GZIPInputStream(File(src).inputStream().buffered(), 64 * 1024).use { input -> out.outputStream().use { o ->
         val buf = ByteArray(64 * 1024)
-        while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); o.write(buf, 0, n) }
+        while (true) { life.check(); val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); o.write(buf, 0, n) }
       } }
     } catch (e: Exception) { out.delete(); throw e }
   }
 
   // One hop of a provider API request with the body as text (the worker's fetch in PR C): the same request as
   // fetchToFile(decoded = true); the body decoded like TextDecoder; only a 2xx body is read.
-  fun fetchText(url: String, maxBytes: Long): TextResult {
+  fun fetchText(url: String, maxBytes: Long, life: Lifetime = Lifetime.NONE): TextResult {
+    life.check()
     val req = Request.Builder().url(url).header("Cache-Control", "no-cache").header("Pragma", "no-cache").build()
-    clientFor(decoded = true).newCall(req).execute().use { res ->
+    val call = clientFor(decoded = true).newCall(req)
+    return life.track(call) { call.execute().use { res ->
       val code = res.code
-      if (code in 300..399) return TextResult(code, res.message, res.header("Location"), "")
-      if (code !in 200..299) return TextResult(code, res.message, null, "")
+      if (code in 300..399) return@track TextResult(code, res.message, res.header("Location"), "")
+      if (code !in 200..299) return@track TextResult(code, res.message, null, "")
       val out = java.io.ByteArrayOutputStream()
       res.body!!.byteStream().use { input ->
         val buf = ByteArray(64 * 1024); var total = 0L
-        while (true) { val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); out.write(buf, 0, n) }
+        while (true) { life.check(); val n = input.read(buf); if (n < 0) break; total += n; if (total > maxBytes) throw SizeCapException(); out.write(buf, 0, n) }
       }
       val bytes = out.toByteArray()
-      return TextResult(code, res.message, null, Utf8Decoder.decodeComplete(bytes, 0, bytes.size))
-    }
+      TextResult(code, res.message, null, Utf8Decoder.decodeComplete(bytes, 0, bytes.size))
+    } }
   }
 }
