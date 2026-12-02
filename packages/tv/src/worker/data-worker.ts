@@ -1,4 +1,5 @@
 // The data worker (spec section 1): owns the data file through the coordinator; the UI talks to it with the client.
+// Jobs run on two on-demand workers (bulk and quick lanes), both sync-worker.ts.
 // Logic lives in coordinator.ts (tested on the host); this file only wires it to react-native-workers.
 import './prelude';   // must stay first
 import { Worker } from '@ammarahmed/react-native-workers';
@@ -23,7 +24,8 @@ const coordinator = createCoordinator({
   applySettings: applyLanRule,
   // The TV saves nothing keyed by TMDB id yet (see host/moves.ts before adding a watchlist or progress).
   tmdbMoves: 'ack-all',
-  startSync: (onMessage, onExit): SyncLink => {
+  // Both lanes run the same worker code (sync-worker.ts); the lane only names it in logs.
+  startWorker: (_lane, onMessage, onExit): SyncLink => {
     const w = new Worker('./sync-worker', { nativeModules: true });
     w.onmessage = (e: { data: FromSync }) => onMessage(e.data);
     w.onerror = (e: unknown) => onExit(String((e as { message?: string }).message ?? e));

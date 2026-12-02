@@ -1,16 +1,18 @@
 /**
- * The data worker's logic (spec section 1; desktop's data-process.ts is the model). It owns the data file: the quick
- * lane's write connection opens first (integrity check, migrations, recovery), then the read connection that answers
- * every query. Quick jobs (episodes, details, playlist import, TMDB-moves confirmation) run here on that writer; bulk
- * jobs go to the sync worker, started when one is queued and closed after SYNC_IDLE_MS without work. Everything the
- * runtime provides (platform, workers, timers, posting) is passed in, so this runs under vitest on real SQLite.
+ * The data worker's logic (spec section 1; desktop's data-process.ts is the model). It owns the data file: at start a
+ * write connection opens first (integrity check, migrations, recovery) and closes again, then the read connection
+ * answers every query. Jobs run on two on-demand workers, one per lane (owner, PR #227 review): the sync worker for
+ * bulk syncs and the quick worker for episodes, details, playlist import and TMDB-moves confirmation, so the thread
+ * that answers queries never waits on a write lock. Each worker is started when its lane gets a job and closed after
+ * WORKER_IDLE_MS without work. Everything the runtime provides (platform, workers, timers, posting) is passed in, so this
+ * runs under vitest on real SQLite.
  *
- * C2 = happy path. A sync worker that dies fails its job's stage and is started again by the next bulk job; restart
- * backoff, two strikes, the hang watchdog and onTrimMemory are C3.
+ * C2 = happy path. A worker that dies fails its job's stage; its lane gets a new worker at the next job or scheduler
+ * tick. Restart backoff, two strikes, the hang watchdog and onTrimMemory are C3.
  */
-import { needsLogin, type DataSettings, type DataTable, type Source, type SyncProgress } from '@sbtltv/core';
-import { deletedSourceIds, dueJobs, JobLanes, laneFor, openDatabase, routeRendererMessage, runJob, sweepStagingFiles, workerStoppedProgress,
-  type Db, type EnqueueOptions, type LaneName, type Platform, type StageContext, type SyncJob } from '@sbtltv/data';
+import { needsLogin, type DataSettings, type Source, type SyncProgress } from '@sbtltv/core';
+import { deletedSourceIds, dueJobs, JobLanes, jobKey, laneFor, openDatabase, routeRendererMessage, sweepStagingFiles, workerStoppedProgress,
+  type Db, type EnqueueOptions, type LaneName, type Platform, type SyncJob } from '@sbtltv/data';
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import { clearTempDir } from '../host/temp';
 import { movesUpTo, type TmdbMovesPolicy } from '../host/moves';
@@ -22,18 +24,21 @@ export interface CoordinatorDeps {
   platform: Platform;
   dataDir: string; cacheDir: string;
   mkdirs(path: string): void;
-  startSync(onMessage: (m: FromSync) => void, onExit: (why: string) => void): SyncLink;
+  // One worker per lane, same code (sync-runner.ts): the lane only names it.
+  startWorker(lane: LaneName, onMessage: (m: FromSync) => void, onExit: (why: string) => void): SyncLink;
   post(m: FromData): void;
   applySettings(s: DataSettings): void;
   tmdbMoves: TmdbMovesPolicy;
   timers?: Timers; now?: () => number;
 }
 
-export const SYNC_IDLE_MS = 3 * 60_000;           // spec: the sync worker closes after a few idle minutes
+export const SYNC_IDLE_MS = 3 * 60_000;           // spec: a worker closes after a few idle minutes
 export const SCHEDULER_INTERVAL_MS = 5 * 60_000;  // as desktop
-const CLOSE_GRACE_MS = 2000;                      // a closing sync worker gets this long to close its writer itself
+const CLOSE_GRACE_MS = 2000;                      // a closing worker gets this long to close its writer itself
+const LANES: LaneName[] = ['sync', 'quick'];
 
-// Every log line built from an error goes through the redactor: provider errors can carry URLs with logins.
+// Every log line built from text a worker or an error sent goes through the redactor: provider errors can carry URLs
+// with logins.
 const errorText = (e: unknown) => cleanErrorText(e instanceof Error ? e.stack ?? e.message : String(e));
 
 const realTimers: Timers = {
@@ -54,109 +59,99 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   const tmdbPath = `${d.dataDir}/tmdb-titles.sqlite`;
   const tempDir = `${d.cacheDir}/sbtl-tmp`;
 
-  let state: 'starting' | 'running' | 'stopped' = 'starting';
+  type State = 'starting' | 'running' | 'failed' | 'stopped';
+  let state = 'starting' as State;
   let sources: Source[] = [];
   let settings: DataSettings | null = null;
   let read: Db | null = null;
-  let quickDb: Db | null = null;
-  let link: SyncLink | null = null;
-  let idleTimer: unknown = null;
   let schedulerTimer: unknown = null;
+  const links: Record<LaneName, SyncLink | null> = { sync: null, quick: null };
+  const idleTimers: Record<LaneName, unknown> = { sync: null, quick: null };
   const inFlight: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
-  const tags = new Map<SyncJob, number>();
+  const tags = new Map<SyncJob, number[]>();
 
   const ctl = (reply: Extract<FromData, { t: 'ctl' }>['reply']) => d.post({ t: 'ctl', reply });
-  const log = (category: string, message: string) => ctl({ type: 'log', category, message });
-  const progress = (p: SyncProgress | null) => { if (!p) return; ctl({ type: 'sync', progress: p }); d.post({ t: 'event', ev: { kind: 'sync', progress: p } }); };
+  const log = (category: string, message: string) => ctl({ type: 'log', category, message: cleanErrorText(message) });
+  const progress = (p: SyncProgress | null) => {
+    if (!p) return;
+    const clean = p.message ? { ...p, message: cleanErrorText(p.message) } : p;
+    ctl({ type: 'sync', progress: clean }); d.post({ t: 'event', ev: { kind: 'sync', progress: clean } });
+  };
 
   const lanes = new JobLanes({
-    send: (lane, job) => {
-      inFlight[lane] = job;
-      if (lane === 'sync') { link?.post({ type: 'job', job }); return; }
-      // Later, never inside send: finishing a job pumps the lanes, which would call send again from within itself.
-      timers.setTimeout(() => {
-        runJob(quickCtx(), sources, job)
-          .catch((e) => log('sync', `Job ${job.kind} crashed: ${errorText(e)}`))
-          .finally(() => done('quick'));
-      }, 0);
-    },
-    // The sync worker died mid-job: its stage is reported failed (the banner clears); the job runs again first when
-    // the next sync worker is ready.
+    send: (lane, job) => { inFlight[lane] = job; links[lane]?.post({ type: 'job', job }); },
+    // A worker died mid-job: its stage is reported failed (the banner clears); the job runs again first when the
+    // lane's next worker is ready.
     failed: (job) => progress(workerStoppedProgress(job)),
     parked: () => {},   // C3 wires the strike store; without one nothing is ever parked
   });
 
-  function quickCtx(): StageContext {
-    return {
-      db: quickDb!, platform: d.platform, tempDir, tmdbPath, stagingDir: d.dataDir, allowLanSources: settings!.allowLanSources,
-      log: (c, m) => log(c, cleanErrorText(m)),
-      progress: (p) => progress(p.message ? { ...p, message: cleanErrorText(p.message) } : p),
-      changed: (tables: DataTable[], sourceId) => { for (const table of tables) d.post({ t: 'event', ev: { kind: 'changed', table, sourceId } }); },
-    };
-  }
-
   function done(lane: LaneName): void {
     const job = inFlight[lane]; inFlight[lane] = null;
     lanes.finished(lane);
-    if (!job) return;
-    const tag = tags.get(job);
-    if (tag !== undefined) { tags.delete(job); ctl({ type: 'debug-job-done', tag }); }
-    // The TV saves nothing keyed by TMDB id yet: moves are confirmed (spec addendum C: a quick-lane job).
-    if (job.kind !== 'ackTmdbMoves' && read) {
-      const upTo = movesUpTo(read, d.tmdbMoves);
-      if (upTo !== null) enqueue({ kind: 'ackTmdbMoves', upTo });
+    if (job) {
+      for (const tag of tags.get(job) ?? []) ctl({ type: 'debug-job-done', tag });
+      tags.delete(job);
+      // The TV saves nothing keyed by TMDB id yet: moves are confirmed (spec addendum C: a quick-lane job).
+      if (job.kind !== 'ackTmdbMoves' && read) {
+        try { const upTo = movesUpTo(read, d.tmdbMoves); if (upTo !== null) enqueue({ kind: 'ackTmdbMoves', upTo }); }
+        catch (e) { log('data', `reading TMDB moves failed: ${errorText(e)}`); }
+      }
     }
-    if (lane === 'sync' && lanes.pending('sync').length === 0) startIdleTimer();
+    if (lanes.pending(lane).length === 0) startIdleTimer(lane);
   }
 
   function enqueue(job: SyncJob, opts?: EnqueueOptions): boolean {
     const queued = lanes.enqueue(job, opts);
-    if (laneFor(job) === 'sync') { stopIdleTimer(); ensureSync(); }
+    const lane = laneFor(job);
+    stopIdleTimer(lane); ensureWorker(lane);
     return queued;
   }
 
-  function ensureSync(): void {
-    if (link || state !== 'running') return;
-    const mine: SyncLink = d.startSync((m) => { if (link === mine) onSync(m); }, (why) => { if (link === mine) onSyncExit(why); });
-    link = mine;
-    link.post({ type: 'init', dbPath, tempDir, tmdbPath, stagingDir: d.dataDir, settings: settings!, sources });
+  function ensureWorker(lane: LaneName): void {
+    if (links[lane] || state !== 'running') return;
+    const mine: SyncLink = d.startWorker(lane, (m) => { if (links[lane] === mine) onWorker(lane, m); }, (why) => { if (links[lane] === mine) onWorkerExit(lane, why); });
+    links[lane] = mine;
+    mine.post({ type: 'init', dbPath, tempDir, tmdbPath, stagingDir: d.dataDir, settings: settings!, sources });
   }
 
-  function onSync(m: FromSync): void {
+  function onWorker(lane: LaneName, m: FromSync): void {
     switch (m.type) {
-      case 'ready': lanes.setReady('sync'); break;
-      case 'job-finished': done('sync'); break;
+      case 'ready': lanes.setReady(lane); break;
+      case 'job-finished': done(lane); break;
       case 'progress': progress(m.progress); break;
       case 'changed': for (const table of m.tables) d.post({ t: 'event', ev: { kind: 'changed', table, sourceId: m.sourceId } }); break;
       case 'log': log(m.category, m.message); break;
-      case 'reset': ctl({ type: 'reset', reason: m.reason }); break;
-      case 'fatal': log('data', cleanErrorText(m.error)); onSyncExit('fatal error'); break;
-      default: break;   // proof messages never come from the coordinator's own sync worker
+      case 'reset': ctl({ type: 'reset', reason: cleanErrorText(m.reason) }); break;
+      case 'fatal': log('data', `${lane} worker: ${m.error}`); onWorkerExit(lane, 'fatal error'); break;
+      default: break;   // proof messages never come from the coordinator's own workers
     }
   }
 
-  function onSyncExit(why: string): void {
-    const dead = link; link = null; inFlight.sync = null;
+  function onWorkerExit(lane: LaneName, why: string): void {
+    const dead = links[lane]; links[lane] = null; inFlight[lane] = null;
+    stopIdleTimer(lane);
     try { dead?.terminate(); } catch { /* already gone */ }
-    log('data', `sync worker stopped: ${cleanErrorText(why)}`);
-    lanes.crashed('sync');   // reports the job in flight as failed and queues it first again
+    log('data', `${lane} worker stopped: ${why}`);
+    lanes.crashed(lane);   // reports the job in flight as failed and queues it first again
   }
 
-  function startIdleTimer(): void {
-    stopIdleTimer();
-    idleTimer = timers.setTimeout(() => {
-      idleTimer = null;
-      if (!link || lanes.pending('sync').length > 0) return;
-      const closing = link; link = null;
+  function startIdleTimer(lane: LaneName): void {
+    stopIdleTimer(lane);
+    idleTimers[lane] = timers.setTimeout(() => {
+      idleTimers[lane] = null;
+      const closing = links[lane];
+      if (!closing || lanes.pending(lane).length > 0) return;
+      links[lane] = null;
       // JobLanes has no "asleep" state: crashed() with nothing in flight only marks the lane not ready (no report, no
-      // strike); the next bulk job starts a new sync worker, which sets it ready again.
-      lanes.crashed('sync');
+      // strike); the lane's next job starts a new worker, which sets it ready again.
+      lanes.crashed(lane);
       closing.post({ type: 'shutdown' });
       timers.setTimeout(() => { try { closing.terminate(); } catch { /* already gone */ } }, CLOSE_GRACE_MS);
-      log('data', 'sync worker closed after idle time');
+      log('data', `${lane} worker closed after idle time`);
     }, SYNC_IDLE_MS);
   }
-  function stopIdleTimer(): void { if (idleTimer !== null) { timers.clearTimeout(idleTimer); idleTimer = null; } }
+  function stopIdleTimer(lane: LaneName): void { if (idleTimers[lane] !== null) { timers.clearTimeout(idleTimers[lane]); idleTimers[lane] = null; } }
 
   const enabledSourceIds = () => sources.filter((s) => s.enabled && !needsLogin(s)).map((s) => s.id);
 
@@ -164,6 +159,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     if (!read || !settings) return;
     // Logged only when queued: a job already queued or running is not a new sync.
     for (const due of dueJobs(read, sources, settings, now())) { if (enqueue(due.job)) log(due.category, due.message); }
+    // A lane whose worker died keeps its jobs; they get a new worker here at the latest (C2: no restart backoff yet).
+    for (const lane of LANES) if (lanes.pending(lane).length > 0) ensureWorker(lane);
   }
 
   // Rows of sources that are no longer configured are removed; never when no sources are handed over at all, so a
@@ -175,26 +172,26 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
 
   function init(m: Extract<TvControl, { type: 'init' }>): void {
     sources = m.sources; settings = m.settings;
-    d.applySettings(settings);
-    // Nothing runs yet: whatever a crash left in our temp folder goes (spec addendum C: at data worker start, before
-    // any lane; the quick lane's playlist import writes there too), and so do guide staging files and a half-unpacked
-    // prebuilt titles file (~100 MB).
-    d.mkdirs(tempDir);
-    const swept = clearTempDir(d.platform.files, tempDir);
-    if (swept > 0) log('data', `removed ${swept} leftover temp files`);
-    sweepStagingFiles(d.platform, d.dataDir);
-    d.platform.files.remove(`${tmdbPath}.part`);
     try {
-      quickDb = openDatabase(d.platform, dbPath, { readOnly: false, busyTimeoutMs: 120_000, recover: true, log: (msg) => log('data', msg), onReset: (reason) => ctl({ type: 'reset', reason }) });
+      d.applySettings(settings);
+      // Nothing runs yet: whatever a crash left in our temp folder goes (spec addendum C: at data worker start, before
+      // any lane), and so do guide staging files and a half-unpacked prebuilt titles file (~100 MB).
+      d.mkdirs(tempDir);
+      const swept = clearTempDir(d.platform.files, tempDir);
+      if (swept > 0) log('data', `removed ${swept} leftover temp files`);
+      sweepStagingFiles(d.platform, d.dataDir);
+      d.platform.files.remove(`${tmdbPath}.part`);
+      // The first writer of the run checks, migrates and if needed recovers the file; the workers' writers skip that.
+      openDatabase(d.platform, dbPath, { readOnly: false, busyTimeoutMs: 120_000, recover: true, log: (msg) => log('data', msg), onReset: (reason) => ctl({ type: 'reset', reason }) }).close();
       read = openDatabase(d.platform, dbPath, { readOnly: true, busyTimeoutMs: 5000 });
     } catch (e) {
-      ctl({ type: 'fatal', error: `data worker could not open the data file: ${errorText(e)}` });
+      state = 'failed';
+      ctl({ type: 'fatal', error: `data worker could not start: ${errorText(e)}` });
       return;
     }
     state = 'running';
     ctl({ type: 'ready' });
     d.post({ t: 'event', ev: { kind: 'ready' } });
-    lanes.setReady('quick');
     reconcileSources();
     scheduleDue();
     schedulerTimer = timers.setInterval(scheduleDue, SCHEDULER_INTERVAL_MS);
@@ -203,13 +200,23 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   function shutdown(): void {
     state = 'stopped';
     lanes.stop();
-    stopIdleTimer();
     if (schedulerTimer !== null) { timers.clearInterval(schedulerTimer); schedulerTimer = null; }
-    const l = link; link = null;
-    if (l) { l.post({ type: 'shutdown' }); timers.setTimeout(() => { try { l.terminate(); } catch { /* gone */ } }, CLOSE_GRACE_MS); }
+    for (const lane of LANES) {
+      stopIdleTimer(lane);
+      const l = links[lane]; links[lane] = null;
+      if (l) { l.post({ type: 'shutdown' }); timers.setTimeout(() => { try { l.terminate(); } catch { /* gone */ } }, CLOSE_GRACE_MS); }
+    }
     try { read?.close(); } catch { /* already closed */ }
-    try { quickDb?.close(); } catch { /* already closed */ }
-    read = null; quickDb = null;
+    read = null;
+  }
+
+  // A debug job that joined an equal job already queued or running (the scheduler's, say) is answered when that one ends.
+  function debugJob(job: SyncJob, tag: number): void {
+    const tagJob = (j: SyncJob) => tags.set(j, [...(tags.get(j) ?? []), tag]);
+    if (enqueue(job)) { tagJob(job); return; }
+    const key = jobKey(job);
+    const same = key === null ? undefined : lanes.pending(laneFor(job)).find((j) => jobKey(j) === key);
+    if (same) tagJob(same); else ctl({ type: 'debug-job-done', tag });
   }
 
   function control(m: TvControl): void {
@@ -219,19 +226,19 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       case 'sources': {
         const gone = sources.filter((s) => !m.sources.some((n) => n.id === s.id));
         sources = m.sources;
-        link?.post({ type: 'sources', sources });
+        for (const lane of LANES) links[lane]?.post({ type: 'sources', sources });
         for (const s of gone) enqueue({ kind: 'deleteSource', sourceId: s.id });
         scheduleDue();
         break;
       }
       case 'settings':
         settings = m.settings; d.applySettings(settings);
-        link?.post({ type: 'settings', settings });
+        for (const lane of LANES) links[lane]?.post({ type: 'settings', settings });
         scheduleDue();
         break;
       case 'deleteSource': enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
       case 'shutdown': shutdown(); break;
-      case 'debug-job': tags.set(m.job, m.tag); enqueue(m.job); break;
+      case 'debug-job': debugJob(m.job, m.tag); break;
       case 'debug-counts': {
         const counts: Record<string, number> = {};
         for (const [k, sql] of Object.entries(COUNTS)) counts[k] = (read!.prepare(sql).get() as { c: number }).c;
@@ -242,11 +249,15 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     }
   }
 
+  const NOT_RUNNING: Record<Exclude<State, 'running'>, string> = {
+    starting: 'data worker is still starting', failed: 'data worker could not start', stopped: 'data worker stopped',
+  };
+
   return {
     handle(m) {
       if (m.t === 'ctl') { control(m.msg); return; }
       if (state !== 'running' || !read) {
-        d.post({ t: 'reply', reply: { id: m.req.id, ok: false, error: state === 'stopped' ? 'data worker stopped' : 'data worker is still starting' } });
+        d.post({ t: 'reply', reply: { id: m.req.id, ok: false, error: NOT_RUNNING[state === 'running' ? 'starting' : state] } });
         return;
       }
       routeRendererMessage(read, m.req, (reply) => d.post({ t: 'reply', reply }), enqueue, enabledSourceIds);

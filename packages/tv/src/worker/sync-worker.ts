@@ -1,4 +1,4 @@
-// The sync worker (bulk lane), started by the data worker when a bulk job is queued. Logic lives in sync-runner.ts
+// A job worker, started by the data worker for either lane (bulk syncs, or quick jobs) when that lane gets a job. Logic lives in sync-runner.ts
 // (tested on the host); this file only wires it to react-native-workers. Also answers the debug screen's proofs
 // (self-tests in a nested worker; the cancel probe).
 import './prelude';   // must stay first
