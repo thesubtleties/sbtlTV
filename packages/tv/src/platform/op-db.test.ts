@@ -40,16 +40,50 @@ function hostRow(values: Record<string, unknown>) {
   for (const [k, v] of Object.entries(values)) Object.defineProperty(o, k, { get: () => v, enumerable: false });
   return o;
 }
-test('rows come back as plain objects (spreadable, JSON-able) in column order', () => {
+test('get rows come back as plain objects (spreadable, JSON-able) in column order', () => {
   const db = {
     prepareStatement: () => ({ bindSync: () => {}, finalize: () => {},
       executeSync: () => ({ rowsAffected: 0, rows: [hostRow({ b: 2, a: 'x' })], metadata: [{ name: 'a' }, { name: 'b' }] }) }),
     executeSync: () => ({ rows: [] }), close: () => {},
   };
-  const d = new OpDb(db as never); const st = d.prepare('select a, b from t');
+  const st = new OpDb(db as never).prepare('select a, b from t');
   expect(JSON.stringify(st.get())).toBe('{"a":"x","b":2}');
-  expect({ ...(st.all()[0] as object) }).toEqual({ a: 'x', b: 2 });
-  expect(st.get()).toEqual({ a: 'x', b: 2 });
+  expect({ ...(st.get() as object) }).toEqual({ a: 'x', b: 2 });
+});
+test('all runs through db.executeSync (rows built natively, no copy) with the compiled SQL and positional values', () => {
+  const calls: unknown[] = []; const rows = [{ a: 'x', b: 2 }, { a: 'y', b: 3 }];
+  const db = {
+    prepareStatement: () => ({ bindSync: () => { throw new Error('prepared path used'); }, finalize: () => {}, executeSync: () => { throw new Error('prepared path used'); } }),
+    executeSync: (sql: string, values: unknown[]) => { calls.push([sql, values]); return { rows, rowsAffected: 0 }; }, close: () => {},
+  };
+  const st = new OpDb(db as never).prepare('select a, b from t where k = $k and j = $k');
+  expect(st.all({ $k: 3 })).toBe(rows);
+  expect(calls).toEqual([['select a, b from t where k = ?1 and j = ?1', [3]]]);
+});
+test('the same SQL shares one native statement; bad SQL still throws at prepare()', () => {
+  let made = 0;
+  const db = { prepareStatement: (sql: string) => { if (sql === 'bogus') throw new Error('syntax error'); made++; return { bindSync: () => {}, finalize: () => {}, executeSync: () => ({ rows: [], rowsAffected: 0 }) }; }, executeSync: () => ({ rows: [] }), close: () => {} };
+  const d = new OpDb(db as never);
+  d.prepare('select 1').get(); d.prepare('select 1').run(); d.prepare('select 1');
+  expect(made).toBe(1);
+  expect(() => d.prepare('bogus')).toThrow('syntax error');
+});
+test('past the cap the least recently used statement is finalized at once; a holder of it re-prepares on next use', () => {
+  const { db, calls } = fakeDb();
+  const d = new OpDb(db as never);
+  const first = d.prepare('select 0');
+  for (let i = 1; i <= 128; i++) d.prepare(`select ${i}`);
+  expect(calls).toEqual(['finalize 1 select 0']);        // evicted and finalized now, not left for the GC
+  first.get();                                            // re-prepared transparently
+  expect(calls.length).toBe(2);                           // ...which evicted the next oldest (select 1)
+  expect(calls[1]).toBe('finalize 2 select 1');
+  d.close();
+  expect(calls.at(-1)).toBe('close');
+  expect(calls.filter((c) => c.startsWith('finalize')).length).toBe(2 + 128);   // every live one finalized at close
+});
+test('after close, prepare and use refuse instead of opening a new statement on a closed connection', () => {
+  const { db } = fakeDb(); const d = new OpDb(db as never); const st = d.prepare('select 1'); d.close();
+  expect(() => d.prepare('select 2')).toThrow('closed'); expect(() => st.get()).toThrow('closed');
 });
 test('no rows: get is undefined, all is []', () => {
   const db = { prepareStatement: () => ({ bindSync: () => {}, finalize: () => {}, executeSync: () => ({ rowsAffected: 0, rows: [] }) }), executeSync: () => ({ rows: [] }), close: () => {} };
