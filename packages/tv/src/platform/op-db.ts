@@ -4,13 +4,26 @@ import { bindValues, compileNamed } from './sql-params';
 
 type Params = (SqlScalar | SqlNamed)[];
 
+type Result = ReturnType<PreparedStatement['executeSync']> & { metadata?: { name: string }[] };
+
 // The Db contract over op-sqlite (JSI; it installs into whichever runtime opens it, a worker's included in PR C).
-// The shared code never reads blobs back, so rows are passed through as op-sqlite returns them.
+// A prepared statement's rows are native host objects: fields read fine, but JSON.stringify and object spread (the
+// shared queries spread rows) see no keys. So rows are copied into plain objects by the result's column names, as
+// node:sqlite returns them. The shared code never reads blobs back.
 class OpStatement implements Statement {
+  private columns: string[] | null = null;
   constructor(private st: PreparedStatement, private names: string[]) {}
-  private exec(p: Params) { this.st.bindSync(bindValues(this.names, p)); return this.st.executeSync(); }
-  get(...p: Params): unknown { return this.exec(p).rows[0] ?? undefined; }
-  all(...p: Params): unknown[] { return this.exec(p).rows; }
+  private exec(p: Params): Result { this.st.bindSync(bindValues(this.names, p)); return this.st.executeSync() as Result; }
+  private plain(r: Result, limit: number): Record<string, unknown>[] {
+    const rows = r.rows as unknown as Record<string, unknown>[];
+    if (rows.length === 0) return [];
+    const cols = (this.columns ??= (r.metadata ?? []).map((m) => m.name));
+    const n = Math.min(rows.length, limit); const out = new Array<Record<string, unknown>>(n);
+    for (let i = 0; i < n; i++) { const row = rows[i]; const o: Record<string, unknown> = {}; for (const c of cols) o[c] = row[c]; out[i] = o; }
+    return out;
+  }
+  get(...p: Params): unknown { return this.plain(this.exec(p), 1)[0]; }
+  all(...p: Params): unknown[] { return this.plain(this.exec(p), Infinity); }
   run(...p: Params): RunResult { const r = this.exec(p); return { changes: r.rowsAffected, lastInsertRowid: r.insertId ?? 0 }; }
 }
 

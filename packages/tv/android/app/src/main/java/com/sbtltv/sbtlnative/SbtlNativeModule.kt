@@ -22,9 +22,10 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   override fun exists(path: String) = FileOps.exists(path)
   override fun list(dir: String): WritableArray = Arguments.createArray().apply { FileOps.list(dir).forEach { pushString(it) } }
   override fun size(path: String) = FileOps.size(path).toDouble()
-  override fun remove(path: String) = FileOps.remove(path)
-  override fun mkdirs(path: String) = FileOps.mkdirs(path)
-  override fun writeText(path: String, text: String) = FileOps.writeText(path, text)
+  // Boolean, not Unit: a void TurboModule method would run asynchronously (see the spec).
+  override fun remove(path: String): Boolean { FileOps.remove(path); return true }
+  override fun mkdirs(path: String): Boolean { FileOps.mkdirs(path); return true }
+  override fun writeText(path: String, text: String): Boolean { FileOps.writeText(path, text); return true }
   override fun readHead(path: String, bytes: Double): String = Base64.encodeToString(FileOps.readHead(path, bytes.toInt()), Base64.NO_WRAP)
   override fun uuid(): String = UUID.randomUUID().toString()
   override fun memoryInfo(): WritableMap {

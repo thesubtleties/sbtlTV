@@ -32,3 +32,27 @@ test('without the op-sqlite finalize patch, close fails loudly instead of leavin
   const d = new OpDb(db as never); d.prepare('select 1');
   expect(() => d.close()).toThrow('finalize patch');
 });
+
+// op-sqlite's prepared statements return rows as native host objects: fields read fine, but JSON.stringify and the
+// object spreads the shared queries use see no keys. A non-enumerable getter object behaves the same way here.
+function hostRow(values: Record<string, unknown>) {
+  const o = {};
+  for (const [k, v] of Object.entries(values)) Object.defineProperty(o, k, { get: () => v, enumerable: false });
+  return o;
+}
+test('rows come back as plain objects (spreadable, JSON-able) in column order', () => {
+  const db = {
+    prepareStatement: () => ({ bindSync: () => {}, finalize: () => {},
+      executeSync: () => ({ rowsAffected: 0, rows: [hostRow({ b: 2, a: 'x' })], metadata: [{ name: 'a' }, { name: 'b' }] }) }),
+    executeSync: () => ({ rows: [] }), close: () => {},
+  };
+  const d = new OpDb(db as never); const st = d.prepare('select a, b from t');
+  expect(JSON.stringify(st.get())).toBe('{"a":"x","b":2}');
+  expect({ ...(st.all()[0] as object) }).toEqual({ a: 'x', b: 2 });
+  expect(st.get()).toEqual({ a: 'x', b: 2 });
+});
+test('no rows: get is undefined, all is []', () => {
+  const db = { prepareStatement: () => ({ bindSync: () => {}, finalize: () => {}, executeSync: () => ({ rowsAffected: 0, rows: [] }) }), executeSync: () => ({ rows: [] }), close: () => {} };
+  const st = new OpDb(db as never).prepare('select 1 where 0');
+  expect(st.get()).toBeUndefined(); expect(st.all()).toEqual([]);
+});

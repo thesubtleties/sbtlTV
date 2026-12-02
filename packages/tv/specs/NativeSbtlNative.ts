@@ -3,14 +3,17 @@
 import type { TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
 
+// A method returning void runs ASYNCHRONOUSLY in a TurboModule (fire-and-forget on the native module queue): the
+// file calls the code relies on finishing first return a boolean (always true), which makes them synchronous.
+
 export interface Spec extends TurboModule {
   dirs(): { document: string; cache: string };
   exists(path: string): boolean;
   list(dir: string): Array<string>;
   size(path: string): number;
-  remove(path: string): void;
-  mkdirs(path: string): void;
-  writeText(path: string, text: string): void;
+  remove(path: string): boolean;
+  mkdirs(path: string): boolean;
+  writeText(path: string, text: string): boolean;
   readHead(path: string, bytes: number): string;
   uuid(): string;
   memoryInfo(): { pssKb: number; rssKb: number; freeDiskBytes: number };

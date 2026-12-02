@@ -24,8 +24,8 @@ function fromBase64(s: string): Uint8Array {
 // Adapts the codegen shapes (no nulls across codegen: '' and done flags) to what the platform code uses.
 export function wrapNative(n: Spec): SbtlNative {
   return {
-    dirs: () => n.dirs(), exists: (p) => n.exists(p), list: (d) => n.list(d), size: (p) => n.size(p), remove: (p) => n.remove(p),
-    mkdirs: (p) => n.mkdirs(p), writeText: (p, t) => n.writeText(p, t), readHead: (p, b) => fromBase64(n.readHead(p, b)),
+    dirs: () => n.dirs(), exists: (p) => n.exists(p), list: (d) => n.list(d), size: (p) => n.size(p), remove: (p) => { n.remove(p); },
+    mkdirs: (p) => { n.mkdirs(p); }, writeText: (p, t) => { n.writeText(p, t); }, readHead: (p, b) => fromBase64(n.readHead(p, b)),
     uuid: () => n.uuid(), memoryInfo: () => n.memoryInfo(),
     removeAsync: (p) => n.removeAsync(p), rename: (f, t) => n.rename(f, t),
     // Each chunk arrives on a later turn of the JS thread (decoded on the module's pool), so the UI runs in between.
