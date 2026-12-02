@@ -25,6 +25,11 @@ describe('source boundaries', () => {
   it('native network calls only behind the LAN guard (and in their wrapper)', () => {
     expect(where(/\b(native|n|SbtlNative)\.fetch(Text|ToFile)\(/)).toEqual(['native/wrap.ts', 'platform/net.ts', 'worker/globals.ts']);
   });
+  it('the UI (debug screen, client) never touches the data layer: no runtime @sbtltv/data, host or platform import', () => {
+    const ui = sources.filter((s) => /^(debug|client|home)\//.test(s.path));
+    const bad = ui.filter((s) => /^import (?!type )[^;]*from '(@sbtltv\/data|\.\.\/host\/[^']*|\.\.\/platform[^']*)'/m.test(s.text)).map((s) => s.path);
+    expect(bad).toEqual([]);
+  });
   it('no Expo on the data side', () => {
     expect(where(/from 'expo/).filter((p) => /^(worker|selftest|native|platform|host)\//.test(p))).toEqual([]);
   });

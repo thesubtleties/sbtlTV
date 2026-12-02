@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { Worker } from '@ammarahmed/react-native-workers';
 import { runSelfTests } from '../selftest/runner';
 import { dbSuite } from '../selftest/db.selftest';
 import { filesSuite } from '../selftest/files.selftest';
 import { netSuite } from '../selftest/net.selftest';
 import { runStickTest } from './run';
-import type { FromData, SelfTestResult } from '../worker/protocol';
+import { startDataClient } from '../client/start';
+import type { DataClient } from '../client/data-client';
+import type { SelfTestResult } from '../worker/protocol';
 
 // Placeholder: deletable without touching src/platform, src/host or the native module.
 export function DebugScreen() {
@@ -23,38 +24,38 @@ export function DebugScreen() {
     setSelfTestOk(failed.length === 0); setBusy(false);
     setStatus(failed.length ? `self-test FAILED: ${failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ')}` : `self-test passed (${r.length})`);
   };
-  // C1 proof: the data worker runs the self-tests, then starts the sync worker nested and has it run them too.
-  // One run at a time; an error, a dead worker or 5 minutes of silence ends the run (busy never sticks), and a
-  // worker that errored is replaced on the next run.
-  const dataWorker = useRef<Worker | null>(null);
+  // One data worker for the screen (started on first use). If it dies, the next press starts a new one (C3 brings the
+  // real supervisor).
+  const clientRef = useRef<DataClient | null>(null);
+  const client = () => (clientRef.current ??= startDataClient());
+  const dropClient = () => { try { clientRef.current?.close(); } catch { /* gone */ } clientRef.current = null; };
+  // Worker proofs (C1): the data worker runs the self-tests, then a nested sync worker does; or the cancel test.
+  // One run at a time; an error, a dead worker or 5 minutes of silence ends the run (busy never sticks).
   const viaWorker = (cmd: 'selftest' | 'cancel-test', expect: number) => {
     setBusy(true); setStatus(`worker ${cmd}...`);
-    const w = (dataWorker.current ??= new Worker('../worker/data-worker', { nativeModules: true }));
+    const c = client();
     const lines: string[] = []; let over = false;
-    const finish = (dropWorker: boolean) => {
-      over = true; clearTimeout(timer); setBusy(false);
-      if (dropWorker) { try { w.terminate(); } catch { /* already gone */ } if (dataWorker.current === w) dataWorker.current = null; }
-    };
+    const finish = (dropWorker: boolean) => { over = true; clearTimeout(timer); off(); setBusy(false); if (dropWorker) dropClient(); };
     const add = (line: string, last = false) => {
       if (over) return;   // a late reply from a run that already ended
       lines.push(line); console.log('WORKERTEST ' + line); setStatus(lines.join(' | '));
       if (last || lines.length >= expect) finish(false);
     };
     const timer = setTimeout(() => { if (!over) { add('FAILED no answer in 5 min', true); finish(true); } }, 5 * 60_000);
-    w.onmessage = (e: { data: FromData }) => {
-      if (e.data.t !== 'ctl' || e.data.reply.type !== 'debug-proof') return;
-      const d = e.data.reply.reply;
+    const off = c.onControl((r) => {
+      if (r.type !== 'debug-proof') return;
+      const d = r.reply;
       if ('error' in d) return add(`FAILED ${d.error}`, true);
       if ('cancel' in d) return add(`cancel ${d.cancel.ok ? 'ok' : 'FAILED'}: ${d.cancel.detail}`);
-      const r: SelfTestResult[] = d.results; const failed = r.filter((x) => !x.ok);
-      add(`${d.runtime} ${r.length - failed.length}/${r.length}${failed.length ? ': ' + failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ') : ''}`);
-    };
-    w.onerror = (e: unknown) => { add(`FAILED data worker: ${String((e as { message?: string }).message ?? e)}`, true); finish(true); };
-    w.postMessage({ t: 'ctl', msg: { type: 'debug-proof', cmd } });
+      const res: SelfTestResult[] = d.results; const failed = res.filter((x) => !x.ok);
+      add(`${d.runtime} ${res.length - failed.length}/${res.length}${failed.length ? ': ' + failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ') : ''}`);
+    });
+    c.control({ type: 'debug-proof', cmd });
   };
   const sync = async () => {
     setBusy(true);
-    try { await runStickTest(setStatus); } catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); }
+    try { await runStickTest(client(), setStatus); }
+    catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); if ((e as { retryable?: boolean }).retryable) dropClient(); }
     setBusy(false);
   };
   const button = (label: string, onPress: () => void, enabled: boolean, first = false) => (
