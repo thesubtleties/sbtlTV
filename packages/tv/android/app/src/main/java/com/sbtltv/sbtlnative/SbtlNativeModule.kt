@@ -1,5 +1,7 @@
 package com.sbtltv.sbtlnative
 
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.os.Debug
 import android.os.StatFs
 import android.util.Base64
@@ -20,7 +22,20 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
 
   // React Native calls this when the runtime that owns this instance is torn down (a worker terminated, a reload):
   // that runtime's downloads stop (partial files deleted) and its text readers close. Other runtimes are untouched.
-  override fun invalidate() { life.cancel(); super.invalidate() }
+  override fun invalidate() {
+    life.cancel()
+    try { ctx.applicationContext.unregisterComponentCallbacks(trimCallbacks) } catch (e: Exception) { /* never registered */ }
+    super.invalidate()
+  }
+
+  // Android's low-memory signal, passed to this runtime as the onTrimMemory event (the UI forwards it to the data
+  // worker). Registered per instance and removed when the runtime goes away.
+  private val trimCallbacks = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) { if (TrimLevels.forward(level)) emitOnTrimMemory(level.toDouble()) }
+    override fun onConfigurationChanged(newConfig: Configuration) {}
+    @Deprecated("deprecated in API 34") override fun onLowMemory() {}
+  }
+  init { ctx.applicationContext.registerComponentCallbacks(trimCallbacks) }
 
   override fun dirs(): WritableMap = Arguments.createMap().apply {
     putString("document", ctx.filesDir.absolutePath); putString("cache", ctx.cacheDir.absolutePath)

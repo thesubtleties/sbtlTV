@@ -1,6 +1,6 @@
 // The sbtl-native TurboModule (Kotlin: android/app/src/main/java/com/sbtltv/sbtlnative/SbtlNativeModule.kt).
 // Codegen reads this file: object types stay inline, nulls are encoded ('' / done flags) and adapted in src/native.
-import type { TurboModule } from 'react-native';
+import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
 
 // A method returning void runs ASYNCHRONOUSLY in a TurboModule (fire-and-forget on the native module queue): the
@@ -26,6 +26,8 @@ export interface Spec extends TurboModule {
   fetchText(url: string, maxBytes: number): Promise<{ status: number; statusText: string; location: string; text: string }>;
   gunzipFile(src: string, dest: string, maxBytes: number): Promise<void>;
   sha256File(path: string): Promise<string>;
+  // Android's low-memory signal (onTrimMemory level; only the levels TrimLevels.kt forwards).
+  readonly onTrimMemory: CodegenTypes.EventEmitter<number>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('SbtlNative');
