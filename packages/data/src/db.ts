@@ -9,6 +9,9 @@ export interface OpenOptions {
   // false: never replace the file, fail instead. Only one role may, or it could replace
   // the file under another that has it open.
   recover?: boolean;
+  // A later writer in the same run (the TV's on-demand workers): the first writer already ran the quick check (a full
+  // read of a file of hundreds of MB) and the migrations, so only the migrations' cheap version check runs.
+  skipCheck?: boolean;
   // How long a statement waits for a lock held by another connection. Writers
   // on the two sync lanes wait for each other's transactions (a guide replace on a
   // very large guide commits in tens of seconds); readers under WAL rarely wait at all.
@@ -86,7 +89,7 @@ export function openDatabase(platform: Platform, path: string, opts: OpenOptions
   const recover = opts.recover ?? true;
   if (recover) removeOldCopies(platform, path);
 
-  let db = openHealthy(platform, path, opts);
+  let db = opts.skipCheck ? tryOpen(platform, path, opts) : openHealthy(platform, path, opts);
   if (!db) {
     if (!recover) throw new Error('data file failed its integrity check');
     if (platform.files.exists(path)) {

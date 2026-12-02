@@ -47,7 +47,8 @@ export function createSyncRunner(d: SyncRunnerDeps): { handle(m: ToSync): void }
           init = m; sources = m.sources; settings = m.settings;
           d.applySettings(settings);
           try {
-            db = openDatabase(d.platform, m.dbPath, { readOnly: false, busyTimeoutMs: 120_000, recover: false, log: (msg) => log('data', msg) });
+            // The data worker's first writer checked and migrated the file at start; this one only opens it.
+            db = openDatabase(d.platform, m.dbPath, { readOnly: false, busyTimeoutMs: 120_000, recover: false, skipCheck: true, log: (msg) => log('data', msg) });
           } catch (e) {
             d.post({ type: 'fatal', error: `sync worker could not open the data file: ${errorText(e)}` });
             return;

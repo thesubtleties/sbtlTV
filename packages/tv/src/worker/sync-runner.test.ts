@@ -89,6 +89,21 @@ describe('sync worker runner', () => {
     expect(JSON.stringify(s.out)).not.toContain('sekrit-pw');
   });
 
+  it("opening skips the file check (the data worker's first writer did it at start)", () => {
+    const s = setup();
+    let checks = 0;
+    const base = nodePlatform();
+    const counting = { ...base, openDb: (path: string, o: never) => {
+      const db = base.openDb(path, o);
+      return new Proxy(db as object, { get(t, k) { const v = Reflect.get(t, k); if (k === 'prepare') return (sql: string) => { if (/quick_check/.test(sql)) checks++; return (v as (q: string) => unknown).call(t, sql); }; return typeof v === 'function' ? v.bind(t) : v; } });
+    } } as typeof base;
+    const r = createSyncRunner({ platform: counting, mkdirs: () => {}, post: () => {}, exit: () => {}, applySettings: () => {} });
+    r.handle({ type: 'init', ...s.init() });
+    expect(checks).toBe(0);
+    openDatabase(counting, s.dbPath, { readOnly: false }).close();   // a first writer still checks
+    expect(checks).toBe(1);
+  });
+
   it('settings messages are applied; shutdown closes the writer and exits', () => {
     const s = setup();
     s.r.handle({ type: 'init', ...s.init() });
