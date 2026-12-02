@@ -24,3 +24,25 @@ index 6a559ed..f976c94 100644
  
        // Install Expo's JSI against the WORKER runtime + WORKER executor. Expo's own
        // install path hardwires the HOST catalystInstance, so we drive the version's
+diff --git a/node_modules/@ammarahmed/react-native-workers/cli/index.js b/node_modules/@ammarahmed/react-native-workers/cli/index.js
+index a2f9a46..127783f 100755
+--- a/node_modules/@ammarahmed/react-native-workers/cli/index.js
++++ b/node_modules/@ammarahmed/react-native-workers/cli/index.js
+@@ -664,13 +664,11 @@ async function main() {
+   const outDir = path.resolve(args.out);
+ 
+   // 1. Gather worker entries: journal first, discovery fallback.
++  // sbtlTV patch: the journal only records workers seen while compiling the MAIN bundle, so a worker started from
++  // inside another worker (nested) is missing whenever a journal exists. Always add the discovery scan's entries.
+   let entries = readJournal(projectRoot);
+-  if (entries.length === 0) {
+-    console.error(
+-      'rn-workers-bundle: journal empty or stale — running discovery scan.'
+-    );
+-    entries = discoverEntries(projectRoot, args.entryFile);
+-  }
++  const seen = new Set(entries.map((e) => e.id));
++  for (const e of discoverEntries(projectRoot, args.entryFile)) if (!seen.has(e.id)) { seen.add(e.id); entries.push(e); }
+ 
+   if (entries.length === 0) {
+     console.error(
