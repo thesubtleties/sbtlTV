@@ -111,3 +111,14 @@ test('exec runs the SQL on the connection', () => {
   new OpDb(plainDb({ rows: [] }, { executeSync: (s: string) => { ran.push(s); return { rows: [] }; } }) as never).exec('create table t(a)');
   expect(ran).toEqual(['create table t(a)']);
 });
+
+test('close records how many statements the native close found still open (the zombie detector; 0 expected)', async () => {
+  const { closeReport } = await import('./op-db');
+  const before = { ...closeReport };
+  const clean = { prepareStatement: () => ({ bindSync: () => {}, finalize: () => {}, executeSync: () => ({ rows: [], rowsAffected: 0 }) }), executeSync: () => ({ rows: [] }), close: () => 0 };
+  new OpDb(clean as never).close();
+  const leaky = { ...clean, close: () => 2 };
+  new OpDb(leaky as never).close();
+  expect(closeReport.closes - before.closes).toBe(2);
+  expect(closeReport.leftOpen - before.leftOpen).toBe(2);
+});

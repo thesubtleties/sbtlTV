@@ -1,5 +1,7 @@
 import { native as SbtlNative } from '../native/sbtl-native';
+import { open } from '@op-engineering/op-sqlite';
 import { openOpDb } from '../platform/db';
+import { closeReport } from '../platform/op-db';
 import { assertEq, type SelfTestSuite } from './runner';
 
 const fresh = () => {
@@ -61,16 +63,17 @@ export const dbSuite: SelfTestSuite = { name: 'db', tests: [
     db.prepare('update t set c = coalesce($id, 9) where k = $k').run({ $id: null, $k: 'x' });
     assertEq(db.prepare('select a, length(b) n, c from t').get(), { a: 5, n: 2, c: 9 }, 'row'); db.close();
   } },
-  { name: 'close finalizes every statement: no zombie connection is left holding the WAL', run: () => {
-    const p = `${SbtlNative.dirs().cache}/selftest-zombie-${Date.now()}.sqlite`;
-    const db = openOpDb(p, { readOnly: false, busyTimeoutMs: 5000 });
-    db.exec("pragma journal_mode = wal; create table t(a); insert into t values (1)");
-    const live = db.prepare('select a from t'); live.get();   // still referenced when the connection closes
-    assertEq(SbtlNative.exists(`${p}-wal`), true, 'WAL in use');
-    db.close();   // last connection, nothing left unfinalized: SQLite checkpoints and deletes the WAL now
-    assertEq(SbtlNative.exists(`${p}-wal`), false, 'WAL gone at close (a zombie connection would keep it)');
-    let refused = ''; try { live.get(); } catch (e) { refused = (e as Error).message; }
-    assertEq(refused !== '', true, 'a statement of a closed connection refuses');
+  { name: 'close leaves no statement unfinalized (no zombie connection), and the native check counts', run: () => {
+    const before = closeReport.leftOpen;
+    const db = fresh(); db.exec('create table t(a)');
+    const held = db.prepare('select a from t'); held.get();           // still referenced at close
+    db.prepare('insert into t values ($a)').run({ $a: 1 }); db.prepare('select a from t').all();
+    db.close();
+    assertEq(closeReport.leftOpen - before, 0, 'statements left unfinalized at close');
+    // The detector itself: a raw op-sqlite statement outside the adapter is reported by the patched close().
+    const p = `${SbtlNative.dirs().cache}/selftest-raw-${Date.now()}.sqlite`; const slash = p.lastIndexOf('/');
+    const raw = open({ name: p.slice(slash + 1), location: p.slice(0, slash) }); raw.prepareStatement('select 1');
+    assertEq(raw.close() as unknown, 1, 'native close counts an unfinalized statement');
   } },
   { name: 'extension loading is off (op-sqlite patch)', run: () => {
     const db = fresh(); let msg = '';

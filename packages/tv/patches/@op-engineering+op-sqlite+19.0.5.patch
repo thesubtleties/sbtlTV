@@ -12,6 +12,26 @@ index 88da179..24d0b8b 100644
  #endif
  
  #ifdef OP_SQLITE_USE_SQLITE_VEC
+diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp
+index 35d316c..8030581 100644
+--- a/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp
++++ b/node_modules/@op-engineering/op-sqlite/cpp/OPDatabase.cpp
+@@ -369,8 +369,15 @@ void OPDatabase::create_jsi_functions(jsi::Runtime &rt,
+     opsqlite_libsql_close(db);
+     db = {};
+ #else
++    // sbtlTV patch: report how many statements were still unfinalized. With any left, sqlite3_close_v2 keeps the
++    // connection alive as a zombie that later deletes the -wal/-shm by name; the caller treats > 0 as a bug.
++    int pending = 0;
++    if (db != nullptr) {
++      for (sqlite3_stmt *s = sqlite3_next_stmt(db, nullptr); s != nullptr; s = sqlite3_next_stmt(db, s)) pending++;
++    }
+     opsqlite_close(db);
+     db = nullptr;
++    return jsi::Value(pending);
+ #endif
+ 
+     return {};
 diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp
 index ab39ee4..d10e73f 100644
 --- a/node_modules/@op-engineering/op-sqlite/cpp/OPPreparedStatementHostObject.cpp

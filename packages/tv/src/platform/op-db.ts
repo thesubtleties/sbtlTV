@@ -10,6 +10,11 @@ type Result = ReturnType<PreparedStatement['executeSync']> & { metadata?: { name
 // (IN lists of varying length) come and go through the cap.
 export const STATEMENT_CACHE_MAX = 128;
 
+// What closes left behind: the patched native close() returns how many statements were still unfinalized (each one
+// would make sqlite3_close_v2 leave a zombie connection). Always 0 unless a statement escaped the cache; the device
+// self-tests check it. Not thrown: closes run inside the data layer's recovery paths.
+export const closeReport = { closes: 0, leftOpen: 0 };
+
 // The Db contract over op-sqlite (JSI; it installs into whichever runtime opens it, a worker's included in PR C).
 // - all(): db.executeSync, which builds plain JS rows natively and finalizes its statement on return (no host-object
 //   rows, no copy in JS: lists are the big results).
@@ -77,7 +82,9 @@ export class OpDb implements Db {
   close(): void {
     for (const st of this.cache.values()) finalize(st);
     this.cache.clear(); this.closed = true;
-    this.db.close();
+    const left = this.db.close() as unknown;
+    closeReport.closes++;
+    if (typeof left === 'number' && left > 0) { closeReport.leftOpen += left; console.warn(`op-sqlite close left ${left} statements unfinalized`); }
   }
 }
 
