@@ -344,6 +344,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       case 'lifecycle': setBackground(m.state === 'background'); if (m.state === 'active' && lowMemoryUntil > 0) endLowMemory(); break;
       case 'trim': onLowMemory(m.level); break;
       case 'debug-job': debugJob(m.job, m.tag); break;
+      // terminate() fires no exit callback (react-native-workers), so the crash path runs here.
+      case 'debug-kill': if (links[m.lane]) { log('data', `debug: killing the ${m.lane} worker`); onWorkerExit(m.lane, 'killed (debug)'); } break;
       case 'debug-counts': {
         const counts: Record<string, number> = {};
         for (const [k, sql] of Object.entries(COUNTS)) counts[k] = (read!.prepare(sql).get() as { c: number }).c;

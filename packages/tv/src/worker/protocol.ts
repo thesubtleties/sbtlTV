@@ -18,6 +18,7 @@ export type TvControl =
   // Debug screen only (stick test, proofs): run one job and say when it ended; row counts; worker proofs.
   | { type: 'debug-job'; job: SyncJob; tag: number }
   | { type: 'debug-counts'; tag: number }
+  | { type: 'debug-kill'; lane: 'sync' | 'quick' }   // stick test: kill a lane's worker as a crash would
   | { type: 'debug-proof'; cmd: 'selftest' | 'cancel-test' };
 export type ToData = { t: 'req'; req: DataRequest } | { t: 'ctl'; msg: TvControl };
 

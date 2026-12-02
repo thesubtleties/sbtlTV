@@ -462,4 +462,15 @@ describe('coordinator', () => {
       expect(s.of('sync')).toHaveLength(1);
     });
   });
+
+  it('debug-kill kills a lane worker as a crash would (stick test): stage failed, back after the backoff', () => {
+    const s = setup(); s.init();
+    s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+    const l = s.of('sync')[0]; l.send({ type: 'ready' });
+    s.c.handle({ t: 'ctl', msg: { type: 'debug-kill', lane: 'sync' } });
+    expect(l.terminated).toBe(true);
+    expect(failedStage(s.out)).toBe(true);
+    s.timers.tick(1000);
+    expect(s.of('sync')).toHaveLength(2);
+  });
 });
