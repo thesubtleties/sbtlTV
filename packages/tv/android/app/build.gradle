@@ -108,6 +108,9 @@ android {
             signingConfig signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            // Stick-test builds (debug screen) are a separate app, so they never install over the real one or leave
+            // their test logins under it.
+            if (System.getenv("SBTL_DEBUG_SCREEN") == "1") applicationIdSuffix ".stick"
         }
     }
 }
@@ -134,4 +137,20 @@ apply from: new File(["node", "--print", "require.resolve('@ammarahmed/react-nat
 // would reuse a debug-screen bundle as "up to date" for a plain release.
 tasks.matching { it.name.startsWith("createBundle") && it.name.endsWith("JsAndAssets") }.configureEach {
     inputs.property("sbtlDebugScreen", System.getenv("SBTL_DEBUG_SCREEN") ?: "")
+}
+
+// A plain release must not carry the debug screen: it trusts a localhost handoff for test logins. Checked on the
+// built JS and worker bundles (Hermes bytecode keeps strings readable), so no build path can slip it in.
+def debugOnlyStrings = ["127.0.0.1:8765", "sbtl-test-sources", "sbtlTV stick test"]
+tasks.matching { it.name == "createBundleReleaseJsAndAssets" || it.name == "bundleReleaseWorkerJs" }.configureEach { t ->
+    t.doLast {
+        if (System.getenv("SBTL_DEBUG_SCREEN") == "1") return
+        t.outputs.files.files.each { out ->
+            (out.isDirectory() ? fileTree(out).files : [out]).findAll { it.isFile() && !it.name.endsWith(".map") }.each { f ->
+                def text = new String(f.bytes, "ISO-8859-1")
+                def hit = debugOnlyStrings.find { text.contains(it) }
+                if (hit) throw new GradleException("plain release bundle ${f.name} contains debug-only '${hit}' (SBTL_DEBUG_SCREEN gate)")
+            }
+        }
+    }
 }
