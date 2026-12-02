@@ -60,6 +60,52 @@ index ab39ee4..d10e73f 100644
    if (name == "bind") {
      return HFN(this) {
        throw_if_closed("bind");
+diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.cpp b/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.cpp
+index 62ae476..084bb99 100644
+--- a/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.cpp
++++ b/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.cpp
+@@ -12,6 +12,11 @@ WorkerThread::WorkerThread() : thread(&WorkerThread::do_work, this) {
+ WorkerThread::~WorkerThread() { shutdown(); }
+ 
+ void WorkerThread::shutdown() {
++  // sbtlTV patch: already stopped and joined -> nothing to do, and the id check below would compare against a
++  // dead thread's id that a new thread may now carry.
++  if (joined.load()) {
++    return;
++  }
+   // Checked before call_once: on the worker thread it could otherwise block on
+   // another caller's join of this very thread.
+   if (std::this_thread::get_id() == thread_id) {
+@@ -29,6 +34,7 @@ void WorkerThread::shutdown() {
+     }
+     work_pending.notify_one();
+     thread.join();
++    joined.store(true);
+   });
+ }
+ 
+diff --git a/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.hpp b/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.hpp
+index 4321b7c..e2a33df 100644
+--- a/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.hpp
++++ b/node_modules/@op-engineering/op-sqlite/cpp/OPWorkerThread.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <atomic>
+ 
+ #include <condition_variable>
+ #include <functional>
+@@ -61,6 +62,11 @@ private:
+ 
+   std::once_flag shutdown_once;
+ 
++  // sbtlTV patch: set once the thread has been joined. After that its id may belong to a new thread (pthread ids
++  // are reused), and Hermes runs host-object finalizers on a thread of its own, so a later destructor there would
++  // otherwise "see" itself as the worker and throw out of a destructor (abort).
++  std::atomic<bool> joined{false};
++
+   // Declared last so it starts only once everything above is constructed. If
+   // it fails to start, nothing else needs cleaning up.
+   std::thread thread;
 diff --git a/node_modules/@op-engineering/op-sqlite/lib/module/functions.js b/node_modules/@op-engineering/op-sqlite/lib/module/functions.js
 index db751df..e5c679c 100644
 --- a/node_modules/@op-engineering/op-sqlite/lib/module/functions.js

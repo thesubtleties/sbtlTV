@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import { Worker } from '@ammarahmed/react-native-workers';
 import { runSelfTests } from '../selftest/runner';
 import { dbSuite } from '../selftest/db.selftest';
 import { filesSuite } from '../selftest/files.selftest';
 import { netSuite } from '../selftest/net.selftest';
 import { runStickTest } from './run';
+import type { ProofReply, SelfTestResult } from '../worker/protocol';
 
 // Placeholder: deletable without touching src/platform, src/host or the native module.
 export function DebugScreen() {
@@ -21,6 +23,34 @@ export function DebugScreen() {
     setSelfTestOk(failed.length === 0); setBusy(false);
     setStatus(failed.length ? `self-test FAILED: ${failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ')}` : `self-test passed (${r.length})`);
   };
+  // C1 proof: the data worker runs the self-tests, then starts the sync worker nested and has it run them too.
+  // One run at a time; an error, a dead worker or 5 minutes of silence ends the run (busy never sticks), and a
+  // worker that errored is replaced on the next run.
+  const dataWorker = useRef<Worker | null>(null);
+  const viaWorker = (cmd: 'selftest' | 'cancel-test', expect: number) => {
+    setBusy(true); setStatus(`worker ${cmd}...`);
+    const w = (dataWorker.current ??= new Worker('../worker/data-worker', { nativeModules: true }));
+    const lines: string[] = []; let over = false;
+    const finish = (dropWorker: boolean) => {
+      over = true; clearTimeout(timer); setBusy(false);
+      if (dropWorker) { try { w.terminate(); } catch { /* already gone */ } if (dataWorker.current === w) dataWorker.current = null; }
+    };
+    const add = (line: string, last = false) => {
+      if (over) return;   // a late reply from a run that already ended
+      lines.push(line); console.log('WORKERTEST ' + line); setStatus(lines.join(' | '));
+      if (last || lines.length >= expect) finish(false);
+    };
+    const timer = setTimeout(() => { if (!over) { add('FAILED no answer in 5 min', true); finish(true); } }, 5 * 60_000);
+    w.onmessage = (e: { data: ProofReply }) => {
+      const d = e.data;
+      if ('error' in d) return add(`FAILED ${d.error}`, true);
+      if ('cancel' in d) return add(`cancel ${d.cancel.ok ? 'ok' : 'FAILED'}: ${d.cancel.detail}`);
+      const r: SelfTestResult[] = d.results; const failed = r.filter((x) => !x.ok);
+      add(`${d.runtime} ${r.length - failed.length}/${r.length}${failed.length ? ': ' + failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ') : ''}`);
+    };
+    w.onerror = (e: unknown) => { add(`FAILED data worker: ${String((e as { message?: string }).message ?? e)}`, true); finish(true); };
+    w.postMessage({ cmd });
+  };
   const sync = async () => {
     setBusy(true);
     try { await runStickTest(setStatus); } catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); }
@@ -35,7 +65,7 @@ export function DebugScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: '#000', padding: 40 }}>
       <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 20 }}>sbtlTV stick test</Text>
-      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}</View>
+      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}{button('Worker self-test', () => viaWorker('selftest', 2), true)}{button('Worker cancel test', () => viaWorker('cancel-test', 1), true)}</View>
       <Text style={{ color: '#fff', fontSize: 18 }}>{status}</Text>
       <Text style={{ color: '#666', fontSize: 14, marginTop: 20 }}>frame {frame}</Text>
     </View>

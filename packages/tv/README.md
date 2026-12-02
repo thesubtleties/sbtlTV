@@ -6,12 +6,23 @@
 npm ci --ignore-scripts && npm run patch
 ```
 
-`npm run patch` applies `patches/@op-engineering+op-sqlite+19.0.5.patch` (finalize on close, extension loading off) and
-fails if it doesn't apply cleanly. Without it the app fails loudly at the first database close.
+`npm run patch` applies the patches in `patches/` and fails if one doesn't apply cleanly:
+- op-sqlite: finalize on close, extension loading off, no shutdown check after a worker thread was joined (that check
+  aborted the app when Hermes finalized a closed database on a thread with a reused id).
+- react-native-workers: compiles on Expo SDK 58, never installs Expo into workers, bundles nested workers.
 After reinstalling, delete `node_modules/@op-engineering/op-sqlite/android/{.cxx,build}` if a build complains about a
 stale CMake fingerprint.
 
 Tests: `npx vitest run`, `npx tsc --noEmit`, `cd android && ./gradlew :app:testDebugUnitTest`.
+
+## Workers
+
+- Entries live in `src/worker/`: `data-worker.ts` starts `sync-worker.ts` itself (nested). Each imports `./prelude`
+  first (WHATWG `URL`, and a `fetch` that only `guardedFetch` can use: GET, one hop, `redirect: 'manual'`).
+- Nothing in a worker graph imports `expo*`.
+- Release builds bundle each worker into the APK (`worker-bundles.gradle`); debug builds get them from Metro.
+- `@ammarahmed/react-native-workers` is pinned exactly. After any upgrade of it, React Native or op-sqlite, run the
+  debug screen's Worker self-test and Worker cancel test on the stick.
 
 ---
 

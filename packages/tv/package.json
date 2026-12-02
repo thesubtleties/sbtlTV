@@ -10,12 +10,14 @@
     "patch": "patch-package --error-on-fail --error-on-warn"
   },
   "dependencies": {
+    "@ammarahmed/react-native-workers": "1.0.0-alpha.5",
     "@op-engineering/op-sqlite": "19.0.5",
     "expo": "58.1.0",
     "expo-asset": "~58.0.21",
     "react": "19.3.0",
     "react-native": "npm:react-native-tvos@0.88.1-0",
-    "react-native-safe-area-context": "^5.5.2"
+    "react-native-safe-area-context": "^5.5.2",
+    "whatwg-url-minimum": "0.2.0"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

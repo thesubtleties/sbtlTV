@@ -126,3 +126,6 @@ dependencies {
         implementation jscFlavor
     }
 }
+
+// react-native-workers: release builds bundle each worker file into the APK (debug: Metro serves them).
+apply from: new File(["node", "--print", "require.resolve('@ammarahmed/react-native-workers/package.json')"].execute(null, rootDir).text.trim(), "../android/worker-bundles.gradle")

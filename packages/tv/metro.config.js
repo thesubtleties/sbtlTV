@@ -14,4 +14,5 @@ config.resolver.resolveRequest = (context, name, platform) => {
   }
   return context.resolveRequest(context, name, platform);
 };
-module.exports = config;
+// react-native-workers: each worker file is bundled as its own graph.
+module.exports = require('@ammarahmed/react-native-workers/metro').withWorkers(config);
