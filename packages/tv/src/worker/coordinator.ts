@@ -312,9 +312,9 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   }
 
   // A debug job that joined an equal job already queued or running (the scheduler's, say) is answered when that one ends.
-  function debugJob(job: SyncJob, tag: number): void {
+  function debugJob(job: SyncJob, tag: number, manual: boolean): void {
     const tagJob = (j: SyncJob) => tags.set(j, [...(tags.get(j) ?? []), tag]);
-    if (enqueue(job)) { tagJob(job); return; }
+    if (enqueue(job, { manual })) { tagJob(job); return; }
     const key = jobKey(job);
     const same = key === null ? undefined : lanes.pending(laneFor(job)).find((j) => jobKey(j) === key);
     if (same) tagJob(same); else ctl({ type: 'debug-job-done', tag });
@@ -343,7 +343,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       case 'shutdown': shutdown(); break;
       case 'lifecycle': setBackground(m.state === 'background'); if (m.state === 'active' && lowMemoryUntil > 0) endLowMemory(); break;
       case 'trim': onLowMemory(m.level); break;
-      case 'debug-job': debugJob(m.job, m.tag); break;
+      case 'debug-job': debugJob(m.job, m.tag, m.manual === true); break;
       // terminate() fires no exit callback (react-native-workers), so the crash path runs here.
       case 'debug-kill': if (links[m.lane]) { log('data', `debug: killing the ${m.lane} worker`); onWorkerExit(m.lane, 'killed (debug)'); } break;
       case 'debug-counts': {
