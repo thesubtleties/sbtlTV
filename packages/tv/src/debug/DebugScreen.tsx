@@ -6,7 +6,7 @@ import { dbSuite } from '../selftest/db.selftest';
 import { filesSuite } from '../selftest/files.selftest';
 import { netSuite } from '../selftest/net.selftest';
 import { runStickTest } from './run';
-import type { ProofReply, SelfTestResult } from '../worker/protocol';
+import type { FromData, SelfTestResult } from '../worker/protocol';
 
 // Placeholder: deletable without touching src/platform, src/host or the native module.
 export function DebugScreen() {
@@ -41,15 +41,16 @@ export function DebugScreen() {
       if (last || lines.length >= expect) finish(false);
     };
     const timer = setTimeout(() => { if (!over) { add('FAILED no answer in 5 min', true); finish(true); } }, 5 * 60_000);
-    w.onmessage = (e: { data: ProofReply }) => {
-      const d = e.data;
+    w.onmessage = (e: { data: FromData }) => {
+      if (e.data.t !== 'ctl' || e.data.reply.type !== 'debug-proof') return;
+      const d = e.data.reply.reply;
       if ('error' in d) return add(`FAILED ${d.error}`, true);
       if ('cancel' in d) return add(`cancel ${d.cancel.ok ? 'ok' : 'FAILED'}: ${d.cancel.detail}`);
       const r: SelfTestResult[] = d.results; const failed = r.filter((x) => !x.ok);
       add(`${d.runtime} ${r.length - failed.length}/${r.length}${failed.length ? ': ' + failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ') : ''}`);
     };
     w.onerror = (e: unknown) => { add(`FAILED data worker: ${String((e as { message?: string }).message ?? e)}`, true); finish(true); };
-    w.postMessage({ cmd });
+    w.postMessage({ t: 'ctl', msg: { type: 'debug-proof', cmd } });
   };
   const sync = async () => {
     setBusy(true);

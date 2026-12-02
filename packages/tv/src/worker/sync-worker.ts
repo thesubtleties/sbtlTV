@@ -7,13 +7,14 @@ import { dbSuite } from '../selftest/db.selftest';
 import { filesSuite } from '../selftest/files.selftest';
 import { netSuite } from '../selftest/net.selftest';
 import { startCancelProbe, workerSuite } from '../selftest/worker.selftest';
-import type { ProbeReply, ProofReply, ProofRequest } from './protocol';
+import type { FromSync, ToSync } from './protocol';
 
-declare const self: { onmessage: ((e: { data: ProofRequest }) => void) | null; postMessage(v: ProofReply | ProbeReply): void };
+declare const self: { onmessage: ((e: { data: ToSync }) => void) | null; postMessage(v: FromSync): void };
 self.onmessage = async (e) => {
   try {
-    if (e.data.cmd === 'selftest') self.postMessage({ runtime: 'sync', results: await runSelfTests([dbSuite, filesSuite, netSuite, workerSuite]) });
+    if (e.data.type !== 'debug-proof') return;
+    if (e.data.cmd === 'selftest') self.postMessage({ type: 'debug-proof', reply: { runtime: 'sync', results: await runSelfTests([dbSuite, filesSuite, netSuite, workerSuite]) } });
     // Starts a large download and reports the .part path once bytes land; the data worker then terminates us.
-    if (e.data.cmd === 'cancel-test') self.postMessage({ probe: await startCancelProbe() });
-  } catch (err) { self.postMessage({ error: err instanceof Error ? err.message : String(err) }); }
+    if (e.data.cmd === 'cancel-test') self.postMessage({ type: 'probe', part: await startCancelProbe() });
+  } catch (err) { self.postMessage({ type: 'debug-proof', reply: { error: err instanceof Error ? err.message : String(err) } }); }
 };
