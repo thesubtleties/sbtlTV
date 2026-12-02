@@ -166,7 +166,7 @@ describe('coordinator', () => {
     expect(jobsOf(s.links[1].posts)).toEqual(['channels']);
   });
 
-  it("a worker's fatal error fails its job and drops that worker; the next job starts a new one", () => {
+  it("a worker's fatal error fails its job and drops that worker; a new one comes after the backoff", () => {
     const s = setup(); s.init();
     s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
     s.links[0].send({ type: 'ready' });
@@ -174,6 +174,8 @@ describe('coordinator', () => {
     expect(s.links[0].terminated).toBe(true);
     expect(failedStage(s.out)).toBe(true);
     s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+    expect(s.of('sync')).toHaveLength(1);
+    s.timers.tick(1000);
     expect(s.of('sync')).toHaveLength(2);
   });
 
@@ -324,6 +326,42 @@ describe('coordinator', () => {
       b.of('sync')[0].send({ type: 'ready' });
       const c = setup({ root: a.root }); c.init();
       expect(parkedEvents(c.out)).toHaveLength(0);
+    });
+  });
+
+  describe('restart backoff', () => {
+    // A worker that dies with work left: started again after 1 s, 2 s, 4 s ... at most 30 s; ready resets it.
+    const dieRunning = (s: ReturnType<typeof setup>, lane: LaneName = 'sync') => { const l = s.of(lane).at(-1)!; l.exit('crashed'); };
+    it('a dead lane with work comes back after 1, 2, 4 ... s, capped at 30 s, and a ready worker resets it', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });   // never ready: dies before it can run anything
+      const delays: number[] = [];
+      for (let i = 0; i < 7; i++) {
+        const before = s.of('sync').length; dieRunning(s);
+        let waited = 0; while (s.of('sync').length === before && waited < 60_000) { s.timers.tick(500); waited += 500; }
+        delays.push(waited);
+      }
+      expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+      s.of('sync').at(-1)!.send({ type: 'ready' });
+      const before = s.of('sync').length; dieRunning(s);
+      s.timers.tick(999); expect(s.of('sync')).toHaveLength(before);
+      s.timers.tick(1); expect(s.of('sync')).toHaveLength(before + 1);
+    });
+    it('a lane with nothing to do is not restarted; a new job during the backoff waits for it', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      const l = s.of('sync')[0]; l.send({ type: 'ready' }); l.send({ type: 'job-finished' });
+      l.exit('crashed');   // idle, nothing queued
+      s.timers.tick(60_000);
+      expect(s.of('sync')).toHaveLength(1);
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+      expect(s.of('sync')).toHaveLength(2);   // no backoff owed: started at once
+      s.of('sync')[1].exit('crashed');        // dies with vod queued
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      expect(s.of('sync')).toHaveLength(2);   // the new job doesn't jump the backoff
+      s.timers.tick(1999); expect(s.of('sync')).toHaveLength(2);   // second death in a row: 2 s
+      s.timers.tick(1);
+      expect(s.of('sync')).toHaveLength(3);
     });
   });
 });

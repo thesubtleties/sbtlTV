@@ -69,6 +69,9 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   let schedulerTimer: unknown = null;
   const links: Record<LaneName, SyncLink | null> = { sync: null, quick: null };
   const idleTimers: Record<LaneName, unknown> = { sync: null, quick: null };
+  // Restart backoff per lane (desktop's): 1 s, 2 s, 4 s ... 30 s; a worker that gets ready resets it.
+  const restarts: Record<LaneName, number> = { sync: 0, quick: 0 };
+  const restartTimers: Record<LaneName, unknown> = { sync: null, quick: null };
   const inFlight: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
   const tags = new Map<SyncJob, number[]>();
 
@@ -119,7 +122,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   }
 
   function ensureWorker(lane: LaneName): void {
-    if (links[lane] || state !== 'running') return;
+    if (links[lane] || state !== 'running' || restartTimers[lane] !== null) return;   // a dead lane waits out its backoff
     const mine: SyncLink = d.startWorker(lane, (m) => { if (links[lane] === mine) onWorker(lane, m); }, (why) => { if (links[lane] === mine) onWorkerExit(lane, why); });
     links[lane] = mine;
     mine.post({ type: 'init', dbPath, tempDir, tmdbPath, stagingDir: d.dataDir, settings: settings!, sources });
@@ -127,7 +130,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
 
   function onWorker(lane: LaneName, m: FromSync): void {
     switch (m.type) {
-      case 'ready': lanes.setReady(lane); break;
+      case 'ready': restarts[lane] = 0; lanes.setReady(lane); break;
       case 'job-finished': done(lane); break;
       case 'progress': progress(m.progress); break;
       case 'changed': for (const table of m.tables) d.post({ t: 'event', ev: { kind: 'changed', table, sourceId: m.sourceId } }); break;
@@ -143,7 +146,12 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     stopIdleTimer(lane);
     try { dead?.terminate(); } catch { /* already gone */ }
     log('data', `${lane} worker stopped: ${why}`);
-    lanes.crashed(lane);   // reports the job in flight as failed and queues it first again
+    lanes.crashed(lane);   // reports the job in flight as failed and queues it first again (or parks it)
+    restarts[lane]++;
+    if (lanes.pending(lane).length === 0) return;   // nothing to do: the lane's next job starts a worker
+    const delay = Math.min(30_000, 1000 * 2 ** (restarts[lane] - 1));
+    log('data', `${lane} worker restarting in ${delay} ms`);
+    restartTimers[lane] = timers.setTimeout(() => { restartTimers[lane] = null; ensureWorker(lane); }, delay);
   }
 
   function startIdleTimer(lane: LaneName): void {
@@ -169,7 +177,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     if (!read || !settings) return;
     // Logged only when queued: a job already queued or running is not a new sync.
     for (const due of dueJobs(read, sources, settings, now())) { if (enqueue(due.job)) log(due.category, due.message); }
-    // A lane whose worker died keeps its jobs; they get a new worker here at the latest (C2: no restart backoff yet).
+    // A lane with jobs and no worker (none owed a backoff) gets one here at the latest.
     for (const lane of LANES) if (lanes.pending(lane).length > 0) ensureWorker(lane);
   }
 
@@ -221,6 +229,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     if (schedulerTimer !== null) { timers.clearInterval(schedulerTimer); schedulerTimer = null; }
     for (const lane of LANES) {
       stopIdleTimer(lane);
+      if (restartTimers[lane] !== null) { timers.clearTimeout(restartTimers[lane]); restartTimers[lane] = null; }
       const l = links[lane]; links[lane] = null;
       if (l) { l.post({ type: 'shutdown' }); timers.setTimeout(() => { try { l.terminate(); } catch { /* gone */ } }, CLOSE_GRACE_MS); }
     }
