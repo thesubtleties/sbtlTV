@@ -13,4 +13,11 @@ class PoolsTest {
     assertTrue("second call ran while the first was blocked", second.await(2, TimeUnit.SECONDS))
     release.countDown()
   }
+  @Test fun `a file read finishes while every network thread waits`() {
+    val release = CountDownLatch(1); val read = CountDownLatch(1)
+    repeat(Pools.NET_THREADS) { Pools.net.execute { release.await(5, TimeUnit.SECONDS) } }  // 4 VOD lists + quick lane, say
+    Pools.io.execute { read.countDown() }                                                   // a guide chunk
+    assertTrue("io read ran while net was full", read.await(2, TimeUnit.SECONDS))
+    release.countDown()
+  }
 }

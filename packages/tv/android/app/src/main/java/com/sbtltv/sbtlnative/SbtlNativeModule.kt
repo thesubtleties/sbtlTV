@@ -10,9 +10,10 @@ import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ExecutorService
 
 // The TurboModule (spec: packages/tv/specs/NativeSbtlNative.ts). Thin: the logic lives in FileOps, TextReaders,
-// Transfers and Utf8Decoder (JVM-tested). Slow calls run on Pools.io, never on React Native's serial module queue.
+// Transfers and Utf8Decoder (JVM-tested). Slow calls run on Pools.net / Pools.io, never on React Native's serial module queue.
 class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNativeSpec(ctx) {
   override fun getName() = NAME
 
@@ -37,28 +38,28 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
     }
   }
 
-  override fun removeAsync(path: String, promise: Promise) = slow(promise, "ERR_FILE") { FileOps.removeStrict(path); null }
-  override fun rename(from: String, to: String, promise: Promise) = slow(promise, "ERR_FILE") { Transfers.renameFile(from, to); null }
-  override fun openText(path: String, chunkBytes: Double, promise: Promise) = slow(promise, "ERR_FILE") { TextReaders.open(path, chunkBytes.toInt()).toDouble() }
-  override fun readText(id: Double, promise: Promise) = slow(promise, "ERR_FILE") {
+  override fun removeAsync(path: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.removeStrict(path); null }
+  override fun rename(from: String, to: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { Transfers.renameFile(from, to); null }
+  override fun openText(path: String, chunkBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { TextReaders.open(path, chunkBytes.toInt()).toDouble() }
+  override fun readText(id: Double, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") {
     val t = TextReaders.read(id.toInt())
     Arguments.createMap().apply { putString("text", t ?: ""); putBoolean("done", t == null) }
   }
-  override fun closeText(id: Double, promise: Promise) = slow(promise, "ERR_FILE") { TextReaders.close(id.toInt()); null }
-  override fun fetchToFile(url: String, dest: String, maxBytes: Double, decoded: Boolean, promise: Promise) = slow(promise, "ERR_NETWORK") {
+  override fun closeText(id: Double, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { TextReaders.close(id.toInt()); null }
+  override fun fetchToFile(url: String, dest: String, maxBytes: Double, decoded: Boolean, promise: Promise) = slow(Pools.net, promise, "ERR_NETWORK") {
     val r = Transfers.fetchToFile(url, dest, maxBytes.toLong(), decoded)
     Arguments.createMap().apply { putInt("status", r.status); putString("statusText", r.statusText); putString("location", r.location ?: ""); putDouble("bytes", r.bytes.toDouble()) }
   }
-  override fun fetchText(url: String, maxBytes: Double, promise: Promise) = slow(promise, "ERR_NETWORK") {
+  override fun fetchText(url: String, maxBytes: Double, promise: Promise) = slow(Pools.net, promise, "ERR_NETWORK") {
     val r = Transfers.fetchText(url, maxBytes.toLong())
     Arguments.createMap().apply { putInt("status", r.status); putString("statusText", r.statusText); putString("location", r.location ?: ""); putString("text", r.text) }
   }
-  override fun gunzipFile(src: String, dest: String, maxBytes: Double, promise: Promise) = slow(promise, "ERR_GZIP") { Transfers.gunzipFile(src, dest, maxBytes.toLong()); null }
-  override fun sha256File(path: String, promise: Promise) = slow(promise, "ERR_FILE") { Transfers.sha256File(path) }
+  override fun gunzipFile(src: String, dest: String, maxBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_GZIP") { Transfers.gunzipFile(src, dest, maxBytes.toLong()); null }
+  override fun sha256File(path: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { Transfers.sha256File(path) }
 
-  // Runs on the module's pool; the size cap keeps its own code everywhere (TS adapters turn it into today's text).
-  private fun slow(promise: Promise, code: String, work: () -> Any?) {
-    Pools.io.execute {
+  // Runs on one of the module's pools (net for network waits, io for file work); the size cap keeps its own code everywhere (TS adapters turn it into today's text).
+  private fun slow(pool: ExecutorService, promise: Promise, code: String, work: () -> Any?) {
+    pool.execute {
       try { promise.resolve(work()) }
       catch (e: SizeCapException) { promise.reject("ERR_SIZE_CAP", "size cap exceeded") }
       // Throwable, not Exception: an OutOfMemoryError on a pool thread would otherwise kill the app with the promise unsettled.

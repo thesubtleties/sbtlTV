@@ -4,10 +4,17 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-// The module's own threads for slow calls (spec section 2): React Native runs a module's async methods on one serial
-// queue, so a 54 MB download there would hold up every file read behind it. One pool per process, shared by every
-// runtime (UI, data worker, sync worker in PR C).
+// The module's own threads (spec section 2). React Native runs a module's async methods on one serial queue, so a
+// 54 MB download there would hold up every file read behind it. Two pools, one per kind of wait: provider requests
+// can sit 300 s on a slow panel (sync-vod has 4 in flight), and must never hold up a guide chunk or a sha256.
+// One set per process, shared by every runtime (UI, data worker, sync worker).
 object Pools {
-  private val n = AtomicInteger(1)
-  val io: ExecutorService = Executors.newFixedThreadPool(4) { r -> Thread(r, "sbtl-native-io-${n.getAndIncrement()}").apply { isDaemon = true } }
+  const val NET_THREADS = 6
+  const val IO_THREADS = 3
+  val net: ExecutorService = named("net", NET_THREADS)
+  val io: ExecutorService = named("io", IO_THREADS)
+  private fun named(kind: String, n: Int): ExecutorService {
+    val c = AtomicInteger(1)
+    return Executors.newFixedThreadPool(n) { r -> Thread(r, "sbtl-native-$kind-${c.getAndIncrement()}").apply { isDaemon = true } }
+  }
 }
