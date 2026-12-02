@@ -129,3 +129,9 @@ dependencies {
 
 // react-native-workers: release builds bundle each worker file into the APK (debug: Metro serves them).
 apply from: new File(["node", "--print", "require.resolve('@ammarahmed/react-native-workers/package.json')"].execute(null, rootDir).text.trim(), "../android/worker-bundles.gradle")
+
+// Which screen the JS bundle gets depends on SBTL_DEBUG_SCREEN (screen.js): an input of the bundle task, or Gradle
+// would reuse a debug-screen bundle as "up to date" for a plain release.
+tasks.matching { it.name.startsWith("createBundle") && it.name.endsWith("JsAndAssets") }.configureEach {
+    inputs.property("sbtlDebugScreen", System.getenv("SBTL_DEBUG_SCREEN") ?: "")
+}
