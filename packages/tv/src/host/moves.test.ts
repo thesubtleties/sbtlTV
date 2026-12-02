@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { createSchema, readTmdbMoves, recordTmdbMoves, type Db } from '@sbtltv/data';
-import { ackAllTmdbMoves, confirmMoves } from './moves';
+import { ackAllTmdbMoves, confirmMoves, movesUpTo } from './moves';
 
 const db = () => { const d = new DatabaseSync(':memory:'); createSchema(d as unknown as Db); return d as unknown as Db; };
 
@@ -40,4 +40,13 @@ test('the host must name its moves policy; ack-all confirms, anything else is re
   recordTmdbMoves(d, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }]);
   expect(confirmMoves(d, 'ack-all')).toBe(1);
   expect(() => confirmMoves(d, undefined as never)).toThrow('TMDB moves policy');
+});
+
+test('movesUpTo: the last recorded seq under ack-all, null when nothing is recorded, refused without a policy', () => {
+  const d = db();
+  expect(movesUpTo(d, 'ack-all')).toBe(null);
+  recordTmdbMoves(d, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }, { kind: 'movie', itemId: 'b', from: 3, to: 4 }]);
+  expect(movesUpTo(d, 'ack-all')).toBe(2);
+  expect(readTmdbMoves(d)).toHaveLength(2);   // reading writes nothing (the quick lane's job confirms)
+  expect(() => movesUpTo(d, undefined as never)).toThrow('TMDB moves policy');
 });
