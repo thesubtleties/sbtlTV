@@ -35,3 +35,14 @@ test('blobs bind as their own bytes (a view into a larger buffer is copied)', ()
 test('keys may be given without the $ prefix (node:sqlite accepts both)', () => {
   expect(bindValues(['$a'], [{ a: 1 }])).toEqual([1]);
 });
+
+// Review additions (PR #224 lens 4).
+test('names may contain digits ($s1 is one name, not $s then 1)', () => {
+  expect(compileNamed('select $s1, $s10, $s1')).toEqual({ sql: 'select ?1, ?2, ?1', names: ['$s1', '$s10'] });
+});
+test('a /* */ comment ends at */: a parameter after it is still compiled', () => {
+  expect(compileNamed('select /* $x */ $y')).toEqual({ sql: 'select /* $x */ ?1', names: ['$y'] });
+});
+test('positional values for named SQL are refused (never bound by position by accident)', () => {
+  expect(() => bindValues(['$a'], [1])).toThrow('named and positional');
+});

@@ -37,4 +37,20 @@ class Utf8DecoderTest {
     val buf = "héllo".toByteArray() + ByteArray(10) { 0x41 }
     assertEquals("héllo", Utf8Decoder().decode(buf, 6))
   }
+  // Review additions (PR #224 lens 4): the fixture's generator repeats 159 distinct lines and never puts a second byte
+  // above ED's, above F4's or below F0's range, so these bounds are pinned here (expected: Node's TextDecoder).
+  @Test fun `lead-byte second-byte bounds match TextDecoder (surrogates, above U+10FFFF, overlongs)`() {
+    val f = '\uFFFD'.toString()
+    val want = mapOf(
+      "eda080" to f.repeat(3), "edbfbf" to f.repeat(3), "ed9fbf" to "\uD7FF",
+      "f4908080" to f.repeat(4), "f4bfbfbf" to f.repeat(4), "f48fbfbf" to String(Character.toChars(0x10FFFF)),
+      "f08fbfbf" to f.repeat(4), "f0808080" to f.repeat(4), "f0908080" to String(Character.toChars(0x10000)),
+      "e09fbf" to f.repeat(3), "e0a080" to "\u0800", "f5808080" to f.repeat(4), "c080" to f.repeat(2),
+      "eda0" to f.repeat(2), "f490" to f.repeat(2), "f08f" to f.repeat(2),
+    )
+    for ((hex, text) in want) {
+      val b = ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+      for (p in 0..b.size) assertEquals("$hex split $p", text, streamed(b, listOf(p)))
+    }
+  }
 }

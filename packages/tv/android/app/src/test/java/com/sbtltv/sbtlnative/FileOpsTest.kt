@@ -35,4 +35,10 @@ class FileOpsTest {
     assertArrayEquals(byteArrayOf(1, 2, 3), FileOps.readHead(f.path, 10))
     assertThrows(FileNotFoundException::class.java) { FileOps.readHead(File(f.parent, "nope").path, 4) }
   }
+  // Review additions (PR #224 lens 4): the two-file case above can come back sorted by luck.
+  @Test fun `list is sorted whatever order the files were made in`() {
+    val d = dir(); val names = (0 until 40).map { "f%02d".format((it * 17) % 40) }
+    names.forEach { File(d, it).writeText("") }
+    assertEquals(names.sorted(), FileOps.list(d.path))
+  }
 }

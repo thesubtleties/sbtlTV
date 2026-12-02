@@ -166,4 +166,11 @@ class TransfersTest {
       assertEquals("a\uFFFDb", Transfers.fetchText(s.url("/a").toString(), 100).text)
     }
   }
+  // Review additions (PR #224 lens 4).
+  @Test fun `fetchText accepts a body of exactly maxBytes`() {
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody("x".repeat(100)))
+      assertEquals(100, Transfers.fetchText(s.url("/a").toString(), 100).text.length)
+    }
+  }
 }

@@ -33,4 +33,12 @@ class TextReadersTest {
     val id = TextReaders.open(file(ByteArray(0)).path, 8); assertEquals(emptyList<String>(), readAll(id)); TextReaders.close(id)
     assertThrows(FileNotFoundException::class.java) { TextReaders.open("/nonexistent/sbtl.txt", 8) }
   }
+  // Review additions (PR #224 lens 4).
+  @Test fun `close releases the file handle`() {
+    val fds = File("/proc/self/fd"); org.junit.Assume.assumeTrue(fds.isDirectory)
+    val f = file("abc".toByteArray()); val before = fds.list()!!.size
+    val ids = (1..50).map { TextReaders.open(f.path, 8) }
+    ids.forEach { TextReaders.close(it) }
+    assertTrue("open handles after close: ${fds.list()!!.size} vs $before", fds.list()!!.size <= before + 2)
+  }
 }
