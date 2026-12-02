@@ -24,18 +24,16 @@ export function DebugScreen() {
     setSelfTestOk(failed.length === 0); setBusy(false);
     setStatus(failed.length ? `self-test FAILED: ${failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ')}` : `self-test passed (${r.length})`);
   };
-  // One data worker for the screen (started on first use). If it dies, the next press starts a new one (C3 brings the
-  // real supervisor).
+  // One supervised data worker for the screen (started on first use; the client restarts it if it dies).
   const clientRef = useRef<DataClient | null>(null);
   const client = () => (clientRef.current ??= startDataClient());
-  const dropClient = () => { try { clientRef.current?.close(); } catch { /* gone */ } clientRef.current = null; };
   // Worker proofs (C1): the data worker runs the self-tests, then a nested sync worker does; or the cancel test.
   // One run at a time; an error, a dead worker or 5 minutes of silence ends the run (busy never sticks).
   const viaWorker = (cmd: 'selftest' | 'cancel-test', expect: number) => {
     setBusy(true); setStatus(`worker ${cmd}...`);
     const c = client();
     const lines: string[] = []; let over = false;
-    const finish = (dropWorker: boolean) => { over = true; clearTimeout(timer); off(); setBusy(false); if (dropWorker) dropClient(); };
+    const finish = (_dropWorker: boolean) => { over = true; clearTimeout(timer); off(); setBusy(false); };
     const add = (line: string, last = false) => {
       if (over) return;   // a late reply from a run that already ended
       lines.push(line); console.log('WORKERTEST ' + line); setStatus(lines.join(' | '));
@@ -55,7 +53,7 @@ export function DebugScreen() {
   const sync = async () => {
     setBusy(true);
     try { await runStickTest(client(), setStatus); }
-    catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); if ((e as { retryable?: boolean }).retryable) dropClient(); }
+    catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); }
     setBusy(false);
   };
   const button = (label: string, onPress: () => void, enabled: boolean, first = false) => (
