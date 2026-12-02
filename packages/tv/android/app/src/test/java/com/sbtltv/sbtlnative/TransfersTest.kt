@@ -195,4 +195,11 @@ class TransfersTest {
       assertEquals(text, Transfers.fetchText(s.url("/a").toString(), 10_000_000).text)
     }
   }
+  @Test fun `a huge Content-Length is not preallocated`() {
+    // A panel declaring ~1.4 GB but sending 5 bytes: the old code reserved 1.4 G chars (OutOfMemoryError) before reading.
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setBody("hello").setHeader("Content-Length", "1400000000").setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_END))
+      assertThrows(java.io.IOException::class.java) { Transfers.fetchText(s.url("/a").toString(), 1_500_000_000L) }
+    }
+  }
 }

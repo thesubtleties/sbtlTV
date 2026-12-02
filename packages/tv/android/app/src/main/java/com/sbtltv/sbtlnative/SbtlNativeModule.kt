@@ -65,7 +65,8 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   // Runs on one of the module's pools (net for network waits, io for file work); the size cap keeps its own code everywhere (TS adapters turn it into today's text).
   private fun slow(pool: ExecutorService, promise: Promise, code: String, work: () -> Any?) {
     pool.execute {
-      try { promise.resolve(work()) }
+      // A call queued before its runtime went away doesn't run (rename, removeAsync, openText have no loop to check).
+      try { life.check(); promise.resolve(work()) }
       catch (e: SizeCapException) { promise.reject("ERR_SIZE_CAP", "size cap exceeded") }
       // Throwable, not Exception: an OutOfMemoryError on a pool thread would otherwise kill the app with the promise unsettled.
       catch (e: Throwable) { promise.reject(code, e.message ?: e.javaClass.simpleName, e) }

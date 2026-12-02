@@ -84,10 +84,12 @@ object Transfers {
       val code = res.code
       if (code in 300..399) return@track TextResult(code, res.message, res.header("Location"), "")
       if (code !in 200..299) return@track TextResult(code, res.message, null, "")
-      // Decoded as it arrives (no whole-body byte copy): about the text's own size plus one chunk, where the
-      // ByteArrayOutputStream + toByteArray + String path held ~4x. A leading BOM goes, as fetch's text() does.
+      // Decoded as it arrives (no whole-body byte copy). Java chars are 2 bytes and the builder grows by doubling,
+      // then toString() copies once, so the peak is a few times the body: maxBytes must stay well inside the heap
+      // (the worker fetch passes 32 MB). Presized from Content-Length (absent when OkHttp un-gzips), never past
+      // 8 MB: a panel's header alone must not reserve memory. A leading BOM goes, as fetch's text() does.
       val len = res.body!!.contentLength()
-      val sb = StringBuilder(if (len in 1..maxBytes && len <= Int.MAX_VALUE) len.toInt() else 16 * 1024)
+      val sb = StringBuilder(if (len > 0) minOf(len, maxBytes, 8L * 1024 * 1024).toInt() else 16 * 1024)
       val dec = Utf8Decoder(); var started = false; var total = 0L
       fun add(piece: String) {
         if (piece.isEmpty()) return

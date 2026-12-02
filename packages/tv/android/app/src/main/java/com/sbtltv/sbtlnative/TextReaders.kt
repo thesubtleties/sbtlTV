@@ -32,5 +32,7 @@ object TextReaders {
     }
   }
 
-  fun close(id: Int, life: Lifetime = Lifetime.NONE) { life.releaseReader(id); readers.remove(id)?.input?.close() }
+  // Under the reader's lock: a close (e.g. its runtime going away) never lands inside a read on another thread, where
+  // a reused file descriptor could hand that read another file's bytes.
+  fun close(id: Int, life: Lifetime = Lifetime.NONE) { life.releaseReader(id); readers.remove(id)?.let { r -> synchronized(r) { r.input.close() } } }
 }

@@ -9,7 +9,7 @@ class CancelledException : IOException("cancelled")
 // One per module instance = one per JS runtime (UI, data worker, sync worker). When that runtime goes away
 // (worker terminated, reload), invalidate() cancels it: in-flight requests close their connection (the transfer's
 // own catch deletes its partial file), loops stop at their next chunk, open text readers close.
-class Lifetime {
+open class Lifetime {
   @Volatile var cancelled = false
     private set
   private val calls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
@@ -27,11 +27,12 @@ class Lifetime {
   fun ownReader(id: Int) { readers.add(id); if (cancelled) { TextReaders.close(id); readers.remove(id) } }
   fun releaseReader(id: Int) { readers.remove(id) }
 
-  fun cancel() {
+  open fun cancel() {
     cancelled = true
     calls.forEach { it.cancel() }
     readers.toList().forEach { TextReaders.close(it); readers.remove(it) }
   }
 
-  companion object { val NONE = Lifetime() }   // JVM tests and callers with no runtime; nothing cancels it
+  // Callers with no runtime (JVM tests, defaults): shared by all of them, so it can never be cancelled.
+  companion object { val NONE: Lifetime = object : Lifetime() { override fun cancel() {} } }
 }
