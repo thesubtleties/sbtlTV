@@ -1,4 +1,4 @@
 import React from 'react';
-import { DebugScreen } from './src/debug/DebugScreen';
+import { AppScreen } from './src/app-screen';
 
-export default function App() { return <DebugScreen />; }
+export default function App() { return <AppScreen />; }
