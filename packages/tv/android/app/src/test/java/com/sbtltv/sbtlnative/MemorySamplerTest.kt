@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class MemorySamplerTest {
@@ -24,8 +25,22 @@ class MemorySamplerTest {
     SwapPss:               0 kB
   """.trimIndent()
 
-  @Test fun `reads Pss and Rss from the rollup, not Pss_Anon or SwapPss`() {
-    assertEquals(MemorySampler.Reading(pssKb = 985, rssKb = 3520), MemorySampler.parseRollup(stickRollup))
+  @Test fun `reads Pss, SwapPss and Rss from the rollup, not Pss_Anon`() {
+    assertEquals(MemorySampler.Reading(pssKb = 985, rssKb = 3520, swapPssKb = 0), MemorySampler.parseRollup(stickRollup))
+    // The stick has zram swap: an app's swapped-out pages count (Debug.MemoryInfo.getTotalPss adds them too).
+    val swapped = stickRollup.replace("SwapPss:               0 kB", "SwapPss:            4096 kB")
+    assertEquals(MemorySampler.Reading(pssKb = 985, rssKb = 3520, swapPssKb = 4096), MemorySampler.parseRollup(swapped))
+  }
+
+  @Test fun `the stage peak is Pss plus SwapPss, with both parts kept`() {
+    val reads = listOf(MemorySampler.Reading(100, 150, 50), MemorySampler.Reading(120, 160, 10), MemorySampler.Reading(80, 100, 90))
+    val i = AtomicInteger(0)
+    val s = MemorySampler({ reads[minOf(i.getAndIncrement(), reads.size - 1)] }, intervalMs = manual)
+    s.begin("swap"); repeat(2) { s.sampleOnce() }
+    val r = s.end()
+    assertEquals(170, r.peakPssKb)        // 80 + 90 (the largest sum, not 120 + 90)
+    assertEquals(120, r.peakRamPssKb); assertEquals(90, r.peakSwapPssKb); assertEquals(170, r.lastPssKb)
+    assertTrue(r.maxReadUs >= 0)
   }
 
   @Test fun `a rollup without Pss is no reading`() {
@@ -82,6 +97,51 @@ class MemorySamplerTest {
     assertFalse(s.running())
     val after = reads.get(); Thread.sleep(50)
     assertEquals(after, reads.get())
+  }
+
+  @Test fun `end waits for a read in flight, so nothing reads after it returns`() {
+    val entered = CountDownLatch(1); val release = AtomicBoolean(false); val reads = AtomicInteger(0)
+    val s = MemorySampler({
+      if (reads.incrementAndGet() == 2) { entered.countDown(); while (!release.get()) Thread.onSpinWait() }   // ignores interrupts
+      MemorySampler.Reading(1, 1)
+    }, intervalMs = 1)
+    s.begin("slow read")
+    assertTrue(entered.await(5, TimeUnit.SECONDS))
+    Thread { Thread.sleep(150); release.set(true) }.start()
+    val t0 = System.nanoTime(); s.end(); val waitedMs = (System.nanoTime() - t0) / 1_000_000
+    assertTrue("end returned after $waitedMs ms, before the read finished", waitedMs >= 100)
+    val after = reads.get(); Thread.sleep(50)
+    assertEquals(after, reads.get())
+  }
+
+  // A read that blocks interruptibly: end()'s interrupt lands inside it. Swallowing that would clear the flag and keep
+  // the thread sampling (end would wait its full 1 s join and return with the thread still alive).
+  @Test fun `an interrupt inside a read still stops the thread`() {
+    val reads = AtomicInteger(0); val inRead = CountDownLatch(1)
+    val s = MemorySampler({
+      if (reads.incrementAndGet() >= 2) { inRead.countDown(); Thread.sleep(10_000) }
+      MemorySampler.Reading(1, 1)
+    }, intervalMs = 1)
+    s.begin("x")
+    assertTrue(inRead.await(5, TimeUnit.SECONDS))
+    val t0 = System.nanoTime(); s.end(); val ms = (System.nanoTime() - t0) / 1_000_000
+    assertTrue("end took $ms ms", ms < 500)
+    assertEquals(0, liveSamplerThreads())
+  }
+
+  @Test fun `begin and end from two threads leave at most one sampling thread`() {
+    val before = liveSamplerThreads()
+    val s = MemorySampler({ MemorySampler.Reading(1, 1) }, intervalMs = 1)
+    val threads = (1..8).map { n -> Thread { repeat(50) { if (n % 2 == 0) s.begin("t$n") else s.end() } } }
+    threads.forEach { it.start() }; threads.forEach { it.join() }
+    s.end()
+    assertFalse(s.running())
+    assertEquals(before, liveSamplerThreads())
+  }
+
+  private fun liveSamplerThreads(): Int {
+    Thread.sleep(20)   // a thread that just left its loop finishes exiting
+    return Thread.getAllStackTraces().keys.count { it.name == "sbtl-native-memory" && it.isAlive }
   }
 
   @Test fun `the thread stops itself after maxRunMs without an end`() {

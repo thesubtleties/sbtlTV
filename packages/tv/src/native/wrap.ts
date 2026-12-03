@@ -1,7 +1,7 @@
 import type { Spec } from '../../specs/NativeSbtlNative';
 
 export interface FetchResult { status: number; statusText: string; location: string | null; bytes: number }
-export interface MemoryStage { stage: string; peakPssKb: number; peakRssKb: number; lastPssKb: number; samples: number }
+export interface MemoryStage { stage: string; peakPssKb: number; peakRamPssKb: number; peakSwapPssKb: number; peakRssKb: number; lastPssKb: number; samples: number; maxReadUs: number }
 export interface TextFetch { status: number; statusText: string; location: string | null; text: string }
 export interface SbtlNative {
   dirs(): { document: string; cache: string };
