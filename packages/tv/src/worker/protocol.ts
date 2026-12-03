@@ -29,7 +29,7 @@ export type ProofReply =
 export type TvControlReply =
   | ControlReply
   | { type: 'debug-job-done'; tag: number }
-  | { type: 'debug-counts'; tag: number; counts: Record<string, number> }
+  | { type: 'debug-counts'; tag: number; counts: Record<string, number>; workers: { sync: boolean; quick: boolean }; background: boolean }
   | { type: 'debug-proof'; reply: ProofReply };
 export type FromData = { t: 'reply'; reply: DataReply } | { t: 'event'; ev: DataEvent } | { t: 'ctl'; reply: TvControlReply };
 

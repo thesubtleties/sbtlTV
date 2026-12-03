@@ -370,7 +370,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       case 'debug-counts': {
         const counts: Record<string, number> = {};
         for (const [k, sql] of Object.entries(COUNTS)) counts[k] = (read!.prepare(sql).get() as { c: number }).c;
-        ctl({ type: 'debug-counts', tag: m.tag, counts });
+        // The stick test's idle windows check which job workers really are up (and that the app stayed in front).
+        ctl({ type: 'debug-counts', tag: m.tag, counts, workers: { sync: links.sync !== null, quick: links.quick !== null }, background });
         break;
       }
       default: break;   // debug-proof is the entry's (proofs.ts)

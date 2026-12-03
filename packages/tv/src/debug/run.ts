@@ -1,15 +1,16 @@
-import { Platform as RNPlatform } from 'react-native';
+import { AppState, Platform as RNPlatform } from 'react-native';
 import type { DataSettings, Source } from '@sbtltv/core';
 import type { SyncJob } from '@sbtltv/data';
 import { native as SbtlNative } from '../native/sbtl-native';
 import type { DataClient } from '../client/data-client';
 import type { TvControlReply } from '../worker/protocol';
 import { readTestLogins, sendToTestComputer } from './handoff';
-import { startMeasure, type Measured } from './measure';
+import { startFrameGaps, startMeasure, type Measured } from './measure';
+import { finishLineTargets, type StageFacts } from './targets';
 
-export interface StageResult extends Measured { stage: string; ms: number; counts: Record<string, number>; diskMb: Record<string, number> }
+export interface StageResult extends Measured { stage: string; kind: StageFacts['kind']; ok: boolean; problems: string[]; ms: number; counts: Record<string, number>; diskMb: Record<string, number> }
 export interface QueryResult { query: string; ms: number; rows: number; ok: boolean; error?: string; longestFreezeMs: number; peakPssMb: number }
-export interface TargetResult { measure: string; value: number; target: number; unit: 'ms' | 's' | 'MB'; pass: boolean }
+type Status = Extract<TvControlReply, { type: 'debug-counts' }>;
 
 const docs = () => SbtlNative.dirs().document;
 const mb = (b: number) => Math.round((b / 1048576) * 10) / 10;
@@ -50,54 +51,77 @@ function ensureInit(client: DataClient): Promise<Source[]> {
   return p;
 }
 
-// The stick test as a client of the data worker: the sync stages in desktop order, then the TV's real queries;
-// results to stick-results.json. The UI thread only waits, so the frame gaps measured here are the real UI freeze.
-export async function runStickTest(client: DataClient, status: (s: string) => void): Promise<void> {
-  // Before the data worker opens (or creates) the data file: an install over an earlier build must find its data here.
+// The stick test as a client of the data worker: the sync stages in desktop order, then the TV's real queries, then
+// two idle windows; results (with the Finish line judged by targets.ts) to stick-results.json. The UI thread only
+// waits, so the frame gaps measured here are the real UI freeze. `getClient` is called after the whole-run freeze
+// monitor starts, so starting the data worker is measured too (unless an earlier button already started it).
+export async function runStickTest(getClient: () => DataClient, clientExisted: boolean, status: (s: string) => void): Promise<void> {
+  const wholeRun = startFrameGaps();
+  // Before the data worker opens (or creates) the files: "cold" means neither the data nor the titles file exists.
   const dataFile = `${docs()}/sbtltv-data.sqlite`;
-  const present = SbtlNative.exists(dataFile);
+  const titlesFile = `${docs()}/tmdb-titles.sqlite`;
+  const present = { data: SbtlNative.exists(dataFile), titles: SbtlNative.exists(titlesFile) };
+  const beforeRun = SbtlNative.memoryInfo();
+  // An older run's results never pass for this one.
+  SbtlNative.remove(`${docs()}/stick-results.json`);
   const logs: string[] = [];
   const log = (c: string, m: string) => { logs.push(`${new Date().toISOString()} [${c}] ${m}`); if (logs.length > 20000) logs.shift(); };
-  log('stick', `data file present before sync: ${present} (${docs()})`);
+  log('stick', `before the run: data file ${present.data}, titles file ${present.titles}, data worker already started ${clientExisted} (${docs()})`);
+  // Fire OS's screensaver sends the app to the background (timers pause, the coordinator holds new jobs).
+  const awake = SbtlNative.keepScreenOn(true);
+  const appStates: string[] = [];
+  const appSub = AppState.addEventListener('change', (st) => { appStates.push(`${new Date().toISOString()} ${st}`); log('stick', `app state: ${st}`); });
+  const client = getClient();
+  // The running stage's problems: a failed or parked progress report, a crashed job, a dead data worker.
+  let current: { problems: string[] } | null = null;
+  const problem = (p: string) => { current?.problems.push(p); };
   const offLog = client.onControl((r) => {
-    if (r.type === 'log') log(r.category, r.message);
-    else if (r.type === 'sync') { log('progress', JSON.stringify(r.progress)); status(`${r.progress.stage} ${r.progress.state}${r.progress.message ? ': ' + r.progress.message : ''}`); }
-    else if (r.type === 'reset' || r.type === 'fatal') log('data', JSON.stringify(r));
+    if (r.type === 'log') { log(r.category, r.message); if (/Job \S+ crashed/.test(r.message)) problem(`crashed: ${r.message.slice(0, 200)}`); }
+    else if (r.type === 'sync') {
+      log('progress', JSON.stringify(r.progress)); status(`${r.progress.stage} ${r.progress.state}${r.progress.message ? ': ' + r.progress.message : ''}`);
+      if (r.progress.state === 'failed') problem(`${r.progress.stage} failed${r.progress.parked ? ' (parked)' : ''}`);
+    } else if (r.type === 'reset' || r.type === 'fatal') { log('data', JSON.stringify(r)); problem(r.type); }
   });
   // Results go to the private documents and to the test computer (no secrets in them).
   const write = async (name: string, text: string) => { SbtlNative.writeText(`${docs()}/${name}`, text); await sendToTestComputer(name, text); };
   try {
-    const idle = SbtlNative.memoryInfo();   // UI only: no worker yet
+    const syncT0 = Date.now();
     const sources = await ensureInit(client);
     let tag = 1;
-    const counts = async () => {
+    const workerStatus = async (): Promise<Status> => {
       const t = tag++;
-      const reply = nextControl(client, (r): r is Extract<TvControlReply, { type: 'debug-counts' }> => r.type === 'debug-counts' && r.tag === t, 60_000);
+      const reply = nextControl(client, (r): r is Status => r.type === 'debug-counts' && r.tag === t, 60_000);
       client.control({ type: 'debug-counts', tag: t });
-      return (await reply).counts;
+      return reply;
     };
     const size = (p: string) => (SbtlNative.exists(p) ? SbtlNative.size(p) : 0);
-    const disk = () => ({ data: mb(size(dataFile) + size(`${dataFile}-wal`)), tmdb: mb(size(`${docs()}/tmdb-titles.sqlite`)), free: mb(SbtlNative.memoryInfo().freeDiskBytes) });
+    const disk = () => ({ data: mb(size(dataFile) + size(`${dataFile}-wal`)), tmdb: mb(size(titlesFile)), free: mb(SbtlNative.memoryInfo().freeDiskBytes) });
     const stages: StageResult[] = [];
-    const stage = async (name: string, job: SyncJob) => {
-      status(`running ${name}...`); const stop = startMeasure(name); const t0 = Date.now(); const t = tag++;
-      const done = nextControl(client, (r): r is Extract<TvControlReply, { type: 'debug-job-done' }> => r.type === 'debug-job-done' && r.tag === t, STAGE_TIMEOUT_MS);
-      // manual, as a Sync press: a job parked by earlier crashes runs again (and is reported parked at start).
-      client.control({ type: 'debug-job', job, tag: t, manual: true });
-      await done;
-      const m = stop(); stages.push({ stage: name, ms: Date.now() - t0, ...m, counts: await counts(), diskMb: disk() });
+    const stage = async (name: string, kind: StageFacts['kind'], job: SyncJob) => {
+      status(`running ${name}...`); const t0 = Date.now(); const t = tag++;
+      const mine = { problems: [] as string[] }; current = mine;
+      const stop = startMeasure(name);
+      let m: Measured;
+      try {
+        const done = nextControl(client, (r): r is Extract<TvControlReply, { type: 'debug-job-done' }> => r.type === 'debug-job-done' && r.tag === t, STAGE_TIMEOUT_MS);
+        // manual, as a Sync press: a job parked by earlier crashes runs again (and is reported parked at start).
+        client.control({ type: 'debug-job', job, tag: t, manual: true });
+        await done;
+      } catch (e) { mine.problems.push(`no result: ${(e as Error).message}`); throw e; }
+      finally { m = stop(); current = null; }
+      stages.push({ stage: name, kind, ok: mine.problems.length === 0, problems: mine.problems, ms: Date.now() - t0, ...m, counts: (await workerStatus()).counts, diskMb: disk() });
       log('stick', `stage ${name}: ${JSON.stringify(stages[stages.length - 1])}`);
     };
     for (const s of sources) {
-      await stage(`channels+guide ${s.id.slice(0, 8)}`, { kind: 'channels', sourceId: s.id });
-      if (s.type === 'xtream') await stage(`vod+tmdb ${s.id.slice(0, 8)}`, { kind: 'vod', sourceId: s.id });
+      await stage(`channels+guide ${s.id.slice(0, 8)}`, 'sync', { kind: 'channels', sourceId: s.id });
+      if (s.type === 'xtream') await stage(`vod+tmdb ${s.id.slice(0, 8)}`, 'sync', { kind: 'vod', sourceId: s.id });
     }
+    const syncWallMs = stages.length ? Date.now() - syncT0 : null;
     const queries: QueryResult[] = [];
     const q = async (name: string, body: Record<string, unknown>) => {
       const stop = startMeasure(`query ${name}`); const t0 = Date.now();
-      let data: unknown; let error: string | undefined;
-      try { data = await client.query(body as never); } catch (e) { error = (e as Error).message; }
-      const m = stop();
+      let data: unknown; let error: string | undefined; let m: Measured;
+      try { data = await client.query(body as never); } catch (e) { error = (e as Error).message; } finally { m = stop(); }
       const rows = Array.isArray(data) ? data.length : data && typeof data === 'object' ? Object.values(data as object).reduce((n: number, v) => n + (Array.isArray(v) ? v.length : 0), 0) : typeof data === 'number' ? data : 0;
       queries.push({ query: name, ms: Date.now() - t0, rows, ok: error === undefined, error, longestFreezeMs: m.longestFreezeMs, peakPssMb: m.peakPssMb });
       return data;
@@ -112,39 +136,56 @@ export async function runStickTest(client: DataClient, status: (s: string) => vo
     await q('movies of the first category', { type: 'movies', by: { kind: 'categories', categoryIds: vcats.slice(0, 1).map((c) => c.category_id) }, sourceIds, limit: 200 });
     const series = ((await q('series (all, 50)', { type: 'series', by: { kind: 'all' }, sourceIds, limit: 50 })) as { series_id: string }[] | undefined) ?? [];
     if (series[0]) {
-      await stage('episodes (first series)', { kind: 'episodes', sourceId: sourceIds[0], seriesId: series[0].series_id });
+      await stage('episodes (first series)', 'episodes', { kind: 'episodes', sourceId: sourceIds[0], seriesId: series[0].series_id });
       await q('episodes of the first series', { type: 'episodes', seriesIds: [series[0].series_id] });
     }
-    // Idle: the peak of a quiet 10 s window, first with the job workers still up (the spec's "both workers up"
-    // target), then after they closed (data worker only).
-    const idleWindow = async (name: string, waitMs: number) => {
+    // Idle: the peak of a quiet 10 s window, first with the job workers up (the spec's "both workers up" target),
+    // then after they closed (data worker only). Which workers were up is asked at both ends of each window.
+    const idleWindow = async (name: string, waitMs: number, want: boolean) => {
       status(`idle: ${name} (waiting ${Math.round(waitMs / 1000)} s)`); await sleep(waitMs);
-      const stop = startMeasure(name); await sleep(IDLE_WINDOW_MS); const m = stop();
-      log('stick', `idle ${name}: ${JSON.stringify(m)}`);
-      return { peakPssMb: m.peakPssMb, lastPssMb: m.lastPssMb, peakRssMb: m.peakRssMb, samples: m.memSamples };
+      const before = await workerStatus();
+      const stop = startMeasure(name); let m: Measured;
+      try { await sleep(IDLE_WINDOW_MS); } finally { m = stop(); }
+      const after = await workerStatus();
+      const why: string[] = [];
+      for (const [end, st] of [['start', before], ['end', after]] as const) {
+        if (st.workers.sync !== want) why.push(`sync worker ${want ? 'not up' : 'still up'} at the ${end}`);
+        if (st.background) why.push(`app in the background at the ${end}`);
+      }
+      const r = { ...m, valid: why.length === 0, why: why.join('; ') || undefined, workers: { start: before.workers, end: after.workers } };
+      log('stick', `idle ${name}: ${JSON.stringify(r)}`);
+      return r;
     };
-    const idleWorkersUp = await idleWindow('job workers up', 5_000);
-    const idleWorkersClosed = await idleWindow('job workers closed', AFTER_IDLE_CLOSE_MS);
-    const syncs = stages.filter((x) => !x.stage.startsWith('episodes'));
-    const target = (measure: string, value: number, limit: number, unit: TargetResult['unit']): TargetResult => ({ measure, value, target: limit, unit, pass: value >= 0 && value <= limit });
+    const idleWorkersUp = await idleWindow('job workers up', 5_000, true);
+    const idleWorkersClosed = await idleWindow('job workers closed', AFTER_IDLE_CLOSE_MS, false);
+    const has = (re: RegExp) => logs.some((l) => re.test(l));
+    const prebuilt = has(/installed prebuilt titles/) ? 'installed' : has(/prebuilt titles unavailable/) ? 'unavailable' : has(/using cached (movie|series) titles/) ? 'current' : 'unknown';
     const search = queries.find((x) => x.query.startsWith('guide search'));
-    const targets = [
-      target(`first sync, all sources${present ? ' (NOT cold: data file was present)' : ''}`, Math.round(syncs.reduce((n, x) => n + x.ms, 0) / 1000), 180, 's'),
-      target('longest UI freeze during syncs', Math.max(0, ...syncs.map((x) => x.longestFreezeMs)), 300, 'ms'),
-      target('first-sync peak memory (PSS)', Math.max(-1, ...syncs.map((x) => x.peakPssMb)), 220, 'MB'),
-      target('idle memory, job workers up (10 s peak)', idleWorkersUp.peakPssMb, 120, 'MB'),
-      target('guide search "news"', search?.ok ? search.ms : -1, 300, 'ms'),
-    ];
+    const wholeRunFreezeMs = wholeRun();
+    const targets = finishLineTargets({
+      cold: !present.data && !present.titles, prebuilt, interrupted: appStates.length > 0, syncWallMs,
+      stages: stages.map((x) => ({ stage: x.stage, kind: x.kind, ok: x.ok, longestFreezeMs: x.longestFreezeMs, peakPssKb: x.peakPssKb })),
+      wholeRunFreezeMs, idleWorkersUp: { peakPssKb: idleWorkersUp.peakPssKb, valid: idleWorkersUp.valid, why: idleWorkersUp.why },
+      search: search ? { ms: search.ms, ok: search.ok, rows: search.rows } : null,
+    });
     log('stick', `targets ${JSON.stringify(targets)}`);
     const results = {
-      device: { ...(RNPlatform.constants as object), idleBeforeInitPssMb: Math.round(idle.pssKb / 1024) },
-      cold: !present, targets, idle: { workersUp: idleWorkersUp, workersClosed: idleWorkersClosed },
+      device: { ...(RNPlatform.constants as object), keptAwake: awake },
+      // Before getClient(): UI only, unless an earlier button had started the data worker.
+      beforeRun: { pssMb: Math.round(beforeRun.pssKb / 1024), dataWorkerAlreadyStarted: clientExisted },
+      present, prebuilt, appStates, targets, idle: { workersUp: idleWorkersUp, workersClosed: idleWorkersClosed },
       stages, queries,
       gaps: ['TV log keeps provider hostnames in error text (desktop labels them in main): label before any log sharing'],
     };
     await write('stick-results.json', JSON.stringify(results, null, 2));
     await write('stick-log.txt', logs.join('\n'));
-    console.log('RESULTS written ' + JSON.stringify({ targets: targets.map((x) => [x.measure, x.value, x.pass]), stages: stages.map((s) => [s.stage, s.ms, s.peakPssMb, s.longestFreezeMs]), counts: stages.at(-1)?.counts, queries: queries.map((x) => [x.query, x.ms, x.rows, x.ok]) }));
+    console.log('RESULTS written ' + JSON.stringify({ targets: targets.map((x) => [x.measure, x.value, x.pass]), stages: stages.map((x) => [x.stage, x.ok, x.ms, x.peakPssMb, x.longestFreezeMs]), counts: stages.at(-1)?.counts, queries: queries.map((x) => [x.query, x.ms, x.rows, x.ok]) }));
     status('done: results written');
-  } finally { offLog(); }
+  } catch (e) {
+    // No results file for a broken run: say so in the log the test computer gets, so an older results file is never
+    // mistaken for this run.
+    log('stick', `RUN FAILED (no results written): ${(e as Error).message}`);
+    await write('stick-log.txt', logs.join('\n')).catch(() => undefined);
+    throw e;
+  } finally { offLog(); appSub.remove(); SbtlNative.keepScreenOn(false); wholeRun(); }
 }

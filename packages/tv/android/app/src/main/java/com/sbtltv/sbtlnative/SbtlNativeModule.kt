@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.os.Debug
 import android.os.StatFs
 import android.util.Base64
+import android.view.WindowManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -61,6 +62,13 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
       putDouble("pssKb", r.totalPssKb.toDouble()); putDouble("rssKb", r.rssKb.toDouble())
       putDouble("freeDiskBytes", StatFs(ctx.filesDir.path).availableBytes.toDouble())
     }
+  }
+
+  // Keeps the screen (and Fire OS's screensaver) off while on; the UI runtime only (workers have no activity: false).
+  override fun keepScreenOn(on: Boolean): Boolean {
+    val a = ctx.currentActivity ?: return false
+    a.runOnUiThread { if (on) a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else a.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    return true
   }
 
   override fun memoryStageBegin(stage: String): Boolean { MemorySampler.process.begin(stage); return true }
