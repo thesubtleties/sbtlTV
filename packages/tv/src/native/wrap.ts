@@ -1,7 +1,9 @@
 import type { Spec } from '../../specs/NativeSbtlNative';
 
 export interface FetchResult { status: number; statusText: string; location: string | null; bytes: number }
-export interface MemoryStage { stage: string; peakPssKb: number; peakRamPssKb: number; peakSwapPssKb: number; peakRssKb: number; lastPssKb: number; samples: number; maxReadUs: number }
+type RawStage = ReturnType<Spec['memoryStageEnd']>;
+// The codegen shape with its -1 "no reading" as null.
+export type MemoryStage = { [K in keyof RawStage]: K extends 'stage' | 'samples' ? RawStage[K] : number | null };
 export interface TextFetch { status: number; statusText: string; location: string | null; text: string }
 export interface SbtlNative {
   dirs(): { document: string; cache: string };
@@ -30,7 +32,10 @@ export function wrapNative(n: Spec): SbtlNative {
     dirs: () => n.dirs(), exists: (p) => n.exists(p), list: (d) => n.list(d), size: (p) => n.size(p), remove: (p) => { n.remove(p); },
     mkdirs: (p) => { n.mkdirs(p); }, writeText: (p, t) => { n.writeText(p, t); }, readHead: (p, b) => fromBase64(n.readHead(p, b)),
     uuid: () => n.uuid(), memoryInfo: () => n.memoryInfo(),
-    memoryStageBegin: (s) => { n.memoryStageBegin(s); }, memoryStageEnd: () => n.memoryStageEnd(), keepScreenOn: (on) => n.keepScreenOn(on),
+    memoryStageBegin: (s) => { n.memoryStageBegin(s); }, memoryStageEnd: () => {
+      const r = n.memoryStageEnd(); const v = (x: number) => (x < 0 ? null : x);
+      return { stage: r.stage, samples: r.samples, peakPssKb: v(r.peakPssKb), peakRamPssKb: v(r.peakRamPssKb), peakSwapPssKb: v(r.peakSwapPssKb), peakRssKb: v(r.peakRssKb), lastPssKb: v(r.lastPssKb), maxReadUs: v(r.maxReadUs) };
+    }, keepScreenOn: (on) => n.keepScreenOn(on),
     removeAsync: (p) => n.removeAsync(p), rename: (f, t) => n.rename(f, t),
     // Each chunk arrives on a later turn of the JS thread (decoded on the module's pool), so the UI runs in between.
     async *readText(p, chunkBytes) {

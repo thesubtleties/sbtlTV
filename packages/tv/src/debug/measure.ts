@@ -1,11 +1,11 @@
 import { native as SbtlNative } from '../native/sbtl-native';
 
-const mb = (kb: number) => (kb < 0 ? -1 : Math.round(kb / 1024));
+export const mbFromKb = (kb: number | null) => (kb === null ? null : Math.round(kb / 1024));
 
-// Memory figures: Pss + SwapPss (the stick swaps to zram); MB rounded for reading, kB for comparing.
+// Memory figures: Pss + SwapPss (the stick swaps to zram); MB rounded for reading, kB for comparing; null = no reading.
 export interface Measured {
-  peakPssMb: number; peakPssKb: number; peakRamPssMb: number; peakSwapPssMb: number; peakRssMb: number; lastPssMb: number;
-  memSamples: number; maxMemReadMs: number; longestFreezeMs: number;
+  peakPssMb: number | null; peakPssKb: number | null; peakRamPssMb: number | null; peakSwapPssMb: number | null;
+  peakRssMb: number | null; lastPssMb: number | null; memSamples: number; maxMemReadMs: number | null; longestFreezeMs: number;
 }
 
 // The longest gap between animation frames (= how long the UI's JS thread was blocked) until stop(). stop() also
@@ -30,9 +30,9 @@ export function startMeasure(stage: string): () => Measured {
     const longestFreezeMs = gaps();
     const m = SbtlNative.memoryStageEnd();
     done = {
-      peakPssMb: mb(m.peakPssKb), peakPssKb: m.peakPssKb, peakRamPssMb: mb(m.peakRamPssKb), peakSwapPssMb: mb(m.peakSwapPssKb),
-      peakRssMb: mb(m.peakRssKb), lastPssMb: mb(m.lastPssKb), memSamples: m.samples,
-      maxMemReadMs: m.maxReadUs < 0 ? -1 : Math.round(m.maxReadUs / 100) / 10, longestFreezeMs,
+      peakPssMb: mbFromKb(m.peakPssKb), peakPssKb: m.peakPssKb, peakRamPssMb: mbFromKb(m.peakRamPssKb), peakSwapPssMb: mbFromKb(m.peakSwapPssKb),
+      peakRssMb: mbFromKb(m.peakRssKb), lastPssMb: mbFromKb(m.lastPssKb), memSamples: m.samples,
+      maxMemReadMs: m.maxReadUs === null ? null : Math.round(m.maxReadUs / 100) / 10, longestFreezeMs,
     };
     return done;
   };

@@ -11,6 +11,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class MemorySamplerTest {
+  // Step-by-step tests: an interval no test reaches, so only begin() and sampleOnce() read.
+  private val manual = 60_000L
+
   // `adb shell cat /proc/self/smaps_rollup` on the Fire TV Stick 4K Plus (kernel 5.10, Fire OS / Android 11).
   private val stickRollup = """
     0d3eb000-ffff1000 ---p 00000000 00:00 0                                  [rollup]
@@ -53,9 +56,6 @@ class MemorySamplerTest {
     return { val p = pss[minOf(i.getAndIncrement(), pss.size - 1)]; MemorySampler.Reading(p, p * 2) }
   }
 
-  // Step-by-step tests: an interval no test reaches, so only begin() and sampleOnce() read.
-  private val manual = 60_000L
-
   @Test fun `peak and last across samples of one stage`() {
     val s = MemorySampler(fixed(100, 300, 200), intervalMs = manual)
     s.begin("vod")   // reads 100
@@ -89,7 +89,7 @@ class MemorySamplerTest {
   @Test fun `the thread samples on its own until end, then stops`() {
     val ticks = CountDownLatch(5)
     val reads = AtomicInteger(0)
-    val s = MemorySampler({ reads.incrementAndGet(); ticks.countDown(); MemorySampler.Reading(reads.get().toLong(), 1) }, intervalMs = 5)
+    val s = MemorySampler({ val n = reads.incrementAndGet(); ticks.countDown(); MemorySampler.Reading(n.toLong(), 1) }, intervalMs = 5)
     s.begin("t")
     assertTrue(ticks.await(5, TimeUnit.SECONDS))
     val r = s.end()
@@ -117,6 +117,7 @@ class MemorySamplerTest {
   // A read that blocks interruptibly: end()'s interrupt lands inside it. Swallowing that would clear the flag and keep
   // the thread sampling (end would wait its full 1 s join and return with the thread still alive).
   @Test fun `an interrupt inside a read still stops the thread`() {
+    val before = liveSamplerThreads()
     val reads = AtomicInteger(0); val inRead = CountDownLatch(1)
     val s = MemorySampler({
       if (reads.incrementAndGet() >= 2) { inRead.countDown(); Thread.sleep(10_000) }
@@ -126,7 +127,7 @@ class MemorySamplerTest {
     assertTrue(inRead.await(5, TimeUnit.SECONDS))
     val t0 = System.nanoTime(); s.end(); val ms = (System.nanoTime() - t0) / 1_000_000
     assertTrue("end took $ms ms", ms < 500)
-    assertEquals(0, liveSamplerThreads())
+    assertEquals(before, liveSamplerThreads())
   }
 
   @Test fun `begin and end from two threads leave at most one sampling thread`() {

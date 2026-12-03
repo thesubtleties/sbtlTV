@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { finishLineTargets, leftTheFront, type RunFacts } from './targets';
+import { finishLineTargets, leftTheFront, prebuiltOutcome, type RunFacts } from './targets';
 
 const MB = 1024;
 const good = (): RunFacts => ({
@@ -18,7 +18,8 @@ const by = (f: RunFacts, prefix: string) => finishLineTargets(f).find((t) => t.m
 describe('finish-line targets', () => {
   it('a good run passes every measured target; whole-run freeze and desktop counts are not pass/fail', () => {
     const t = finishLineTargets(good());
-    expect(t.filter((x) => x.pass === false)).toEqual([]);
+    const informational = ['longest UI freeze, whole run', 'counts identical'];
+    for (const x of t) expect([x.measure, x.pass]).toEqual([x.measure, informational.some((m) => x.measure.startsWith(m)) ? null : true]);
     expect(by(good(), 'first sync').value).toBe(170);
     expect(by(good(), 'longest UI freeze during syncs').value).toBe(60);   // the episodes stage is not a sync
     expect(by(good(), 'first-sync peak memory').value).toBe(200);
@@ -59,24 +60,37 @@ describe('finish-line targets', () => {
     expect(by(f, 'first sync')).toMatchObject({ value: 180.4, pass: false });
   });
 
-  it('a missing memory reading (-1) fails', () => {
-    const f = good(); f.stages[0].peakPssKb = -1;
-    expect(by(f, 'first-sync peak memory').pass).toBe(false);
+  it('a missing memory reading fails, with a note', () => {
+    const f = good(); f.stages[0].peakPssKb = null;
+    expect(by(f, 'first-sync peak memory')).toMatchObject({ value: null, pass: false, note: 'no value' });
+    const idle = good(); idle.idleWorkersUp = { peakPssKb: null, valid: true };
+    expect(by(idle, 'idle memory')).toMatchObject({ value: null, pass: false, note: 'no value' });
   });
 
   it('search passes only with rows, in time', () => {
     const f = good(); f.search = { ms: 100, ok: true, rows: 0 };
     expect(by(f, 'guide search').pass).toBe(false);
     f.search = null; expect(by(f, 'guide search').pass).toBe(false);
+    f.search = { ms: 100, ok: false, rows: 5 }; expect(by(f, 'guide search')).toMatchObject({ pass: false, note: 'failed' });
     f.search = { ms: 1840, ok: true, rows: 293 }; expect(by(f, 'guide search')).toMatchObject({ value: 1840, pass: false });
   });
 });
 
 describe('app state during the run', () => {
   it('only a state other than active counts as leaving the front (Android reports active once at start)', () => {
-    expect(leftTheFront(['2026-12-03T05:49:34.872Z active'])).toBe(false);
+    const at = '2026-12-03T05:49:34.872Z';
+    expect(leftTheFront([{ at, state: 'active' }])).toBe(false);
     expect(leftTheFront([])).toBe(false);
-    expect(leftTheFront(['t background', 't active'])).toBe(true);
-    expect(leftTheFront(['t inactive'])).toBe(true);
+    expect(leftTheFront([{ at, state: 'background' }, { at, state: 'active' }])).toBe(true);
+    expect(leftTheFront([{ at, state: 'inactive' }])).toBe(true);
+  });
+});
+
+describe('prebuilt outcome from the sync log', () => {
+  it('reads the lines tmdb-prebuilt and sync-vod write', () => {
+    expect(prebuiltOutcome('TMDB match: installed prebuilt titles from 2026-12-02 (1256587 movies, 200236 series)')).toBe('installed');
+    expect(prebuiltOutcome('TMDB match: prebuilt titles unavailable: getaddrinfo ENOTFOUND github.com')).toBe('unavailable');
+    expect(prebuiltOutcome('TMDB match: using cached movie titles from 2026-12-02')).toBe('current');
+    expect(prebuiltOutcome('Got 9999 channels')).toBeNull();
   });
 });

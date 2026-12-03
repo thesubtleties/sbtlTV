@@ -1,19 +1,20 @@
 import { AppState, Platform as RNPlatform } from 'react-native';
-import type { DataSettings, Source } from '@sbtltv/core';
+import type { DataRequestBody, DataSettings, ReplyForBody, Source } from '@sbtltv/core';
 import type { SyncJob } from '@sbtltv/data';
 import { native as SbtlNative } from '../native/sbtl-native';
 import type { DataClient } from '../client/data-client';
 import type { TvControlReply } from '../worker/protocol';
 import { readTestLogins, sendToTestComputer } from './handoff';
-import { startFrameGaps, startMeasure, type Measured } from './measure';
-import { finishLineTargets, leftTheFront, type StageFacts } from './targets';
+import { mbFromKb, startFrameGaps, startMeasure, type Measured } from './measure';
+import { finishLineTargets, leftTheFront, prebuiltOutcome, type AppStateChange, type Prebuilt, type StageFacts } from './targets';
 
 export interface StageResult extends Measured { stage: string; kind: StageFacts['kind']; ok: boolean; problems: string[]; ms: number; counts: Record<string, number>; diskMb: Record<string, number> }
-export interface QueryResult { query: string; ms: number; rows: number; ok: boolean; error?: string; longestFreezeMs: number; peakPssMb: number }
-type Status = Extract<TvControlReply, { type: 'debug-counts' }>;
+export interface QueryResult { query: string; ms: number; rows: number; ok: boolean; error?: string; longestFreezeMs: number; peakPssMb: number | null }
+type WorkerStatus = Extract<TvControlReply, { type: 'debug-status' }>;
+type Counts = Extract<TvControlReply, { type: 'debug-counts' }>;
 
 const docs = () => SbtlNative.dirs().document;
-const mb = (b: number) => Math.round((b / 1048576) * 10) / 10;
+const mbFromBytes = (b: number) => Math.round((b / 1048576) * 10) / 10;
 const settings: DataSettings = { epgRefreshHours: 6, vodRefreshHours: 24, allowLanSources: false, debugLoggingEnabled: true };
 const STAGE_TIMEOUT_MS = 30 * 60_000;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -69,14 +70,22 @@ export async function runStickTest(getClient: () => DataClient, clientExisted: b
   log('stick', `before the run: data file ${present.data}, titles file ${present.titles}, data worker already started ${clientExisted} (${docs()})`);
   // Fire OS's screensaver sends the app to the background (timers pause, the coordinator holds new jobs).
   const awake = SbtlNative.keepScreenOn(true);
-  const appStates: string[] = [];
-  const appSub = AppState.addEventListener('change', (st) => { appStates.push(`${new Date().toISOString()} ${st}`); log('stick', `app state: ${st}`); });
+  const appStates: AppStateChange[] = [];
+  const appSub = AppState.addEventListener('change', (state) => { appStates.push({ at: new Date().toISOString(), state }); log('stick', `app state: ${state}`); });
   const client = getClient();
   // The running stage's problems: a failed or parked progress report, a crashed job, a dead data worker.
   let current: { problems: string[] } | null = null;
   const problem = (p: string) => { current?.problems.push(p); };
+  // The prebuilt titles outcome, read as the lines arrive (the kept log drops its oldest lines on a long run).
+  // installed > unavailable > current: after installing, the matcher also logs "using cached".
+  let prebuilt: Prebuilt = 'unknown';
+  const rank: Record<Prebuilt, number> = { unknown: 0, current: 1, unavailable: 2, installed: 3 };
   const offLog = client.onControl((r) => {
-    if (r.type === 'log') { log(r.category, r.message); if (/Job \S+ crashed/.test(r.message)) problem(`crashed: ${r.message.slice(0, 200)}`); }
+    if (r.type === 'log') {
+      log(r.category, r.message);
+      if (/Job \S+ crashed/.test(r.message)) problem(`crashed: ${r.message.slice(0, 200)}`);
+      const o = prebuiltOutcome(r.message); if (o && rank[o] > rank[prebuilt]) prebuilt = o;
+    }
     else if (r.type === 'sync') {
       log('progress', JSON.stringify(r.progress)); status(`${r.progress.stage} ${r.progress.state}${r.progress.message ? ': ' + r.progress.message : ''}`);
       if (r.progress.state === 'failed') problem(`${r.progress.stage} failed${r.progress.parked ? ' (parked)' : ''}`);
@@ -88,14 +97,20 @@ export async function runStickTest(getClient: () => DataClient, clientExisted: b
     const syncT0 = Date.now();
     const sources = await ensureInit(client);
     let tag = 1;
-    const workerStatus = async (): Promise<Status> => {
+    const counts = async (): Promise<Counts['counts']> => {
       const t = tag++;
-      const reply = nextControl(client, (r): r is Status => r.type === 'debug-counts' && r.tag === t, 60_000);
+      const reply = nextControl(client, (r): r is Counts => r.type === 'debug-counts' && r.tag === t, 60_000);
       client.control({ type: 'debug-counts', tag: t });
+      return (await reply).counts;
+    };
+    const workerStatus = (): Promise<WorkerStatus> => {
+      const t = tag++;
+      const reply = nextControl(client, (r): r is WorkerStatus => r.type === 'debug-status' && r.tag === t, 60_000);
+      client.control({ type: 'debug-status', tag: t });
       return reply;
     };
     const size = (p: string) => (SbtlNative.exists(p) ? SbtlNative.size(p) : 0);
-    const disk = () => ({ data: mb(size(dataFile) + size(`${dataFile}-wal`)), tmdb: mb(size(titlesFile)), free: mb(SbtlNative.memoryInfo().freeDiskBytes) });
+    const disk = () => ({ data: mbFromBytes(size(dataFile) + size(`${dataFile}-wal`)), tmdb: mbFromBytes(size(titlesFile)), free: mbFromBytes(SbtlNative.memoryInfo().freeDiskBytes) });
     const stages: StageResult[] = [];
     const stage = async (name: string, kind: StageFacts['kind'], job: SyncJob) => {
       status(`running ${name}...`); const t0 = Date.now(); const t = tag++;
@@ -107,9 +122,8 @@ export async function runStickTest(getClient: () => DataClient, clientExisted: b
         // manual, as a Sync press: a job parked by earlier crashes runs again (and is reported parked at start).
         client.control({ type: 'debug-job', job, tag: t, manual: true });
         await done;
-      } catch (e) { mine.problems.push(`no result: ${(e as Error).message}`); throw e; }
-      finally { m = stop(); current = null; }
-      stages.push({ stage: name, kind, ok: mine.problems.length === 0, problems: mine.problems, ms: Date.now() - t0, ...m, counts: (await workerStatus()).counts, diskMb: disk() });
+      } finally { m = stop(); current = null; }
+      stages.push({ stage: name, kind, ok: mine.problems.length === 0, problems: mine.problems, ms: Date.now() - t0, ...m, counts: await counts(), diskMb: disk() });
       log('stick', `stage ${name}: ${JSON.stringify(stages[stages.length - 1])}`);
     };
     for (const s of sources) {
@@ -118,23 +132,25 @@ export async function runStickTest(getClient: () => DataClient, clientExisted: b
     }
     const syncWallMs = stages.length ? Date.now() - syncT0 : null;
     const queries: QueryResult[] = [];
-    const q = async (name: string, body: Record<string, unknown>) => {
+    const q = async <B extends DataRequestBody>(name: string, body: B): Promise<{ data: ReplyForBody<B> | undefined; result: QueryResult }> => {
       const stop = startMeasure(`query ${name}`); const t0 = Date.now();
-      let data: unknown; let error: string | undefined; let m: Measured;
-      try { data = await client.query(body as never); } catch (e) { error = (e as Error).message; } finally { m = stop(); }
-      const rows = Array.isArray(data) ? data.length : data && typeof data === 'object' ? Object.values(data as object).reduce((n: number, v) => n + (Array.isArray(v) ? v.length : 0), 0) : typeof data === 'number' ? data : 0;
-      queries.push({ query: name, ms: Date.now() - t0, rows, ok: error === undefined, error, longestFreezeMs: m.longestFreezeMs, peakPssMb: m.peakPssMb });
-      return data;
+      let data: ReplyForBody<B> | undefined; let error: string | undefined; let m: Measured;
+      try { data = await client.query(body); } catch (e) { error = (e as Error).message; } finally { m = stop(); }
+      const d: unknown = data;
+      const rows = Array.isArray(d) ? d.length : d && typeof d === 'object' ? Object.values(d).reduce((n: number, v) => n + (Array.isArray(v) ? v.length : 0), 0) : typeof d === 'number' ? d : 0;
+      const result: QueryResult = { query: name, ms: Date.now() - t0, rows, ok: error === undefined, error, longestFreezeMs: m.longestFreezeMs, peakPssMb: m.peakPssMb };
+      queries.push(result);
+      return { data, result };
     };
     const sourceIds = sources.map((s) => s.id);
-    const cats = ((await q('categories', { type: 'categories', sourceIds })) as { category_id: string }[] | undefined) ?? [];
-    const chans = ((await q('channels of the first category', { type: 'channels', categoryId: cats[0]?.category_id ?? null, sourceIds, sort: 'number' })) as { stream_id: string }[] | undefined) ?? [];
+    const cats = (await q('categories', { type: 'categories', sourceIds })).data ?? [];
+    const chans = (await q('channels of the first category', { type: 'channels', categoryId: cats[0]?.category_id ?? null, sourceIds, sort: 'number' })).data ?? [];
     const now = Date.now();
     await q('guide window: 50 channels x 6 h', { type: 'programsInRange', streamIds: chans.slice(0, 50).map((c) => c.stream_id), windowStartMs: now, windowEndMs: now + 6 * 3600_000 });
-    await q('guide search "news"', { type: 'guideSearch', query: 'news', sourceIds, nowMs: now, hideAdult: true });
-    const vcats = ((await q('movie categories', { type: 'vodCategories', kind: 'movie', sourceIds })) as { category_id: string }[] | undefined) ?? [];
+    const search = (await q('guide search "news"', { type: 'guideSearch', query: 'news', sourceIds, nowMs: now, hideAdult: true })).result;
+    const vcats = (await q('movie categories', { type: 'vodCategories', kind: 'movie', sourceIds })).data ?? [];
     await q('movies of the first category', { type: 'movies', by: { kind: 'categories', categoryIds: vcats.slice(0, 1).map((c) => c.category_id) }, sourceIds, limit: 200 });
-    const series = ((await q('series (all, 50)', { type: 'series', by: { kind: 'all' }, sourceIds, limit: 50 })) as { series_id: string }[] | undefined) ?? [];
+    const series = (await q('series (all, 50)', { type: 'series', by: { kind: 'all' }, sourceIds, limit: 50 })).data ?? [];
     if (series[0]) {
       await stage('episodes (first series)', 'episodes', { kind: 'episodes', sourceId: sourceIds[0], seriesId: series[0].series_id });
       await q('episodes of the first series', { type: 'episodes', seriesIds: [series[0].series_id] });
@@ -158,21 +174,16 @@ export async function runStickTest(getClient: () => DataClient, clientExisted: b
     };
     const idleWorkersUp = await idleWindow('job workers up', 5_000, true);
     const idleWorkersClosed = await idleWindow('job workers closed', AFTER_IDLE_CLOSE_MS, false);
-    const has = (re: RegExp) => logs.some((l) => re.test(l));
-    const prebuilt = has(/installed prebuilt titles/) ? 'installed' : has(/prebuilt titles unavailable/) ? 'unavailable' : has(/using cached (movie|series) titles/) ? 'current' : 'unknown';
-    const search = queries.find((x) => x.query.startsWith('guide search'));
     const wholeRunFreezeMs = wholeRun();
     const targets = finishLineTargets({
       cold: !present.data && !present.titles, prebuilt, interrupted: leftTheFront(appStates), syncWallMs,
-      stages: stages.map((x) => ({ stage: x.stage, kind: x.kind, ok: x.ok, longestFreezeMs: x.longestFreezeMs, peakPssKb: x.peakPssKb })),
-      wholeRunFreezeMs, idleWorkersUp: { peakPssKb: idleWorkersUp.peakPssKb, valid: idleWorkersUp.valid, why: idleWorkersUp.why },
-      search: search ? { ms: search.ms, ok: search.ok, rows: search.rows } : null,
+      stages, wholeRunFreezeMs, idleWorkersUp, search,
     });
     log('stick', `targets ${JSON.stringify(targets)}`);
     const results = {
       device: { ...(RNPlatform.constants as object), keptAwake: awake },
       // Before getClient(): UI only, unless an earlier button had started the data worker.
-      beforeRun: { pssMb: Math.round(beforeRun.pssKb / 1024), dataWorkerAlreadyStarted: clientExisted },
+      beforeRun: { pssMb: mbFromKb(beforeRun.pssKb), dataWorkerAlreadyStarted: clientExisted },
       present, prebuilt, appStates, targets, idle: { workersUp: idleWorkersUp, workersClosed: idleWorkersClosed },
       stages, queries,
       gaps: ['TV log keeps provider hostnames in error text (desktop labels them in main): label before any log sharing'],

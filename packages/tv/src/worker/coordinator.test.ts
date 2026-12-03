@@ -259,17 +259,17 @@ describe('coordinator', () => {
   it('debug-counts reports row counts', () => {
     const s = setup(); s.init();
     s.c.handle({ t: 'ctl', msg: { type: 'debug-counts', tag: 9 } });
-    expect(s.out).toContainEqual({ t: 'ctl', reply: { type: 'debug-counts', tag: 9, counts: { channels: 0, programmes: 0, links: 0, movies: 0, series: 0, moviesMatched: 0, seriesMatched: 0 }, workers: { sync: false, quick: false }, background: false } });
+    expect(s.out).toContainEqual({ t: 'ctl', reply: { type: 'debug-counts', tag: 9, counts: { channels: 0, programmes: 0, links: 0, movies: 0, series: 0, moviesMatched: 0, seriesMatched: 0 } } });
   });
 
-  it('debug-counts says which job workers are up and whether the app is in the background (stick idle windows)', () => {
+  it('debug-status says which job workers are up and whether the app is in the background (stick idle windows)', () => {
     const s = setup(); s.init();
     s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
     s.of('sync')[0].send({ type: 'ready' });
-    s.c.handle({ t: 'ctl', msg: { type: 'debug-counts', tag: 1 } });
-    expect(s.out).toContainEqual(expect.objectContaining({ reply: expect.objectContaining({ tag: 1, workers: { sync: true, quick: false }, background: false }) }));
+    s.c.handle({ t: 'ctl', msg: { type: 'debug-status', tag: 1 } });
+    expect(s.out).toContainEqual({ t: 'ctl', reply: { type: 'debug-status', tag: 1, workers: { sync: true, quick: false }, background: false } });
     s.c.handle({ t: 'ctl', msg: { type: 'lifecycle', state: 'background' } });
-    s.c.handle({ t: 'ctl', msg: { type: 'debug-counts', tag: 2 } });
+    s.c.handle({ t: 'ctl', msg: { type: 'debug-status', tag: 2 } });
     expect(s.out).toContainEqual(expect.objectContaining({ reply: expect.objectContaining({ tag: 2, background: true }) }));
   });
 
