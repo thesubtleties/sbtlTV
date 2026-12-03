@@ -364,3 +364,24 @@ describe('groupAirings folds each distinct title once (stick: 6,400 rows took 1.
     }
   });
 });
+
+describe('isTitleMatch without splitting titles into words (stick: a Unicode word split per group cost 935 ms)', () => {
+  // isTitleMatch before, verbatim.
+  const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const wordsOf = (t: string) => t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  function isTitleMatchOld(title: string, query: string): boolean {
+    const folded = fold(title);
+    const inTitle = [...wordsOf(folded), ...wordsOf(folded.replace(/['\u2019]/g, ''))];
+    const words = wordsOf(fold(query));
+    return (words.length > 1 ? words.filter((w) => w !== 'and') : words).every((w) => inTitle.some((t) => t.startsWith(w)));
+  }
+  it('answers exactly as before (fuzz: accents, apostrophes, symbols, astral letters, numbers, scripts)', () => {
+    let seed = 5; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const bits = ['news', 'News', 'NEWS', "grey's", 'grey\u2019s', 'greys', 'anatomy', 'the', 'and', '&', 'fútbol', 'futbol', 'e!', '24/7', '1', 'Ñoño', 'новости', '日本', '𝐀𝐁𝐂', '😀', 'a', 'ab', "'", '-', ':', ' ', 'ⅷ', 'ǆ', 'ﬁ', 'x\u0301y', 'abc123', '٣'];
+    const phrase = (n: number) => Array.from({ length: n }, () => bits[Math.floor(rnd() * bits.length)]).join(rnd() < 0.5 ? ' ' : '');
+    for (let i = 0; i < 20000; i++) {
+      const title = phrase(1 + Math.floor(rnd() * 6)); const query = phrase(1 + Math.floor(rnd() * 3));
+      expect([title, query, isTitleMatch(title, query)]).toEqual([title, query, isTitleMatchOld(title, query)]);
+    }
+  });
+});

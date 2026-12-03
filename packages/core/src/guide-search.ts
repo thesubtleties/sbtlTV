@@ -140,9 +140,23 @@ export function matchRanges(text: string, query: string): Array<[number, number]
 }
 
 const titleQueryWords = (query: string) => { const words = wordsOf(fold(query)); return words.length > 1 ? words.filter((w) => w !== 'and') : words; };
+// A word of the search starts a word of the title: found at a position whose previous character is no letter or
+// digit. Query words are letters and digits only, so that is "a prefix of some title word" without splitting the
+// title (a Unicode word split per title cost ~350 µs under Hermes; the guide search checks thousands per search).
+const WORD_CHAR = /^[\p{L}\p{N}]$/u;
+function startsWord(text: string, p: number): boolean {
+  if (p === 0) return true;
+  const low = text.charCodeAt(p - 1);
+  const prev = low >= 0xdc00 && low <= 0xdfff && p >= 2 ? String.fromCodePoint(text.codePointAt(p - 2)!) : text[p - 1];
+  return !WORD_CHAR.test(prev);
+}
+function hasWordStarting(text: string, w: string): boolean {
+  for (let p = text.indexOf(w); p !== -1; p = text.indexOf(w, p + 1)) if (startsWord(text, p)) return true;
+  return false;
+}
 function titleMatchFolded(folded: string, words: string[]): boolean {
-  const inTitle = [...wordsOf(folded), ...wordsOf(folded.replace(/['\u2019]/g, ''))];
-  return words.every((w) => inTitle.some((t) => t.startsWith(w)));
+  const plain = folded.replace(/['\u2019]/g, '');   // Grey's also counts as greys
+  return words.every((w) => hasWordStarting(folded, w) || (plain !== folded && hasWordStarting(plain, w)));
 }
 
 /** Every word starts a word of the title. Grey's counts as greys, and & as and. */
