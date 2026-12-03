@@ -45,8 +45,6 @@ export type ToSync =
 export type FromSync =
   | { type: 'ready' }
   | { type: 'job-finished' }
-  // Every 30 s while a job runs: the data worker's watchdog stops a worker silent for 10 minutes.
-  | { type: 'alive' }
   | { type: 'progress'; progress: SyncProgress }
   | { type: 'changed'; tables: DataTable[]; sourceId: string | null }
   | { type: 'log'; category: string; message: string }

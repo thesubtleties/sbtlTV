@@ -5,7 +5,7 @@
  * passed in, so this runs under vitest on real SQLite.
  */
 import type { DataSettings, DataTable, Source, SyncProgress } from '@sbtltv/core';
-import { openDatabase, PREBUILT_RELEASES_URL, runJob, type Db, type Platform, type StageContext, type SyncJob } from '@sbtltv/data';
+import { openDatabase, PREBUILT_RELEASES_URL, runJob, type Db, type Platform, type StageContext } from '@sbtltv/data';
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import type { FromSync, SyncInit, ToSync } from './protocol';
 
@@ -15,10 +15,7 @@ export interface SyncRunnerDeps {
   post(m: FromSync): void;
   exit(): void;
   applySettings(s: DataSettings): void;   // LAN rule for this runtime
-  run?: (ctx: StageContext, sources: Source[], job: SyncJob) => Promise<void>;   // tests only; runJob otherwise
 }
-
-export const ALIVE_EVERY_MS = 30_000;
 
 // Every log line built from an error goes through the redactor: provider errors can carry URLs with logins.
 const errorText = (e: unknown) => cleanErrorText(e instanceof Error ? e.stack ?? e.message : String(e));
@@ -66,12 +63,9 @@ export function createSyncRunner(d: SyncRunnerDeps): { handle(m: ToSync): void }
           const job = m.job;
           // The temp folder lives in the cache, which Android or the user may empty while the app runs.
           d.mkdirs(init.tempDir);
-          // Heard while the job runs (only when this thread is free between steps; a long synchronous step is
-          // covered by the watchdog's 10 minutes).
-          const alive = setInterval(() => d.post({ type: 'alive' }), ALIVE_EVERY_MS);
-          (d.run ?? runJob)(ctx(), sources, job)
+          runJob(ctx(), sources, job)
             .catch((e) => log('sync', `Job ${job.kind} crashed: ${errorText(e)}`))
-            .finally(() => { clearInterval(alive); d.post({ type: 'job-finished' }); });
+            .finally(() => d.post({ type: 'job-finished' }));
           break;
         }
         case 'shutdown':

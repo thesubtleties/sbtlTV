@@ -28,6 +28,8 @@ class FakeTimers implements Timers {
     this.now = end;
   }
   get pending() { return this.items.size; }
+  // Device sleep: the wall clock jumps, timers (monotonic on Android) don't move closer to firing.
+  suspend(ms: number) { this.now += ms; for (const t of this.items.values()) t.at += ms; }
 }
 
 const settings: DataSettings = { epgRefreshHours: 6, vodRefreshHours: 24, allowLanSources: false, debugLoggingEnabled: false };
@@ -366,25 +368,43 @@ describe('coordinator', () => {
   });
 
   describe('hang watchdog', () => {
-    it('a worker running a job that says nothing for 10 minutes is stopped; that is a crash (stage failed, strike)', () => {
+    it('a job worker with no progress for 20 minutes is stopped; that is a crash (stage failed, strike)', () => {
       const s = setup(); s.init();
       s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
       const l = s.of('sync')[0]; l.send({ type: 'ready' });
-      s.timers.tick(9 * 60_000);
+      s.timers.tick(19 * 60_000);
       expect(l.terminated).toBe(false);
       s.timers.tick(2 * 60_000);
       expect(l.terminated).toBe(true);
       expect(failedStage(s.out)).toBe(true);
     });
-    it('heartbeats keep a long job alive; an idle worker is never stopped by the watchdog', () => {
+    it("the job's own progress and log lines keep it alive; an idle worker is never stopped by the watchdog", () => {
       const s = setup(); s.init();
       s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
       const l = s.of('sync')[0]; l.send({ type: 'ready' });
-      for (let i = 0; i < 40; i++) { s.timers.tick(30_000); l.send({ type: 'alive' }); }   // 20 minutes of work
+      for (let i = 0; i < 8; i++) { s.timers.tick(5 * 60_000); l.send({ type: 'log', category: 'vod', message: `step ${i}` }); }   // 40 min of work
       expect(l.terminated).toBe(false);
       l.send({ type: 'job-finished' });
       s.timers.tick(SYNC_IDLE_MS - 1);
       expect(l.terminated).toBe(false);
+    });
+    it('the stick sleeping mid-job is not silence: the job carries on after wake', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+      const l = s.of('sync')[0]; l.send({ type: 'ready' });
+      s.timers.tick(5 * 60_000);
+      s.timers.suspend(60 * 60_000);   // an hour in standby
+      s.timers.tick(2 * 60_000);
+      expect(l.terminated).toBe(false);
+      expect(failedStage(s.out)).toBe(false);
+    });
+    it('a worker that never gets ready is stopped after 20 minutes, so its lane can start again', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      s.timers.tick(21 * 60_000);
+      expect(s.of('sync')[0].terminated).toBe(true);
+      s.timers.tick(1000);
+      expect(s.of('sync')).toHaveLength(2);
     });
   });
 
@@ -392,24 +412,27 @@ describe('coordinator', () => {
     const lifecycle = (s: ReturnType<typeof setup>, state: 'background' | 'active') => s.c.handle({ t: 'ctl', msg: { type: 'lifecycle', state } });
     const parked = (out: FromData[]) => out.filter((m) => m.t === 'event' && m.ev.kind === 'sync' && m.ev.progress.parked).length;
 
-    it('the running job finishes, the next one waits until the app is back in front', () => {
+    it('the running job finishes and its worker closes; nothing new starts until the app is back, then it runs', () => {
       const s = setup(); s.init();
       s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' }); s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
       const l = s.of('sync')[0]; l.send({ type: 'ready' });
       lifecycle(s, 'background');
       l.send({ type: 'job-finished' });
       expect(jobsOf(l.posts)).toEqual(['channels']);
-      s.timers.tick(20 * 60_000);   // held for a long time: the watchdog leaves a job that isn't running alone
-      expect(l.terminated).toBe(false);
+      expect(l.posts.at(-1)).toEqual({ type: 'shutdown' });
+      s.timers.tick(30 * 60_000);   // restart timers, scheduler ticks: still nothing starts in the background
+      expect(s.of('sync')).toHaveLength(1);
       lifecycle(s, 'active');
-      expect(jobsOf(l.posts)).toEqual(['channels', 'vod']);
+      expect(s.of('sync')).toHaveLength(2);
+      s.of('sync')[1].send({ type: 'ready' });
+      expect(jobsOf(s.of('sync')[1].posts)).toEqual(['vod']);
     });
 
     it('Android killing the app while it is in the background is not a strike', () => {
       const a = setup(); a.init();
       a.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
       a.of('sync')[0].send({ type: 'ready' });
-      lifecycle(a, 'background');   // then the process is killed
+      lifecycle(a, 'background');
       const b = setup({ root: a.root }); b.init();
       b.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
       b.of('sync')[0].send({ type: 'ready' });
@@ -418,18 +441,76 @@ describe('coordinator', () => {
       expect(parked(c.out)).toBe(0);
     });
 
-    it('a job held in the background is not a strike either when the app is killed before it runs', () => {
+    it('after a trip to the background, a job still running is marked running again: an app death then is a strike', () => {
       const a = setup(); a.init();
       a.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
-      lifecycle(a, 'background');
-      a.of('sync')[0].send({ type: 'ready' });   // the job is held, not started
-      expect(jobsOf(a.of('sync')[0].posts)).toEqual([]);
+      a.of('sync')[0].send({ type: 'ready' });
+      lifecycle(a, 'background'); lifecycle(a, 'active');   // then the app dies in front
       const b = setup({ root: a.root }); b.init();
       b.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
-      lifecycle(b, 'background'); b.of('sync')[0].send({ type: 'ready' });
+      b.of('sync')[0].send({ type: 'ready' });
+      lifecycle(b, 'background'); lifecycle(b, 'active');
       const c = setup({ root: a.root }); c.init();
-      expect(parked(c.out)).toBe(0);
+      expect(parked(c.out)).toBe(1);
     });
+
+    it('the app in the background before init: due jobs wait until it is in front', () => {
+      const s = setup({ enabled: true });
+      lifecycle(s, 'background');
+      s.init();
+      expect(s.links).toHaveLength(0);
+      lifecycle(s, 'active');
+      expect(s.of('sync')).toHaveLength(1);
+    });
+
+    it('low memory in the background: an idle worker closes, and the end of the hold starts nothing', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncEpisodes', seriesId: '42' });
+      const q = s.of('quick')[0]; q.send({ type: 'ready' }); q.send({ type: 'job-finished' });
+      lifecycle(s, 'background');
+      s.c.handle({ t: 'ctl', msg: { type: 'trim', level: 40 } });
+      expect(q.posts.at(-1)).toEqual({ type: 'shutdown' });
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      s.timers.tick(2 * 60_000);
+      expect(s.of('sync')).toHaveLength(0);
+    });
+  });
+
+  describe('strikes go with their source', () => {
+    const parkChannels = (s: ReturnType<typeof setup>) => {
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      for (let i = 0; i < 2; i++) { const l = s.of('sync').at(-1)!; l.send({ type: 'ready' }); l.exit('crashed'); s.timers.tick(SCHEDULER_INTERVAL_MS); }
+    };
+    const reportedAfterRestart = (root: string, sources: Source[]) => {
+      const n = setup({ root }); n.init(sources);
+      return n.out.filter((m) => m.t === 'event' && m.ev.kind === 'sync' && m.ev.progress.parked).length;
+    };
+    it('removed from the sources: forgotten', () => {
+      const s = setup(); s.init(); parkChannels(s);
+      s.c.handle({ t: 'ctl', msg: { type: 'sources', sources: [{ ...source(), id: 'src-2' }] } });
+      expect(reportedAfterRestart(s.root, [source(), { ...source(), id: 'src-2' }])).toBe(0);
+    });
+    it('deleted with the deleteSource control: forgotten', () => {
+      const s = setup(); s.init(); parkChannels(s);
+      s.c.handle({ t: 'ctl', msg: { type: 'deleteSource', sourceId: 'src-1' } });
+      expect(reportedAfterRestart(s.root, [source()])).toBe(0);
+    });
+    it('gone while the app was closed: forgotten at the next start', () => {
+      const s = setup(); s.init(); parkChannels(s);
+      const n = setup({ root: s.root }); n.init([{ ...source(), id: 'src-2' }]);
+      expect(reportedAfterRestart(s.root, [source(), { ...source(), id: 'src-2' }])).toBe(0);
+    });
+  });
+
+  it("a low-memory close mark doesn't outlive a crash: the next worker runs its queue", () => {
+    const s = setup(); s.init();
+    s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' }); s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+    s.of('sync')[0].send({ type: 'ready' });
+    s.c.handle({ t: 'ctl', msg: { type: 'trim', level: 15 } });
+    s.of('sync')[0].exit('crashed');
+    s.timers.tick(2 * 60_000);   // hold over, backoff over
+    const l = s.of('sync').at(-1)!; l.send({ type: 'ready' }); l.send({ type: 'job-finished' });
+    expect(jobsOf(l.posts)).toEqual(['channels', 'vod']);
   });
 
   describe('low memory', () => {
@@ -455,7 +536,7 @@ describe('coordinator', () => {
       s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' }); s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
       const l = s.of('sync')[0]; l.send({ type: 'ready' });
       trim(s);
-      s.timers.tick(90_000); l.send({ type: 'alive' });   // the vod job runs past the 60 s hold
+      s.timers.tick(90_000); l.send({ type: 'log', category: 'vod', message: 'still going' });   // the vod job runs past the 60 s hold
       l.send({ type: 'job-finished' });
       expect(l.posts.at(-1)).toEqual({ type: 'shutdown' });
       expect(jobsOf(l.posts)).toEqual(['vod']);
