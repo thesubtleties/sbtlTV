@@ -82,6 +82,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   let lowMemoryUntil = 0;
   let lowMemoryTimer: unknown = null;
   const lowMemory = () => now() < lowMemoryUntil;
+  // Lanes running a job at the signal: their worker goes when that job ends, however long it takes.
+  const closeAfterJob: Record<LaneName, boolean> = { sync: false, quick: false };
   const held: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
   let watchdogTimer: unknown = null;
   const inFlight: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
@@ -122,7 +124,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   function done(lane: LaneName): void {
     const job = inFlight[lane]; inFlight[lane] = null;
     // Low memory: this worker takes nothing more (rest before finished, so the next job isn't sent) and goes.
-    const leaving = lowMemory() && links[lane] !== null;
+    const leaving = (lowMemory() || closeAfterJob[lane]) && links[lane] !== null;
+    closeAfterJob[lane] = false;
     if (leaving) lanes.rest(lane);
     lanes.finished(lane);
     if (job) {
@@ -134,8 +137,11 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         catch (e) { log('data', `reading TMDB moves failed: ${errorText(e)}`); }
       }
     }
-    if (leaving) closeWorker(lane, 'low memory');
-    else if (lanes.pending(lane).length === 0) startIdleTimer(lane);
+    if (leaving) {
+      closeWorker(lane, 'low memory');
+      // Hold already over (a long job): the queue gets a fresh worker now; its memory starts from zero.
+      if (lanes.pending(lane).length > 0) ensureWorker(lane);
+    } else if (lanes.pending(lane).length === 0) startIdleTimer(lane);
   }
 
   function enqueue(job: SyncJob, opts?: EnqueueOptions): boolean {
@@ -168,7 +174,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   }
 
   function onWorkerExit(lane: LaneName, why: string): void {
-    const dead = links[lane]; links[lane] = null; inFlight[lane] = null; held[lane] = null;
+    const dead = links[lane]; links[lane] = null; inFlight[lane] = null; held[lane] = null; closeAfterJob[lane] = false;
     stopIdleTimer(lane);
     try { dead?.terminate(); } catch { /* already gone */ }
     log('data', `${lane} worker stopped: ${why}`);
@@ -215,7 +221,10 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     lowMemoryUntil = now() + LOW_MEMORY_HOLD_MS;
     if (lowMemoryTimer !== null) timers.clearTimeout(lowMemoryTimer);
     lowMemoryTimer = timers.setTimeout(endLowMemory, LOW_MEMORY_HOLD_MS);
-    for (const lane of LANES) if (links[lane] && !inFlight[lane]) closeWorker(lane, 'low memory');
+    for (const lane of LANES) {
+      if (!links[lane]) continue;
+      if (inFlight[lane]) closeAfterJob[lane] = true; else closeWorker(lane, 'low memory');
+    }
   }
   function endLowMemory(): void {
     lowMemoryUntil = 0;

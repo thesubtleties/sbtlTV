@@ -450,6 +450,19 @@ describe('coordinator', () => {
       s.of('sync')[1].send({ type: 'ready' });
       expect(jobsOf(s.of('sync')[1].posts)).toEqual(['vod']);
     });
+    it('a job still running when the hold ends: its worker still closes when it ends, and a fresh one takes the queue', () => {
+      const s = setup(); s.init();
+      s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' }); s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
+      const l = s.of('sync')[0]; l.send({ type: 'ready' });
+      trim(s);
+      s.timers.tick(90_000); l.send({ type: 'alive' });   // the vod job runs past the 60 s hold
+      l.send({ type: 'job-finished' });
+      expect(l.posts.at(-1)).toEqual({ type: 'shutdown' });
+      expect(jobsOf(l.posts)).toEqual(['vod']);
+      expect(s.of('sync')).toHaveLength(2);   // hold over: the queued job gets a fresh worker
+      s.of('sync')[1].send({ type: 'ready' });
+      expect(jobsOf(s.of('sync')[1].posts)).toEqual(['channels']);
+    });
     it('an idle worker closes at once; coming back in front ends the wait early', () => {
       const s = setup(); s.init();
       s.req({ type: 'syncEpisodes', seriesId: '42' });
