@@ -1,6 +1,7 @@
 // Messages between the UI, the data worker and the sync worker. The data requests, replies and events are desktop's
 // (@sbtltv/core data-protocol); the envelopes and the TV's control set are here.
 import type { ControlReply, DataEvent, DataReply, DataRequest, DataSettings, DataTable, Source, SyncProgress } from '@sbtltv/core';
+import type { SearchProfile, SearchProfileRequest } from './search-profile';
 import type { SyncJob } from '@sbtltv/data';
 import type { SelfTestResult } from '../selftest/runner';
 export type { SelfTestResult };
@@ -19,6 +20,7 @@ export type TvControl =
   | { type: 'debug-job'; job: SyncJob; tag: number; manual?: boolean }   // manual: unparks, as a Sync press does
   | { type: 'debug-counts'; tag: number }
   | { type: 'debug-status'; tag: number }   // stick test: which job workers are up, background or not
+  | { type: 'debug-search-profile'; tag: number; request: SearchProfileRequest }   // stick: guide search split into parts
   | { type: 'debug-kill'; lane: 'sync' | 'quick' }   // stick test: kill a lane's worker as a crash would
   | { type: 'debug-proof'; cmd: 'selftest' | 'cancel-test' };
 export type ToData = { t: 'req'; req: DataRequest } | { t: 'ctl'; msg: TvControl };
@@ -32,6 +34,7 @@ export type TvControlReply =
   | { type: 'debug-job-done'; tag: number }
   | { type: 'debug-counts'; tag: number; counts: Record<string, number> }
   | { type: 'debug-status'; tag: number; workers: { sync: boolean; quick: boolean }; background: boolean }
+  | { type: 'debug-search-profile'; tag: number; profile: SearchProfile | null; error?: string }
   | { type: 'debug-proof'; reply: ProofReply };
 export type FromData = { t: 'reply'; reply: DataReply } | { t: 'event'; ev: DataEvent } | { t: 'ctl'; reply: TvControlReply };
 

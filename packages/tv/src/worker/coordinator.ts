@@ -17,6 +17,7 @@ import { changedSourceIds, deletedSourceIds, dueJobs, JobLanes, jobKey, laneFor,
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import { clearTempDir } from '../host/temp';
 import { movesUpTo, type TmdbMovesPolicy } from '../host/moves';
+import { profileGuideSearch } from './search-profile';
 import type { FromData, FromSync, ToData, ToSync, TvControl } from './protocol';
 
 export interface SyncLink { post(m: ToSync): void; terminate(): void }
@@ -374,6 +375,12 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         break;
       }
       // The stick test's idle windows check which job workers really are up (and that the app stayed in front).
+      case 'debug-search-profile': {
+        if (!read) { ctl({ type: 'debug-search-profile', tag: m.tag, profile: null, error: 'data worker not running' }); break; }
+        try { ctl({ type: 'debug-search-profile', tag: m.tag, profile: profileGuideSearch(read, m.request) }); }
+        catch (e) { ctl({ type: 'debug-search-profile', tag: m.tag, profile: null, error: String((e as Error).message ?? e) }); }
+        break;
+      }
       case 'debug-status': ctl({ type: 'debug-status', tag: m.tag, workers: { sync: links.sync !== null, quick: links.quick !== null }, background }); break;
       default: break;   // debug-proof is the entry's (proofs.ts)
     }

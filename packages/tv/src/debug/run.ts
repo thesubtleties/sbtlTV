@@ -200,3 +200,34 @@ export async function runStickTest(getClient: () => DataClient, clientExisted: b
     throw e;
   } finally { offLog(); appSub.remove(); SbtlNative.keepScreenOn(false); wholeRun(); }
 }
+
+// Guide search profiling: the data worker's split of each search (search-profile.ts, cold + 2 warm), next to the
+// same search timed from the UI (worker time + reply transfer + decode on the UI thread), 3 times each.
+// Results to stick-search-profile.json. Needs synced data (run "Sync everything" once on this install).
+export async function runSearchProfile(getClient: () => DataClient, status: (s: string) => void): Promise<void> {
+  const client = getClient();
+  const sources = await ensureInit(client);
+  const sourceIds = sources.map((s) => s.id);
+  const terms = ['news', 'football', 'bbc', 'the', 'movie', 'li'];
+  let tag = 1000;
+  const out: unknown[] = [];
+  for (const query of terms) {
+    status(`search profile: ${query}`);
+    const nowMs = Date.now();
+    const t = tag++;
+    const reply = nextControl(client, (r): r is Extract<TvControlReply, { type: 'debug-search-profile' }> => r.type === 'debug-search-profile' && r.tag === t, 120_000);
+    client.control({ type: 'debug-search-profile', tag: t, request: { query, sourceIds, nowMs, hideAdult: true } });
+    const worker = await reply;
+    const fromUi: { ms: number; freezeMs: number; ok: boolean }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const gaps = startFrameGaps(); const t0 = Date.now(); let ok = true;
+      try { await client.query({ type: 'guideSearch', query, sourceIds, nowMs, hideAdult: true }); } catch { ok = false; }
+      fromUi.push({ ms: Date.now() - t0, freezeMs: gaps(), ok });
+    }
+    out.push({ query, worker: worker.profile, error: worker.error, fromUi });
+  }
+  const text = JSON.stringify({ device: RNPlatform.constants, at: new Date().toISOString(), searches: out }, null, 2);
+  SbtlNative.writeText(`${docs()}/stick-search-profile.json`, text);
+  await sendToTestComputer('stick-search-profile.json', text);
+  status('done: search profile written');
+}

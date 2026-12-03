@@ -4,7 +4,7 @@ import { runSelfTests } from '../selftest/runner';
 import { dbSuite } from '../selftest/db.selftest';
 import { filesSuite } from '../selftest/files.selftest';
 import { netSuite } from '../selftest/net.selftest';
-import { runStickTest } from './run';
+import { runSearchProfile, runStickTest } from './run';
 import { startDataClient } from '../client/start';
 import type { DataClient } from '../client/data-client';
 import type { SelfTestResult } from '../worker/protocol';
@@ -56,6 +56,12 @@ export function DebugScreen() {
     catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); }
     setBusy(false);
   };
+  const searchProfile = async () => {
+    setBusy(true);
+    try { await runSearchProfile(client, setStatus); }
+    catch (e) { setStatus(`search profile failed: ${(e as Error).message}`); }
+    setBusy(false);
+  };
   // duringRuns: usable while a run is busy (the kill button exists to interrupt one).
   const button = (label: string, onPress: () => void, enabled: boolean, first = false, duringRuns = false) => (
     <Pressable hasTVPreferredFocus={first} disabled={!enabled || (busy && !duringRuns)} onPress={onPress}
@@ -67,6 +73,7 @@ export function DebugScreen() {
     <View style={{ flex: 1, backgroundColor: '#000', padding: 40 }}>
       <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 20 }}>sbtlTV stick test</Text>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}{button('Worker self-test', () => viaWorker('selftest', 2), true)}{button('Worker cancel test', () => viaWorker('cancel-test', 1), true)}{button('Kill sync worker', () => { client().control({ type: 'debug-kill', lane: 'sync' }); console.log('WORKERTEST kill sent'); setStatus('kill sent to the sync worker'); }, true, false, true)}</View>
+      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}</View>
       <Text style={{ color: '#fff', fontSize: 18 }}>{status}</Text>
       <Text style={{ color: '#666', fontSize: 14, marginTop: 20 }}>frame {frame}</Text>
     </View>
