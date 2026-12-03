@@ -16,6 +16,8 @@ export function startDataClient(): DataClient {
       terminate: () => w.terminate(),
     };
   });
+  // Where the app is from the first moment (the data worker keeps it, also before init).
+  client.control({ type: 'lifecycle', state: AppState.currentState === 'active' ? 'active' : 'background' });
   const app = AppState.addEventListener('change', (s) => { if (s === 'active' || s === 'background') client.control({ type: 'lifecycle', state: s }); });
   const offTrim = native.onTrimMemory((level) => client.control({ type: 'trim', level }));
   return { ...client, close: () => { app.remove(); offTrim(); client.close(); } };
