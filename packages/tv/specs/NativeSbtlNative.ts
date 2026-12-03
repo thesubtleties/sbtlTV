@@ -17,6 +17,11 @@ export interface Spec extends TurboModule {
   readHead(path: string, bytes: number): string;
   uuid(): string;
   memoryInfo(): { pssKb: number; rssKb: number; freeDiskBytes: number };
+  // The process's memory sampled every 100 ms on a native thread (MemorySampler.kt), one stage at a time. kB; -1 =
+  // no reading. peakPssKb/lastPssKb = Pss + SwapPss (the stick swaps to zram); the parts' peaks beside it. Boolean: synchronous (see above).
+  memoryStageBegin(stage: string): boolean;
+  memoryStageEnd(): { stage: string; peakPssKb: number; peakRamPssKb: number; peakSwapPssKb: number; peakRssKb: number; lastPssKb: number; samples: number; maxReadUs: number };
+  keepScreenOn(on: boolean): boolean;   // false: no activity (a worker runtime)
   removeAsync(path: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   openText(path: string, chunkBytes: number): Promise<number>;

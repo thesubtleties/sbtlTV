@@ -52,7 +52,7 @@ export function DebugScreen() {
   };
   const sync = async () => {
     setBusy(true);
-    try { await runStickTest(client(), setStatus); }
+    try { await runStickTest(client, clientRef.current !== null, setStatus); }
     catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); }
     setBusy(false);
   };

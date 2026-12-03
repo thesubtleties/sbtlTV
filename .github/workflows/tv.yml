@@ -1,0 +1,104 @@
+name: TV
+# The TV app (packages/tv, npm outside the pnpm workspace) and the shared code it bundles. Tests on every change; the
+# release build only when something that only a native build exercises changed (Gradle, Kotlin, patches, codegen
+# spec, bundler config, dependencies) or what the release gate guards (App.tsx, src/debug), or by hand: that build
+# is also the SBTL_DEBUG_SCREEN release gate.
+on:
+  push:
+    branches: [tv]
+    paths:
+      - 'packages/tv/**'
+      - 'packages/data/**'
+      - 'packages/core/**'
+      - 'packages/local-adapter/**'
+      - 'packages/electron/src/log-redact.ts'
+      - '.github/workflows/tv.yml'
+  pull_request:
+    branches: [tv]
+    paths:
+      - 'packages/tv/**'
+      - 'packages/data/**'
+      - 'packages/core/**'
+      - 'packages/local-adapter/**'
+      - 'packages/electron/src/log-redact.ts'
+      - '.github/workflows/tv.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tv-${{ github.ref }}
+  # Only a PR's older runs: on `tv` each push run only diffs its own push, so a cancelled one would never get its
+  # release build.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+defaults:
+  run:
+    working-directory: packages/tv
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24, cache: npm, cache-dependency-path: packages/tv/package-lock.json }
+      - id: install
+        run: npm ci --ignore-scripts && npm run patch
+      - run: npx tsc --noEmit
+      - run: npx vitest run
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-test-${{ hashFiles('packages/tv/android/**/*.gradle', 'packages/tv/android/gradle.properties', 'packages/tv/android/gradle/wrapper/gradle-wrapper.properties', 'packages/tv/package-lock.json') }}
+          restore-keys: gradle-test-
+      # Also when tsc or vitest failed: their result never hides this one.
+      - name: JVM tests (sbtl-native)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: packages/tv/android
+        run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew :app:testDebugUnitTest --no-daemon
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: jvm-test-reports, path: packages/tv/android/app/build/reports/tests/, if-no-files-found: ignore }
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Native-affecting changes?
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then echo "native=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # A new branch push has no usable "before": build.
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then echo "native=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --name-only "$BASE" "$GITHUB_SHA")
+          if echo "$changed" | grep -qE '^(packages/tv/(android/|patches/|specs/|src/debug/|package(-lock)?\.json$|babel\.config\.js$|metro\.config\.js$|screen\.js$|index\.js$|App\.tsx$|app\.json$)|\.github/workflows/tv\.yml$)'; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changes.outputs.native == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24, cache: npm, cache-dependency-path: packages/tv/package-lock.json }
+      - if: steps.changes.outputs.native == 'true'
+        run: npm ci --ignore-scripts && npm run patch
+      - if: steps.changes.outputs.native == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # No .cxx cache: a stale op-sqlite CMake cache breaks the configure step (README).
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-build-${{ hashFiles('packages/tv/android/**/*.gradle', 'packages/tv/android/gradle.properties', 'packages/tv/android/gradle/wrapper/gradle-wrapper.properties', 'packages/tv/package-lock.json', 'packages/tv/patches/**') }}
+          restore-keys: gradle-build-
+      # Plain release (no SBTL_DEBUG_SCREEN): fails if debug-only strings reach the bundle. One ABI (the stick's).
+      - if: steps.changes.outputs.native == 'true'
+        name: Release build
+        working-directory: packages/tv/android
+        run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew :app:assembleRelease -PreactNativeArchitectures=armeabi-v7a --no-daemon

@@ -18,6 +18,7 @@ export type TvControl =
   // Debug screen only (stick test, proofs): run one job and say when it ended; row counts; worker proofs.
   | { type: 'debug-job'; job: SyncJob; tag: number; manual?: boolean }   // manual: unparks, as a Sync press does
   | { type: 'debug-counts'; tag: number }
+  | { type: 'debug-status'; tag: number }   // stick test: which job workers are up, background or not
   | { type: 'debug-kill'; lane: 'sync' | 'quick' }   // stick test: kill a lane's worker as a crash would
   | { type: 'debug-proof'; cmd: 'selftest' | 'cancel-test' };
 export type ToData = { t: 'req'; req: DataRequest } | { t: 'ctl'; msg: TvControl };
@@ -30,6 +31,7 @@ export type TvControlReply =
   | ControlReply
   | { type: 'debug-job-done'; tag: number }
   | { type: 'debug-counts'; tag: number; counts: Record<string, number> }
+  | { type: 'debug-status'; tag: number; workers: { sync: boolean; quick: boolean }; background: boolean }
   | { type: 'debug-proof'; reply: ProofReply };
 export type FromData = { t: 'reply'; reply: DataReply } | { t: 'event'; ev: DataEvent } | { t: 'ctl'; reply: TvControlReply };
 

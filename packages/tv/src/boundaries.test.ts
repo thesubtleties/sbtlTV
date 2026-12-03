@@ -59,6 +59,14 @@ describe('source boundaries', () => {
     expect(reached).toContain('debug/DebugScreen.tsx');
     expect(reached.filter((p) => /^(host\/|worker\/(coordinator|sync-runner|data-worker|sync-worker|proofs)\.ts|@sbtltv\/data\/node)/.test(p))).toEqual([]);
   });
+  // The worker bundles ship in every build: the debug screen's code (test logins over localhost) must never be in them.
+  it('the data and sync worker bundles never reach the debug screen', () => {
+    for (const entry of ['worker/data-worker.ts', 'worker/sync-worker.ts']) {
+      const reached = [...reach(entry)].map(rel);
+      expect(reached).toContain(entry);
+      expect(reached.filter((p) => p.startsWith('debug/') || p.startsWith('app-screen'))).toEqual([]);
+    }
+  });
   it('no Expo on the data side', () => {
     expect(where(/from 'expo/).filter((p) => /^(worker|selftest|native|platform|host)\//.test(p))).toEqual([]);
   });

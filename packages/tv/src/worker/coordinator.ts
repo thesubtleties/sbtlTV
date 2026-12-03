@@ -373,6 +373,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         ctl({ type: 'debug-counts', tag: m.tag, counts });
         break;
       }
+      // The stick test's idle windows check which job workers really are up (and that the app stayed in front).
+      case 'debug-status': ctl({ type: 'debug-status', tag: m.tag, workers: { sync: links.sync !== null, quick: links.quick !== null }, background }); break;
       default: break;   // debug-proof is the entry's (proofs.ts)
     }
   }
