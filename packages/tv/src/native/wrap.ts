@@ -1,12 +1,14 @@
 import type { Spec } from '../../specs/NativeSbtlNative';
 
 export interface FetchResult { status: number; statusText: string; location: string | null; bytes: number }
+export interface MemoryStage { stage: string; peakPssKb: number; peakRssKb: number; lastPssKb: number; samples: number }
 export interface TextFetch { status: number; statusText: string; location: string | null; text: string }
 export interface SbtlNative {
   dirs(): { document: string; cache: string };
   exists(p: string): boolean; list(dir: string): string[]; size(p: string): number; remove(p: string): void;
   mkdirs(p: string): void; writeText(p: string, text: string): void; readHead(p: string, bytes: number): Uint8Array;
   uuid(): string; memoryInfo(): { pssKb: number; rssKb: number; freeDiskBytes: number };
+  memoryStageBegin(stage: string): void; memoryStageEnd(): MemoryStage;
   removeAsync(p: string): Promise<void>; rename(from: string, to: string): Promise<void>;
   readText(p: string, chunkBytes: number): AsyncIterable<string>;
   fetchToFile(url: string, dest: string, maxBytes: number, decoded: boolean): Promise<FetchResult>;
@@ -28,6 +30,7 @@ export function wrapNative(n: Spec): SbtlNative {
     dirs: () => n.dirs(), exists: (p) => n.exists(p), list: (d) => n.list(d), size: (p) => n.size(p), remove: (p) => { n.remove(p); },
     mkdirs: (p) => { n.mkdirs(p); }, writeText: (p, t) => { n.writeText(p, t); }, readHead: (p, b) => fromBase64(n.readHead(p, b)),
     uuid: () => n.uuid(), memoryInfo: () => n.memoryInfo(),
+    memoryStageBegin: (s) => { n.memoryStageBegin(s); }, memoryStageEnd: () => n.memoryStageEnd(),
     removeAsync: (p) => n.removeAsync(p), rename: (f, t) => n.rename(f, t),
     // Each chunk arrives on a later turn of the JS thread (decoded on the module's pool), so the UI runs in between.
     async *readText(p, chunkBytes) {

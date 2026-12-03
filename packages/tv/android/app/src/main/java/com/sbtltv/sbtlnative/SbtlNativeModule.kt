@@ -49,12 +49,25 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   override fun writeText(path: String, text: String): Boolean { FileOps.writeText(path, text); return true }
   override fun readHead(path: String, bytes: Double): String = Base64.encodeToString(FileOps.readHead(path, bytes.toInt()), Base64.NO_WRAP)
   override fun uuid(): String = UUID.randomUUID().toString()
+  // The same reading as the sampler (smaps_rollup), so a single read and a stage peak compare. Debug.getMemoryInfo
+  // only where the rollup is missing (kernels before 4.14).
   override fun memoryInfo(): WritableMap {
-    val mi = Debug.MemoryInfo(); Debug.getMemoryInfo(mi)
-    val rssKb = File("/proc/self/status").readLines().firstOrNull { it.startsWith("VmRSS:") }?.filter { it.isDigit() }?.toLongOrNull() ?: -1
+    val r = MemorySampler.readProcSelf() ?: Debug.MemoryInfo().let { mi ->
+      Debug.getMemoryInfo(mi)
+      val rssKb = File("/proc/self/status").readLines().firstOrNull { it.startsWith("VmRSS:") }?.filter { it.isDigit() }?.toLongOrNull() ?: -1
+      MemorySampler.Reading(mi.totalPss.toLong(), rssKb)
+    }
     return Arguments.createMap().apply {
-      putDouble("pssKb", mi.totalPss.toDouble()); putDouble("rssKb", rssKb.toDouble())
+      putDouble("pssKb", r.pssKb.toDouble()); putDouble("rssKb", r.rssKb.toDouble())
       putDouble("freeDiskBytes", StatFs(ctx.filesDir.path).availableBytes.toDouble())
+    }
+  }
+
+  override fun memoryStageBegin(stage: String): Boolean { MemorySampler.process.begin(stage); return true }
+  override fun memoryStageEnd(): WritableMap = MemorySampler.process.end().let { r ->
+    Arguments.createMap().apply {
+      putString("stage", r.stage); putDouble("peakPssKb", r.peakPssKb.toDouble()); putDouble("peakRssKb", r.peakRssKb.toDouble())
+      putDouble("lastPssKb", r.lastPssKb.toDouble()); putDouble("samples", r.samples.toDouble())
     }
   }
 
