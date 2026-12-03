@@ -173,11 +173,18 @@ const LIVE_MENTIONS = 3;
 
 type Grouped = GuideAiring & { rank: number; titleHit: boolean };
 
+// Folds each distinct text once per search: thousands of airings share a few hundred titles, and folding (NFD +
+// a Unicode regex) is slow under Hermes.
+function foldOnce(): (t: string) => string {
+  const seen = new Map<string, string>();
+  return (t) => { let f = seen.get(t); if (f === undefined) { f = fold(t); seen.set(t, f); } return f; };
+}
+
 /** One row per show: its next airing, the rest under it, an exact title first. */
-function byShow(airings: Grouped[], query: string): GuideAiring[] {
+function byShow(airings: Grouped[], query: string, folded: (t: string) => string): GuideAiring[] {
   const shows = new Map<string, Grouped[]>();
   for (const a of [...airings].sort((x, y) => x.startMs - y.startMs)) {
-    const key = fold(a.title);
+    const key = folded(a.title);
     (shows.get(key) ?? shows.set(key, []).get(key)!).push(a);
   }
   const exact = fold(query.trim());
@@ -189,11 +196,14 @@ function byShow(airings: Grouped[], query: string): GuideAiring[] {
 
 export function groupAirings(rows: GuideSearchRow[], query: string, nowMs: number): Pick<GuideSearchResult, 'onNow' | 'later' | 'mentions'> {
   const groups = new Map<string, Grouped>();
+  const folded = foldOnce();
+  const words = titleQueryWords(query);
   for (const r of rows) {
-    const key = `${fold(r.title)}|${r.start}`;
+    const title = folded(r.title);
+    const key = `${title}|${r.start}`;
     let g = groups.get(key);
     if (!g) {
-      g = { key, title: r.title, description: r.description, startMs: r.start, endMs: r.end, channels: [], programIds: [], rank: r.rank, titleHit: isTitleMatch(r.title, query) };
+      g = { key, title: r.title, description: r.description, startMs: r.start, endMs: r.end, channels: [], programIds: [], rank: r.rank, titleHit: titleMatchFolded(title, words) };
       groups.set(key, g);
     }
     g.rank = Math.min(g.rank, r.rank);
@@ -209,7 +219,7 @@ export function groupAirings(rows: GuideSearchRow[], query: string, nowMs: numbe
   const liveMentions = mentions.filter(live).sort(byRank);
   return {
     onNow: [...hits.filter(live).sort(byRank), ...liveMentions.slice(0, LIVE_MENTIONS).map((g) => ({ ...g, byDescription: true }))],
-    later: byShow(hits.filter((g) => !live(g)), query),
-    mentions: [...liveMentions.slice(LIVE_MENTIONS), ...byShow(mentions.filter((g) => !live(g)), query)],
+    later: byShow(hits.filter((g) => !live(g)), query, folded),
+    mentions: [...liveMentions.slice(LIVE_MENTIONS), ...byShow(mentions.filter((g) => !live(g)), query, folded)],
   };
 }

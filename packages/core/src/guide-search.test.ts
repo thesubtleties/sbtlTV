@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import type { GuideAiring } from './guide-search';
 import { channelNameWords, foldForSearch, groupAirings, guideSearchMatch, isAdultCategoryName, isAiringLive, isTitleMatch, matchRanges, matchesChannelName, sortChannels, toFtsQuery, type GuideSearchRow } from './guide-search';
 
 const row = (over: Partial<GuideSearchRow>): GuideSearchRow => ({
@@ -316,5 +317,50 @@ describe('groupAirings: a live show that only its description matches', () => {
 describe('isAdultCategoryName, other spellings', () => {
   it('knows the common ones', () => {
     for (const n of ['+18', 'Adultes +18', 'Adultos', 'Adulti']) expect(isAdultCategoryName(n)).toBe(true);
+  });
+});
+
+describe('groupAirings folds each distinct title once (stick: 6,400 rows took 1.4 s)', () => {
+  // groupAirings before the per-search fold cache, verbatim.
+  const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  type G = GuideAiring & { rank: number; titleHit: boolean };
+  function byShowOld(airings: G[], query: string): GuideAiring[] {
+    const shows = new Map<string, G[]>();
+    for (const a of [...airings].sort((x, y) => x.startMs - y.startMs)) { const key = fold(a.title); (shows.get(key) ?? shows.set(key, []).get(key)!).push(a); }
+    const exact = fold(query.trim());
+    return [...shows.entries()].sort(([ka, a], [kb, b]) => Number(kb === exact) - Number(ka === exact) || a[0].startMs - b[0].startMs).slice(0, 40)
+      .map(([, [next, ...rest]]) => ({ ...next, ...(rest.length ? { more: rest } : {}) }));
+  }
+  function groupOld(rows: GuideSearchRow[], query: string, nowMs: number) {
+    const groups = new Map<string, G>();
+    for (const r of rows) {
+      const key = `${fold(r.title)}|${r.start}`;
+      let g = groups.get(key);
+      if (!g) { g = { key, title: r.title, description: r.description, startMs: r.start, endMs: r.end, channels: [], programIds: [], rank: r.rank, titleHit: isTitleMatch(r.title, query) }; groups.set(key, g); }
+      g.rank = Math.min(g.rank, r.rank);
+      if (!g.channels.some((c) => c.stream_id === r.stream_id)) g.channels.push({ stream_id: r.stream_id, name: r.channel_name, stream_icon: r.stream_icon });
+      g.programIds.push(r.id);
+    }
+    const all = [...groups.values()];
+    const live = (g: GuideAiring) => isAiringLive(g, nowMs);
+    const byRank = (a: G, b: G) => a.rank - b.rank;
+    const hits = all.filter((g) => g.titleHit); const mentions = all.filter((g) => !g.titleHit);
+    const liveMentions = mentions.filter(live).sort(byRank);
+    return {
+      onNow: [...hits.filter(live).sort(byRank), ...liveMentions.slice(0, 3).map((g) => ({ ...g, byDescription: true }))],
+      later: byShowOld(hits.filter((g) => !live(g)), query),
+      mentions: [...liveMentions.slice(3), ...byShowOld(mentions.filter((g) => !live(g)), query)],
+    };
+  }
+  it('gives exactly what it gave before', () => {
+    let seed = 3; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const titles = ['News at Ten', 'NEWS AT TEN', 'Nëws at Ten', 'Sky News', "Grey's Anatomy", 'Greys Anatomy', 'Fútbol', 'Football Night', 'The News', 'Late News & Weather', 'Ñews', 'news'];
+    for (const query of ['news', 'football', 'grey', 'the news', 'futbol', 'nëws']) {
+      const rows: GuideSearchRow[] = Array.from({ length: 800 }, (_, i) => ({
+        id: `p${i}`, title: titles[Math.floor(rnd() * titles.length)], description: 'd', start: Math.floor(rnd() * 20) * 1000, end: 99_000,
+        stream_id: `c${Math.floor(rnd() * 30)}`, channel_name: 'C', stream_icon: '', rank: Math.floor(rnd() * 50) - 25,
+      }) as GuideSearchRow);
+      expect(groupAirings(rows, query, 9_500)).toEqual(groupOld(rows, query, 9_500));
+    }
   });
 });
