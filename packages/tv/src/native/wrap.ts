@@ -12,6 +12,7 @@ export interface SbtlNative {
   fetchToFile(url: string, dest: string, maxBytes: number, decoded: boolean): Promise<FetchResult>;
   fetchText(url: string, maxBytes: number): Promise<TextFetch>;
   gunzipFile(src: string, dest: string, maxBytes: number): Promise<void>; sha256File(p: string): Promise<string>;
+  onTrimMemory(fn: (level: number) => void): () => void;
 }
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -37,5 +38,6 @@ export function wrapNative(n: Spec): SbtlNative {
     fetchToFile: async (u, d, m, dec) => { const r = await n.fetchToFile(u, d, m, dec); return { ...r, location: r.location || null }; },
     fetchText: async (u, m) => { const r = await n.fetchText(u, m); return { ...r, location: r.location || null }; },
     gunzipFile: (s, d, m) => n.gunzipFile(s, d, m), sha256File: (p) => n.sha256File(p),
+    onTrimMemory: (fn) => { const sub = n.onTrimMemory(fn); return () => sub.remove(); },
   };
 }

@@ -12,9 +12,13 @@ export type TvControl =
   | { type: 'settings'; settings: DataSettings }
   | { type: 'deleteSource'; sourceId: string }
   | { type: 'shutdown' }
+  // The app went to the background / came back (AppState), and Android's low-memory signal (onTrimMemory level).
+  | { type: 'lifecycle'; state: 'background' | 'active' }
+  | { type: 'trim'; level: number }
   // Debug screen only (stick test, proofs): run one job and say when it ended; row counts; worker proofs.
-  | { type: 'debug-job'; job: SyncJob; tag: number }
+  | { type: 'debug-job'; job: SyncJob; tag: number; manual?: boolean }   // manual: unparks, as a Sync press does
   | { type: 'debug-counts'; tag: number }
+  | { type: 'debug-kill'; lane: 'sync' | 'quick' }   // stick test: kill a lane's worker as a crash would
   | { type: 'debug-proof'; cmd: 'selftest' | 'cancel-test' };
 export type ToData = { t: 'req'; req: DataRequest } | { t: 'ctl'; msg: TvControl };
 

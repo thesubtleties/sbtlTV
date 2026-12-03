@@ -77,7 +77,8 @@ export async function runStickTest(client: DataClient, status: (s: string) => vo
     const stage = async (name: string, job: SyncJob) => {
       status(`running ${name}...`); const stop = startMeasure(); const t0 = Date.now(); const t = tag++;
       const done = nextControl(client, (r): r is Extract<TvControlReply, { type: 'debug-job-done' }> => r.type === 'debug-job-done' && r.tag === t, STAGE_TIMEOUT_MS);
-      client.control({ type: 'debug-job', job, tag: t });
+      // manual, as a Sync press: a job parked by earlier crashes runs again (and is reported parked at start).
+      client.control({ type: 'debug-job', job, tag: t, manual: true });
       await done;
       const m = stop(); stages.push({ stage: name, ms: Date.now() - t0, ...m, counts: await counts(), diskMb: disk() });
       log('stick', `stage ${name}: ${JSON.stringify(stages[stages.length - 1])}`);

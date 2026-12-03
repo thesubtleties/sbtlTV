@@ -11,8 +11,9 @@
  * tick. Restart backoff, two strikes, the hang watchdog and onTrimMemory are C3.
  */
 import { needsLogin, type DataSettings, type Source, type SyncProgress } from '@sbtltv/core';
-import { deletedSourceIds, dueJobs, JobLanes, jobKey, laneFor, openDatabase, routeRendererMessage, sweepStagingFiles, workerStoppedProgress,
-  type Db, type EnqueueOptions, type LaneName, type Platform, type SyncJob } from '@sbtltv/data';
+import { changedSourceIds, deletedSourceIds, dueJobs, JobLanes, jobKey, laneFor, openDatabase, openStrikeStore, orphanStrikeSources, parkedProgress,
+  parkedReports, recoverStrikes, routeRendererMessage, sweepStagingFiles, workerStoppedProgress,
+  type Db, type EnqueueOptions, type LaneName, type Platform, type StrikeStore, type SyncJob } from '@sbtltv/data';
 import { cleanErrorText } from '../../../electron/src/log-redact';
 import { clearTempDir } from '../host/temp';
 import { movesUpTo, type TmdbMovesPolicy } from '../host/moves';
@@ -35,6 +36,11 @@ export interface CoordinatorDeps {
 export const SYNC_IDLE_MS = 3 * 60_000;           // spec: a worker closes after a few idle minutes
 export const SCHEDULER_INTERVAL_MS = 5 * 60_000;  // as desktop
 const CLOSE_GRACE_MS = 2000;                      // a closing worker gets this long to close its writer itself
+export const LOW_MEMORY_HOLD_MS = 60_000;         // after Android's low-memory signal, new jobs wait this long
+// A job worker whose job reports nothing (progress, log, changed) for this long is stuck: stopped, a strike (owner: 20 min,
+// counting the job's own reports, not the thread being free). Also a worker that never gets ready.
+export const WATCHDOG_MS = 20 * 60_000;
+const WATCHDOG_CHECK_MS = 60_000;
 const LANES: LaneName[] = ['sync', 'quick'];
 
 // Every log line built from text a worker or an error sent goes through the redactor: provider errors can carry URLs
@@ -64,9 +70,26 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   let sources: Source[] = [];
   let settings: DataSettings | null = null;
   let read: Db | null = null;
+  let strikes: StrikeStore | null = null;
   let schedulerTimer: unknown = null;
   const links: Record<LaneName, SyncLink | null> = { sync: null, quick: null };
   const idleTimers: Record<LaneName, unknown> = { sync: null, quick: null };
+  // Restart backoff per lane (desktop's): 1 s, 2 s, 4 s ... 30 s; a worker that gets ready resets it.
+  const restarts: Record<LaneName, number> = { sync: 0, quick: 0 };
+  const restartTimers: Record<LaneName, unknown> = { sync: null, quick: null };
+  const lastProgress: Record<LaneName, number> = { sync: 0, quick: 0 };
+  const workerStarted: Record<LaneName, number> = { sync: 0, quick: 0 };
+  const workerReady: Record<LaneName, boolean> = { sync: false, quick: false };
+  let lastWatchdogCheck = 0;
+  // In the background (owner): the running job finishes, its worker closes, and nothing starts until the app is back.
+  let background = false;
+  // Low memory (onTrimMemory): workers close as soon as their running job ends; no new worker until this time.
+  let lowMemoryUntil = 0;
+  let lowMemoryTimer: unknown = null;
+  const lowMemory = () => now() < lowMemoryUntil;
+  // Lanes running a job at the signal: their worker goes when that job ends, however long it takes.
+  const closeAfterJob: Record<LaneName, boolean> = { sync: false, quick: false };
+  let watchdogTimer: unknown = null;
   const inFlight: Record<LaneName, SyncJob | null> = { sync: null, quick: null };
   const tags = new Map<SyncJob, number[]>();
 
@@ -79,15 +102,28 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   };
 
   const lanes = new JobLanes({
-    send: (lane, job) => { inFlight[lane] = job; links[lane]?.post({ type: 'job', job }); },
+    send: (lane, job) => { inFlight[lane] = job; lastProgress[lane] = now(); links[lane]?.post({ type: 'job', job }); },
     // A worker died mid-job: its stage is reported failed (the banner clears); the job runs again first when the
     // lane's next worker is ready.
     failed: (job) => progress(workerStoppedProgress(job)),
-    parked: () => {},   // C3 wires the strike store; without one nothing is ever parked
+    // Two crashes in a row (job-strikes.ts, desktop's rule): a manual sync, an edit of the source or an app update
+    // retries it; every client that connects later is told again (parkedReports).
+    parked: (job) => {
+      log('data', `job ${jobKey(job)} crashed its worker twice; parked until a manual sync or an app update`);
+      progress(parkedProgress(job));
+    },
   });
+
+  // A deleted or edited source starts clean: a new URL or login may be what fixes the crash.
+  const forgetSource = (sourceId: string) => strikes?.clearSource(sourceId);
 
   function done(lane: LaneName): void {
     const job = inFlight[lane]; inFlight[lane] = null;
+    // Low memory or the background: this worker takes nothing more (rest before finished, so the next job isn't
+    // sent) and goes; the queue waits for a new worker.
+    const leaving = (closeAfterJob[lane] || background) && links[lane] !== null;
+    closeAfterJob[lane] = false;
+    if (leaving) lanes.rest(lane);
     lanes.finished(lane);
     if (job) {
       for (const tag of tags.get(job) ?? []) ctl({ type: 'debug-job-done', tag });
@@ -98,7 +134,11 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         catch (e) { log('data', `reading TMDB moves failed: ${errorText(e)}`); }
       }
     }
-    if (lanes.pending(lane).length === 0) startIdleTimer(lane);
+    if (leaving) {
+      closeWorker(lane, background ? 'in the background' : 'low memory');
+      // Low-memory hold already over (a long job): the queue gets a fresh worker now; its memory starts from zero.
+      if (lanes.pending(lane).length > 0) ensureWorker(lane);
+    } else if (lanes.pending(lane).length === 0) startIdleTimer(lane);
   }
 
   function enqueue(job: SyncJob, opts?: EnqueueOptions): boolean {
@@ -109,19 +149,21 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   }
 
   function ensureWorker(lane: LaneName): void {
-    if (links[lane] || state !== 'running') return;
+    // A dead lane waits out its backoff; after a low-memory signal or in the background nothing starts.
+    if (links[lane] || state !== 'running' || restartTimers[lane] !== null || lowMemory() || background) return;
     const mine: SyncLink = d.startWorker(lane, (m) => { if (links[lane] === mine) onWorker(lane, m); }, (why) => { if (links[lane] === mine) onWorkerExit(lane, why); });
-    links[lane] = mine;
+    links[lane] = mine; workerStarted[lane] = now(); workerReady[lane] = false;
     mine.post({ type: 'init', dbPath, tempDir, tmdbPath, stagingDir: d.dataDir, settings: settings!, sources });
   }
 
   function onWorker(lane: LaneName, m: FromSync): void {
     switch (m.type) {
-      case 'ready': lanes.setReady(lane); break;
+      case 'ready': restarts[lane] = 0; workerReady[lane] = true; lanes.setReady(lane); break;
       case 'job-finished': done(lane); break;
-      case 'progress': progress(m.progress); break;
-      case 'changed': for (const table of m.tables) d.post({ t: 'event', ev: { kind: 'changed', table, sourceId: m.sourceId } }); break;
-      case 'log': log(m.category, m.message); break;
+      // The job's own reports are what keeps the watchdog away.
+      case 'progress': lastProgress[lane] = now(); progress(m.progress); break;
+      case 'changed': lastProgress[lane] = now(); for (const table of m.tables) d.post({ t: 'event', ev: { kind: 'changed', table, sourceId: m.sourceId } }); break;
+      case 'log': lastProgress[lane] = now(); log(m.category, m.message); break;
       case 'reset': ctl({ type: 'reset', reason: cleanErrorText(m.reason) }); break;
       case 'fatal': log('data', `${lane} worker: ${m.error}`); onWorkerExit(lane, 'fatal error'); break;
       default: break;   // proof messages never come from the coordinator's own workers
@@ -129,27 +171,69 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   }
 
   function onWorkerExit(lane: LaneName, why: string): void {
-    const dead = links[lane]; links[lane] = null; inFlight[lane] = null;
+    const dead = links[lane]; links[lane] = null; inFlight[lane] = null; closeAfterJob[lane] = false; workerReady[lane] = false;
     stopIdleTimer(lane);
     try { dead?.terminate(); } catch { /* already gone */ }
     log('data', `${lane} worker stopped: ${why}`);
-    lanes.crashed(lane);   // reports the job in flight as failed and queues it first again
+    lanes.crashed(lane);   // reports the job in flight as failed and queues it first again (or parks it)
+    restarts[lane]++;
+    if (lanes.pending(lane).length === 0) return;   // nothing to do: the lane's next job starts a worker
+    const delay = Math.min(30_000, 1000 * 2 ** (restarts[lane] - 1));
+    log('data', `${lane} worker restarting in ${delay} ms`);
+    restartTimers[lane] = timers.setTimeout(() => { restartTimers[lane] = null; ensureWorker(lane); }, delay);
+  }
+
+  // A worker whose job has reported nothing for WATCHDOG_MS, or that never got ready, is stuck: stopped and treated as
+  // a crash (the job fails, counts a strike and runs again, or is parked). Timers stop while the stick sleeps but the
+  // clock doesn't: a check that comes far later than its period was a sleep, and the clocks start over. Never in the
+  // background (an app there is not running jobs it could be blamed for).
+  function watchdog(): void {
+    const t = now(); const gap = t - lastWatchdogCheck; lastWatchdogCheck = t;
+    if (gap > 2 * WATCHDOG_CHECK_MS) { for (const lane of LANES) { lastProgress[lane] = t; workerStarted[lane] = t; } return; }
+    if (background) return;
+    for (const lane of LANES) {
+      if (!links[lane]) continue;
+      if (!workerReady[lane] && t - workerStarted[lane] > WATCHDOG_MS) { log('data', `${lane} worker never got ready; stopping it`); onWorkerExit(lane, 'never ready'); continue; }
+      if (inFlight[lane] && t - lastProgress[lane] > WATCHDOG_MS) {
+        log('data', `${lane} worker's job reported nothing for ${WATCHDOG_MS / 60_000} minutes; stopping it`);
+        onWorkerExit(lane, 'no progress during a job');
+      }
+    }
   }
 
   function startIdleTimer(lane: LaneName): void {
     stopIdleTimer(lane);
     idleTimers[lane] = timers.setTimeout(() => {
       idleTimers[lane] = null;
-      const closing = links[lane];
-      if (!closing || lanes.pending(lane).length > 0) return;
-      links[lane] = null;
-      // JobLanes has no "asleep" state: crashed() with nothing in flight only marks the lane not ready (no report, no
-      // strike); the lane's next job starts a new worker, which sets it ready again.
-      lanes.crashed(lane);
-      closing.post({ type: 'shutdown' });
-      timers.setTimeout(() => { try { closing.terminate(); } catch { /* already gone */ } }, CLOSE_GRACE_MS);
-      log('data', `${lane} worker closed after idle time`);
+      if (links[lane] && lanes.pending(lane).length === 0) closeWorker(lane, 'idle time');
     }, SYNC_IDLE_MS);
+  }
+
+  // A normal close (idle, low memory): the lane rests (no report, no strike); its next job starts a new worker.
+  function closeWorker(lane: LaneName, why: string): void {
+    const closing = links[lane]; if (!closing) return;
+    stopIdleTimer(lane);
+    links[lane] = null;
+    lanes.rest(lane);
+    closing.post({ type: 'shutdown' });
+    timers.setTimeout(() => { try { closing.terminate(); } catch { /* already gone */ } }, CLOSE_GRACE_MS);
+    log('data', `${lane} worker closed (${why})`);
+  }
+
+  function onLowMemory(level: number): void {
+    log('data', `low memory (level ${level}): workers close after their running job`);
+    lowMemoryUntil = now() + LOW_MEMORY_HOLD_MS;
+    if (lowMemoryTimer !== null) timers.clearTimeout(lowMemoryTimer);
+    lowMemoryTimer = timers.setTimeout(endLowMemory, LOW_MEMORY_HOLD_MS);
+    for (const lane of LANES) {
+      if (!links[lane]) continue;
+      if (inFlight[lane]) closeAfterJob[lane] = true; else closeWorker(lane, 'low memory');
+    }
+  }
+  function endLowMemory(): void {
+    lowMemoryUntil = 0;
+    if (lowMemoryTimer !== null) { timers.clearTimeout(lowMemoryTimer); lowMemoryTimer = null; }
+    for (const lane of LANES) if (lanes.pending(lane).length > 0) ensureWorker(lane);
   }
   function stopIdleTimer(lane: LaneName): void { if (idleTimers[lane] !== null) { timers.clearTimeout(idleTimers[lane]); idleTimers[lane] = null; } }
 
@@ -159,7 +243,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     if (!read || !settings) return;
     // Logged only when queued: a job already queued or running is not a new sync.
     for (const due of dueJobs(read, sources, settings, now())) { if (enqueue(due.job)) log(due.category, due.message); }
-    // A lane whose worker died keeps its jobs; they get a new worker here at the latest (C2: no restart backoff yet).
+    // A lane with jobs and no worker (none owed a backoff) gets one here at the latest.
     for (const lane of LANES) if (lanes.pending(lane).length > 0) ensureWorker(lane);
   }
 
@@ -167,7 +251,8 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
   // transient empty list can't wipe the file (deletedSourceIds' rule).
   function reconcileSources(): void {
     if (!read) return;
-    for (const id of deletedSourceIds(read, sources)) { log('data', `removing rows of deleted source ${id}`); enqueue({ kind: 'deleteSource', sourceId: id }); }
+    for (const id of deletedSourceIds(read, sources)) { log('data', `removing rows of deleted source ${id}`); forgetSource(id); enqueue({ kind: 'deleteSource', sourceId: id }); }
+    if (strikes) for (const id of orphanStrikeSources(strikes, sources.map((s) => s.id))) forgetSource(id);
   }
 
   function init(m: Extract<TvControl, { type: 'init' }>): void {
@@ -184,6 +269,12 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
       // The first writer of the run checks, migrates and if needed recovers the file; the workers' writers skip that.
       openDatabase(d.platform, dbPath, { readOnly: false, busyTimeoutMs: 120_000, recover: true, log: (msg) => log('data', msg), onReset: (reason) => ctl({ type: 'reset', reason }) }).close();
       read = openDatabase(d.platform, dbPath, { readOnly: true, busyTimeoutMs: 5000 });
+      // Strikes live next to the data file in their own small file (never waits behind a sync transaction). A job still
+      // marked running died with the app (a Hermes out-of-memory aborts the whole process): that is a strike too.
+      strikes = openStrikeStore(d.platform, `${d.dataDir}/job-state.sqlite`, m.appVersion, (msg) => log('data', msg));
+      recoverStrikes(strikes, (msg) => log('data', msg));
+      for (const key of strikes.listParked()) log('data', `job ${key} is parked after crashing twice; waiting for a manual sync or an app update`);
+      lanes.useStrikes(strikes);
     } catch (e) {
       state = 'failed';
       ctl({ type: 'fatal', error: `data worker could not start: ${errorText(e)}` });
@@ -192,28 +283,58 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     state = 'running';
     ctl({ type: 'ready' });
     d.post({ t: 'event', ev: { kind: 'ready' } });
-    reconcileSources();
-    scheduleDue();
-    schedulerTimer = timers.setInterval(scheduleDue, SCHEDULER_INTERVAL_MS);
+    lastWatchdogCheck = now();
+    schedulerTimer = timers.setInterval(guarded('scheduler', scheduleDue), SCHEDULER_INTERVAL_MS);
+    watchdogTimer = timers.setInterval(guarded('watchdog', watchdog), WATCHDOG_CHECK_MS);
+    // After ready: a throw here must not take the data worker down (the client would restart it, and it would throw
+    // again right after ready).
+    guarded('start', () => {
+      for (const p of parkedReports(strikes!, sources.map((s) => s.id))) progress(p);
+      reconcileSources();
+      scheduleDue();
+    })();
+  }
+
+  function guarded(what: string, f: () => void): () => void {
+    return () => { try { f(); } catch (e) { log('data', `${what} failed: ${errorText(e)}`); } };
   }
 
   function shutdown(): void {
     state = 'stopped';
     lanes.stop();
     if (schedulerTimer !== null) { timers.clearInterval(schedulerTimer); schedulerTimer = null; }
+    if (watchdogTimer !== null) { timers.clearInterval(watchdogTimer); watchdogTimer = null; }
+    if (lowMemoryTimer !== null) { timers.clearTimeout(lowMemoryTimer); lowMemoryTimer = null; }
     for (const lane of LANES) {
       stopIdleTimer(lane);
+      if (restartTimers[lane] !== null) { timers.clearTimeout(restartTimers[lane]); restartTimers[lane] = null; }
       const l = links[lane]; links[lane] = null;
       if (l) { l.post({ type: 'shutdown' }); timers.setTimeout(() => { try { l.terminate(); } catch { /* gone */ } }, CLOSE_GRACE_MS); }
     }
     try { read?.close(); } catch { /* already closed */ }
+    try { strikes?.close(); } catch { /* already closed */ }
     read = null;
   }
 
+  function setBackground(on: boolean): void {
+    if (on === background) return;
+    background = on;
+    if (on) {
+      // Running jobs go on, but Android may kill a background app at any moment: that is not a crash of the job.
+      for (const lane of LANES) { const job = inFlight[lane]; const key = job && jobKey(job); if (key) strikes?.abandon(key); }
+      log('data', 'in the background: running jobs finish, then their workers close; new jobs wait');
+      return;
+    }
+    // Back in front: a job still running is running again for the strike count (an app death now is its crash), and
+    // lanes with queued jobs get workers.
+    for (const lane of LANES) { const job = inFlight[lane]; const key = job && jobKey(job); if (key) strikes?.started(key); }
+    for (const lane of LANES) if (lanes.pending(lane).length > 0) ensureWorker(lane);
+  }
+
   // A debug job that joined an equal job already queued or running (the scheduler's, say) is answered when that one ends.
-  function debugJob(job: SyncJob, tag: number): void {
+  function debugJob(job: SyncJob, tag: number, manual: boolean): void {
     const tagJob = (j: SyncJob) => tags.set(j, [...(tags.get(j) ?? []), tag]);
-    if (enqueue(job)) { tagJob(job); return; }
+    if (enqueue(job, { manual })) { tagJob(job); return; }
     const key = jobKey(job);
     const same = key === null ? undefined : lanes.pending(laneFor(job)).find((j) => jobKey(j) === key);
     if (same) tagJob(same); else ctl({ type: 'debug-job-done', tag });
@@ -221,10 +342,15 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
 
   function control(m: TvControl): void {
     if (m.type === 'init') { if (state === 'starting') init(m); return; }
+    // Where the app is and low memory count from the first moment, also before init.
+    if (m.type === 'lifecycle') { setBackground(m.state === 'background'); if (m.state === 'active' && lowMemoryUntil > 0) endLowMemory(); return; }
+    if (m.type === 'trim') { onLowMemory(m.level); return; }
     if (state !== 'running') return;
     switch (m.type) {
       case 'sources': {
         const gone = sources.filter((s) => !m.sources.some((n) => n.id === s.id));
+        for (const id of changedSourceIds(sources, m.sources)) forgetSource(id);
+        for (const s of gone) forgetSource(s.id);
         sources = m.sources;
         for (const lane of LANES) links[lane]?.post({ type: 'sources', sources });
         for (const s of gone) enqueue({ kind: 'deleteSource', sourceId: s.id });
@@ -236,9 +362,11 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
         for (const lane of LANES) links[lane]?.post({ type: 'settings', settings });
         scheduleDue();
         break;
-      case 'deleteSource': enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
+      case 'deleteSource': forgetSource(m.sourceId); enqueue({ kind: 'deleteSource', sourceId: m.sourceId }); break;
       case 'shutdown': shutdown(); break;
-      case 'debug-job': debugJob(m.job, m.tag); break;
+      case 'debug-job': debugJob(m.job, m.tag, m.manual === true); break;
+      // terminate() fires no exit callback (react-native-workers), so the crash path runs here.
+      case 'debug-kill': if (links[m.lane]) { log('data', `debug: killing the ${m.lane} worker`); onWorkerExit(m.lane, 'killed (debug)'); } break;
       case 'debug-counts': {
         const counts: Record<string, number> = {};
         for (const [k, sql] of Object.entries(COUNTS)) counts[k] = (read!.prepare(sql).get() as { c: number }).c;
