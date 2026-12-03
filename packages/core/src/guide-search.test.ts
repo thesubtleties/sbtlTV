@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { groupAirings, guideSearchMatch, isAdultCategoryName, isAiringLive, isTitleMatch, matchRanges, matchesChannelName, sortChannels, toFtsQuery, type GuideSearchRow } from './guide-search';
+import { channelNameWords, foldForSearch, groupAirings, guideSearchMatch, isAdultCategoryName, isAiringLive, isTitleMatch, matchRanges, matchesChannelName, sortChannels, toFtsQuery, type GuideSearchRow } from './guide-search';
 
 const row = (over: Partial<GuideSearchRow>): GuideSearchRow => ({
   id: 'p1', title: 'Football Night', description: '', start: 1000, end: 2000, rank: -5,
@@ -143,6 +143,28 @@ describe('matchesChannelName', () => {
   it('keeps symbols, so short names still match', () => {
     expect(matchesChannelName('USA E! HD', 'e!')).toBe(true);
     expect(matchesChannelName('USA ESPN', 'e!')).toBe(false);
+  });
+});
+
+describe('stored folded names (guide search matches channels in SQL)', () => {
+  const names = ['Fútbol TV', 'UK: BBC One', 'USA E! HD', 'РОССИЯ 1', "Grey's Anatomy 24/7", 'Ñoño Canal', 'Sky Sports & News', 'ＷＩＤＥ ＴＶ', 'Ǆungla', 'ﬁlm4'];
+  it('foldForSearch is the fold matchesChannelName uses: every word of the query inside the folded name', () => {
+    for (const name of names) for (const q of ['futbol', 'bbc one', 'e!', 'россия', 'greys', 'nono', 'sports news', 'wide', 'dzungla', 'film']) {
+      const words = channelNameWords(q);
+      expect(words.length > 0 && words.every((w) => foldForSearch(name).includes(w))).toBe(matchesChannelName(name, q));
+    }
+  });
+  it('sortChannels gives the same order with stored folded names as without', () => {
+    const rows = names.map((name, i) => ({ name, has_guide: i % 2 }));
+    for (const q of ['tv', 'one', 'news', 'grey', 'film', 'futbol tv']) {
+      const plain = sortChannels(rows, q).map((r) => r.name);
+      const stored = sortChannels(rows.map((r) => ({ ...r, name_folded: foldForSearch(r.name) })), q).map((r) => r.name);
+      expect(stored).toEqual(plain);
+    }
+  });
+  it('channelNameWords splits the folded query on whitespace only', () => {
+    expect(channelNameWords('  Fútbol   E! ')).toEqual(['futbol', 'e!']);
+    expect(channelNameWords('   ')).toEqual([]);
   });
 });
 

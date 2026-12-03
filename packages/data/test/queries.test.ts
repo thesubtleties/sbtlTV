@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { createSchema, reindexGuide } from '../src/schema.js';
+import { createSchema, foldChannelNames, reindexGuide } from '../src/schema.js';
+import { replaceChannels } from '../src/writes.js';
+import { isAdultCategoryName, matchesChannelName, sortChannels } from '@sbtltv/core';
 import { runQuery } from '../src/queries.js';
 import type { GuideSearchResult } from '@sbtltv/core';
 import { seedFixture } from './fixtures.js';
@@ -138,6 +140,7 @@ function seedSearch(db: DatabaseSync): void {
       ('f5', 's1', 'epg1', 'cbs.us', 200, 800, 'Sunday Show', 'all the football'),
       ('f6', 's1', 'epg1', 'x.us', 100, 900, 'Football After Dark', '');
   `);
+  foldChannelNames(db);
   reindexGuide(db);
 }
 const search = (db: DatabaseSync, over: Record<string, unknown> = {}) =>
@@ -227,6 +230,7 @@ test('guideSearch: channels follow the same matching, and work without any guide
   const db = new DatabaseSync(':memory:'); seedFixture(db);
   db.exec(`insert into channels(stream_id, source_id, name, direct_url, epg_channel_id) values
     ('s1_50', 's1', 'UK: BBC One', '', ''), ('s1_51', 's1', 'РОССИЯ 1', '', ''), ('s1_52', 's1', 'USA E! HD', '', ''), ('s1_53', 's1', 'Fútbol TV', '', '')`);
+  foldChannelNames(db);   // written with plain SQL: fill the folded names as the v4 migration does
   const names = (query: string) => (runQuery(db, { id: 1, type: 'guideSearch', query, sourceIds: [], nowMs: 500, hideAdult: false }) as GuideSearchResult).channels.map((c) => c.name);
   assert.deepEqual(names('uk bbc'), ['UK: BBC One']);
   assert.deepEqual(names('россия'), ['РОССИЯ 1']);
@@ -426,4 +430,41 @@ test("a favorite's guide id: the guide's most confident match, else the provider
     ('m1_1', 'x', 'low.a', 'm1', 'low', 's'), ('m1_1', 'y', 'high.a', 'm1', 'high', 's')`);
   const rows = runQuery(db, { id: 1, type: 'favoriteGuides', streamIds: ['m1_1', 'm1_2', 'm1_3'] }) as { stream_id: string; guide: string }[];
   assert.deepEqual(Object.fromEntries(rows.map((r) => [r.stream_id, r.guide])), { m1_1: 'high.a', m1_2: 'raw-b', m1_3: '' });
+});
+
+// The guide search's channel half before name_folded, verbatim: every channel read, then matched and sorted in JS.
+function oldChannelSearch(db: DatabaseSync, query: string, sourceIds: string[], hideAdult: boolean) {
+  if (query.trim().length < 2) return { channels: [], channelTotal: 0 };   // GUIDE_SEARCH_MIN_CHARS: nothing is searched
+  const adult = hideAdult ? (db.prepare(`select category_id, name from categories`).all() as { category_id: string; name: string }[]).filter((c) => isAdultCategoryName(c.name)).map((c) => c.category_id) : [];
+  const rows = db.prepare(`select ch.stream_id, ch.name, ch.stream_icon,
+      exists(select 1 from epg_links l where l.stream_id = ch.stream_id) as has_guide
+    from channels ch where (json_array_length($sources) = 0 or ch.source_id in (select value from json_each($sources)))
+      and ($hide = 0 or (ch.is_adult = 0 and not exists (
+        select 1 from channel_categories cc where cc.stream_id = ch.stream_id and cc.category_id in (select value from json_each($adult)))))
+    order by ch.name collate nocase`).all({ $sources: JSON.stringify(sourceIds), $hide: hideAdult ? 1 : 0, $adult: JSON.stringify(adult) }) as { stream_id: string; name: string; stream_icon: string; has_guide: number }[];
+  const named = sortChannels(rows.map((r) => ({ ...r })).filter((c) => matchesChannelName(c.name, query)), query);
+  return { channels: named.slice(0, 200), channelTotal: named.length };
+}
+
+test('guideSearch finds the same channels, in the same order, as matching every name in JS did (fuzz over stored folded names)', () => {
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
+  const pieces = ['BBC', 'One', 'Fútbol', 'TV', 'HD', 'E!', 'Ñoño', 'РОССИЯ', '1', 'Sky', 'Sports', '&', 'News', "Grey's", 'Canal+', 'Première', 'ＷＩＤＥ', 'ﬁlm4', 'Ǆungla', '24/7', 'UK:', 'US|', 'ÉSPN', 'çà', 'العربية', '日本', '🎬', 'the', 'The', 'news'];
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into categories values ('s1_x', 's1', 'Adult XXX', 0), ('s1_n', 's1', 'News', 1), ('s2_n', 's2', 'News', 0)`);
+  for (const src of ['s1', 's2']) {
+    const channels = Array.from({ length: 300 }, (_, i) => ({
+      stream_id: `${src}_${i}`, source_id: src, name: Array.from({ length: 1 + Math.floor(rnd() * 4) }, () => pick(pieces)).join(pick([' ', ' ', ': ', '-'])),
+      stream_icon: '', epg_channel_id: '', direct_url: 'u', category_ids: [rnd() < 0.1 ? `${src}_x` : `${src}_n`].filter((c) => c !== 's2_x'), is_adult: rnd() < 0.05,
+    }));
+    replaceChannels(db, src, { categories: [], channels });
+  }
+  db.exec(`insert into epg_links select stream_id, 'e', 'x', source_id, 'exact', 'exact_id' from channels where rowid % 3 = 0`);
+  const queries = [...pieces, 'futbol', 'bbc one', 'nono', 'россия', 'wide', 'film', 'dzungla', 'espn', 'ca', 'e!', 'ne', 'sports news', 'grey', 'greys', ' tv ', 'zz', '日', 'the news'];
+  for (const q of queries) for (const sourceIds of [[], ['s1']]) for (const hideAdult of [false, true]) {
+    const got = runQuery(db, { id: 1, type: 'guideSearch', query: q, sourceIds, nowMs: 0, hideAdult } as never) as GuideSearchResult;
+    const want = oldChannelSearch(db, q, sourceIds, hideAdult);
+    assert.deepEqual({ channels: got.channels.map((c) => ({ ...c })), channelTotal: got.channelTotal }, want, `query ${JSON.stringify(q)} sources ${sourceIds} hide ${hideAdult}`);
+  }
 });

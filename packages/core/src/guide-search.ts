@@ -24,6 +24,8 @@ export interface GuideSearchResult {
 export const GUIDE_SEARCH_MIN_CHARS = 2;
 
 const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** Accents gone, lower case: the form channel names are stored in (channels.name_folded) and compared in. */
+export const foldForSearch = fold;
 const wordsOf = (t: string) => t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 const MAX_WORDS = 8;
@@ -97,9 +99,15 @@ export function guideSearchMatch(query: string): GuideSearchMatch | null {
   return { live: fts, title, mentions: `(${fts}) NOT (${title})` };
 }
 
-/** Channel names: every word somewhere in the name. Symbols count, so E! finds E!. */
+/** The words a channel name must contain, folded (split on whitespace only, so symbols stay). */
+export function channelNameWords(query: string): string[] {
+  return fold(query).split(/\s+/).filter(Boolean);
+}
+
+/** Channel names: every word somewhere in the name. Symbols count, so E! finds E!. The guide search does the same
+ * in SQL over stored folded names (instr per word); this is its reference. */
 export function matchesChannelName(name: string, query: string): boolean {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = channelNameWords(query);
   if (!words.length) return false;
   const folded = fold(name);
   return words.every((w) => folded.includes(w));
@@ -131,17 +139,22 @@ export function matchRanges(text: string, query: string): Array<[number, number]
   return out;
 }
 
-/** Every word starts a word of the title. Grey's counts as greys, and & as and. */
-export function isTitleMatch(title: string, query: string): boolean {
-  const folded = fold(title);
+const titleQueryWords = (query: string) => { const words = wordsOf(fold(query)); return words.length > 1 ? words.filter((w) => w !== 'and') : words; };
+function titleMatchFolded(folded: string, words: string[]): boolean {
   const inTitle = [...wordsOf(folded), ...wordsOf(folded.replace(/['\u2019]/g, ''))];
-  const words = wordsOf(fold(query));
-  return (words.length > 1 ? words.filter((w) => w !== 'and') : words).every((w) => inTitle.some((t) => t.startsWith(w)));
+  return words.every((w) => inTitle.some((t) => t.startsWith(w)));
 }
 
-/** Names with a word starting so come first, then channels that have a guide. */
-export function sortChannels<T extends { name: string; has_guide?: number }>(channels: T[], query: string): T[] {
-  const score = (c: T) => (isTitleMatch(c.name, query) ? 0 : 2) + (c.has_guide ? 0 : 1);
+/** Every word starts a word of the title. Grey's counts as greys, and & as and. */
+export function isTitleMatch(title: string, query: string): boolean {
+  return titleMatchFolded(fold(title), titleQueryWords(query));
+}
+
+/** Names with a word starting so come first, then channels that have a guide. A stored folded name
+ * (`name_folded`, = foldForSearch(name)) saves folding each name again. */
+export function sortChannels<T extends { name: string; has_guide?: number; name_folded?: string }>(channels: T[], query: string): T[] {
+  const words = titleQueryWords(query);
+  const score = (c: T) => (titleMatchFolded(c.name_folded ?? fold(c.name), words) ? 0 : 2) + (c.has_guide ? 0 : 1);
   return channels.map((c) => ({ c, s: score(c) })).sort((a, b) => a.s - b.s).map((x) => x.c);
 }
 

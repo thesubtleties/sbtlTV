@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_VERSION, createSchema, migrate, reindexGuide } from '../src/schema.js';
+import { SCHEMA_VERSION, createSchema, foldChannelNames, migrate, reindexGuide } from '../src/schema.js';
 import { openDatabase } from '../src/db.js';
 import { nodePlatform } from '../src/node/index.js';
 
@@ -75,7 +75,38 @@ test('migration 2 to 3 adds the episode fetch time, keeping series and their epi
   const row = db.prepare(`select name, episodes_fetched from vod_series`).get() as { name: string; episodes_fetched: number | null };
   assert.deepEqual({ ...row }, { name: 'Show', episodes_fetched: null });
   assert.equal((db.prepare(`select count(*) c from vod_episodes`).get() as { c: number }).c, 1);
-  assert.equal(SCHEMA_VERSION, 3);
+});
+
+test('migration 3 to 4 stores every channel name folded for the guide search, keeping the channels', () => {
+  const db = new DatabaseSync(':memory:');
+  createSchema(db);
+  db.exec(`alter table channels drop column name_folded`);
+  db.exec(`insert into channels(stream_id, source_id, name, direct_url) values ('s1_1', 's1', 'Fútbol TV', 'u'), ('s1_2', 's1', 'UK: BBC One', 'u')`);
+  db.prepare("update meta set value='3' where key='schema_version'").run();
+  migrate(db);
+  const rows = db.prepare(`select stream_id, name, name_folded from channels order by stream_id`).all().map((r) => ({ ...(r as object) }));
+  assert.deepEqual(rows, [
+    { stream_id: 's1_1', name: 'Fútbol TV', name_folded: 'futbol tv' },
+    { stream_id: 's1_2', name: 'UK: BBC One', name_folded: 'uk: bbc one' },
+  ]);
+  assert.equal(SCHEMA_VERSION, 4);
+});
+
+test('migration 3 to 4 also runs on a file that already has the column (a fresh v4 schema stamped 3)', () => {
+  const db = new DatabaseSync(':memory:');
+  createSchema(db);
+  db.exec(`insert into channels(stream_id, source_id, name, direct_url) values ('s1_1', 's1', 'Ñoño', 'u')`);
+  db.prepare("update meta set value='3' where key='schema_version'").run();
+  migrate(db);
+  assert.equal((db.prepare(`select name_folded from channels`).get() as { name_folded: string }).name_folded, 'nono');
+});
+
+test('foldChannelNames fills only the names not folded yet', () => {
+  const db = new DatabaseSync(':memory:');
+  createSchema(db);
+  db.exec(`insert into channels(stream_id, source_id, name, direct_url, name_folded) values ('a', 's1', 'Ábc', 'u', 'kept'), ('b', 's1', 'Déf', 'u', null)`);
+  assert.equal(foldChannelNames(db), 1);
+  assert.deepEqual(db.prepare(`select name_folded from channels order by stream_id`).all().map((r) => (r as { name_folded: string }).name_folded), ['kept', 'def']);
 });
 
 test('a new database has the guide index', () => {
