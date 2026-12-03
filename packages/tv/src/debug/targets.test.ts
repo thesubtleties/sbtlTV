@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { finishLineTargets, type RunFacts } from './targets';
+import { finishLineTargets, leftTheFront, type RunFacts } from './targets';
 
 const MB = 1024;
 const good = (): RunFacts => ({
@@ -69,5 +69,14 @@ describe('finish-line targets', () => {
     expect(by(f, 'guide search').pass).toBe(false);
     f.search = null; expect(by(f, 'guide search').pass).toBe(false);
     f.search = { ms: 1840, ok: true, rows: 293 }; expect(by(f, 'guide search')).toMatchObject({ value: 1840, pass: false });
+  });
+});
+
+describe('app state during the run', () => {
+  it('only a state other than active counts as leaving the front (Android reports active once at start)', () => {
+    expect(leftTheFront(['2026-12-03T05:49:34.872Z active'])).toBe(false);
+    expect(leftTheFront([])).toBe(false);
+    expect(leftTheFront(['t background', 't active'])).toBe(true);
+    expect(leftTheFront(['t inactive'])).toBe(true);
   });
 });

@@ -17,6 +17,10 @@ export interface TargetResult { measure: string; value: number | null; target: n
 
 const one = (v: number) => Math.round(v * 10) / 10;
 
+// AppState changes seen during the run ("<iso time> <state>"). Android reports `active` once as the run starts;
+// only another state (background, inactive) means the app left the front.
+export const leftTheFront = (states: string[]): boolean => states.some((s) => !s.endsWith(' active'));
+
 export function finishLineTargets(f: RunFacts): TargetResult[] {
   const syncs = f.stages.filter((s) => s.kind === 'sync');
   const failed = syncs.filter((s) => !s.ok).map((s) => s.stage);

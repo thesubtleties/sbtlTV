@@ -6,7 +6,7 @@ import type { DataClient } from '../client/data-client';
 import type { TvControlReply } from '../worker/protocol';
 import { readTestLogins, sendToTestComputer } from './handoff';
 import { startFrameGaps, startMeasure, type Measured } from './measure';
-import { finishLineTargets, type StageFacts } from './targets';
+import { finishLineTargets, leftTheFront, type StageFacts } from './targets';
 
 export interface StageResult extends Measured { stage: string; kind: StageFacts['kind']; ok: boolean; problems: string[]; ms: number; counts: Record<string, number>; diskMb: Record<string, number> }
 export interface QueryResult { query: string; ms: number; rows: number; ok: boolean; error?: string; longestFreezeMs: number; peakPssMb: number }
@@ -163,7 +163,7 @@ export async function runStickTest(getClient: () => DataClient, clientExisted: b
     const search = queries.find((x) => x.query.startsWith('guide search'));
     const wholeRunFreezeMs = wholeRun();
     const targets = finishLineTargets({
-      cold: !present.data && !present.titles, prebuilt, interrupted: appStates.length > 0, syncWallMs,
+      cold: !present.data && !present.titles, prebuilt, interrupted: leftTheFront(appStates), syncWallMs,
       stages: stages.map((x) => ({ stage: x.stage, kind: x.kind, ok: x.ok, longestFreezeMs: x.longestFreezeMs, peakPssKb: x.peakPssKb })),
       wholeRunFreezeMs, idleWorkersUp: { peakPssKb: idleWorkersUp.peakPssKb, valid: idleWorkersUp.valid, why: idleWorkersUp.why },
       search: search ? { ms: search.ms, ok: search.ok, rows: search.rows } : null,
