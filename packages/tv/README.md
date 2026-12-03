@@ -23,8 +23,13 @@ Tests: `npx vitest run`, `npx tsc --noEmit`, `cd android && ./gradlew :app:testD
 - The data worker (`src/worker/coordinator.ts`) opens the write connection first (recovery, migrations), then the read
   connection; runs quick jobs itself and starts the sync worker (`src/worker/sync-runner.ts`) for bulk jobs, closing it
   after 3 idle minutes. Both cores run under vitest on real SQLite (`@sbtltv/data/node`).
+- Failure handling: jobs that take their worker (or the app) down twice in a row are parked (desktop's two strikes,
+  `job-state.sqlite` next to the data file); dead workers come back after 1-30 s; a job worker silent for 10 minutes
+  is stopped; in the background the running job finishes and new ones wait; Android's low-memory signal closes job
+  workers after their running job. The client restarts a dead data worker by itself.
 - The debug screen ships only in bundles built with `SBTL_DEBUG_SCREEN=1`
-  (`SBTL_DEBUG_SCREEN=1 ./gradlew :app:assembleRelease`, or start Metro with it); otherwise the app shows a placeholder.
+  (`SBTL_DEBUG_SCREEN=1 ./gradlew :app:assembleRelease`, or start Metro with it; it installs as `com.sbtltv.tv.stick`);
+  otherwise the app shows a placeholder, and a plain release with debug-only strings fails to build.
 
 ## Workers
 
