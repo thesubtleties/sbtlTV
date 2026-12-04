@@ -1,6 +1,6 @@
-// DEBUG (stick profiling): guide search split into its parts, timed inside the data worker. The SQL mirrors
-// packages/data/src/queries.ts guideSearch (keep in step while profiling); the total runs the real runQuery.
-import { groupAirings, guideSearchMatch, isAdultCategoryName, matchesChannelName, sortChannels, type GuideSearchRow } from '@sbtltv/core';
+// DEBUG (stick profiling): guide search split into its parts, timed inside the data worker. The parts mirror
+// packages/data/src/queries.ts guideSearch (keep them in step); the total runs the real runQuery.
+import { channelNameWords, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type GuideSearchRow } from '@sbtltv/core';
 import { runQuery, type Db } from '@sbtltv/data';
 
 export interface SearchProfileRequest { query: string; sourceIds: string[]; nowMs: number; hideAdult: boolean }
@@ -31,12 +31,13 @@ function once(db: Db, r: SearchProfileRequest): SearchProfile['runs'][number] {
     ? time('adult categories', () => (db.prepare(`select category_id, name from categories`).all() as { category_id: string; name: string }[]).filter((c) => isAdultCategoryName(c.name)).map((c) => c.category_id), len)
     : [];
   const shared = { $sources: JSON.stringify(r.sourceIds), $hide: r.hideAdult ? 1 : 0, $adult: JSON.stringify(adult) };
-  const all = time('channels: read all (SQL)', () => db.prepare(`select ch.stream_id, ch.name, ch.stream_icon,
-      exists(select 1 from epg_links l where l.stream_id = ch.stream_id) as has_guide
-    from channels ch where ${CH_SRC} and ${NOT_HIDDEN} order by ch.name collate nocase`).all(shared) as { stream_id: string; name: string; stream_icon: string; has_guide: number }[], len);
-  time('channels: fold names only (JS)', () => all.map((c) => c.name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()), len);
-  const named = time('channels: match names (JS)', () => all.filter((c) => matchesChannelName(c.name, r.query)), len);
-  time('channels: sort matches (JS)', () => sortChannels(named, r.query), len);
+  const words = channelNameWords(r.query);
+  const matched = time('channels: match folded names (SQL)', () => words.length === 0 ? [] : db.prepare(`select ch.stream_id, ch.name, ch.stream_icon,
+      exists(select 1 from epg_links l where l.stream_id = ch.stream_id) as has_guide, ch.name_folded
+    from channels ch where ${CH_SRC} and ${NOT_HIDDEN}
+      and not exists (select 1 from json_each($words) w where instr(coalesce(ch.name_folded, ''), w.value) = 0)
+    order by ch.name collate nocase`).all({ ...shared, $words: JSON.stringify(words) }) as { stream_id: string; name: string; stream_icon: string; has_guide: number; name_folded: string }[], len);
+  time('channels: sort matches (JS)', () => sortChannels(matched, r.query), len);
   const match = guideSearchMatch(r.query);
   if (match) {
     const params = (fts: string, limit: number) => ({ ...shared, $match: fts, $now: r.nowMs, $limit: limit, $maxDescription: 600 });

@@ -269,7 +269,7 @@ describe('coordinator', () => {
     if (!reply || !('type' in reply) || reply.type !== 'debug-search-profile' || !reply.profile) throw new Error(`no profile: ${JSON.stringify(reply)}`);
     expect(reply.profile.runs).toHaveLength(3);
     expect(reply.profile.runs[0].parts.map((p) => p.name)).toEqual([
-      'adult categories', 'channels: read all (SQL)', 'channels: fold names only (JS)', 'channels: match names (JS)', 'channels: sort matches (JS)',
+      'adult categories', 'channels: match folded names (SQL)', 'channels: sort matches (JS)',
       'programmes: on now (FTS)', 'programmes: later, title (FTS)', 'programmes: later, mentions (FTS)', 'programmes: group airings (JS)',
     ]);
   });
