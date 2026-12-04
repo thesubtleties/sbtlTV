@@ -1,6 +1,6 @@
 import type { Db, Statement, SqlNamed } from './platform.js';
 import { readTmdbMoves } from './tmdb-moves.js';
-import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow, VOD_LETTERS, vodLetter, type VodBrowseSelector, type VodLetter, type VodLetters } from '@sbtltv/core';
+import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow, VOD_LETTERS, vodLetter, type VodBrowseSelector, type VodLetter, type VodLetters, type VodPagePosition, type VodPageRow } from '@sbtltv/core';
 
 // Every request compiles to a fixed statement. Lists travel as JSON text and
 // are expanded with json_each, so a 10-id and a 10,000-id request are the
@@ -62,6 +62,28 @@ function vodLetters(db: Db, kind: 'movie' | 'series', by: VodBrowseSelector, sou
     return out;
   });
   return { total: rows.reduce((s, { n }) => s + n, 0), letters };
+}
+const VOD_PAGE_DEFAULT = 60;
+// One page of the order (name collate nocase, id). after/before continue from a row whether or not it still exists
+// (keyset); a letter starts at its first title (# = the top). before returns ascending rows too.
+export function vodPageSql(kind: 'movie' | 'series', by: VodBrowseSelector, at: VodPagePosition): string {
+  const t = VOD_TABLES[kind];
+  const { where } = vodWhere(kind, by, []);
+  const cols = `${t.id} as id, name, nullif(${t.poster}, '') as poster, year, rating`;
+  const asc = `order by name collate nocase, ${t.id} limit $limit`;
+  // The bound on name alone lets SQLite seek in the index; a (name, id) row value would scan it from the start.
+  if ('after' in at) return `select ${cols} from ${t.table} where ${where} and name collate nocase >= $n and (name collate nocase > $n or ${t.id} > $i) ${asc}`;
+  if ('before' in at) return `select ${cols} from ${t.table} where ${where} and name collate nocase <= $n and (name collate nocase < $n or ${t.id} < $i) order by name collate nocase desc, ${t.id} desc limit $limit`;
+  if (at.letter === '#') return `select ${cols} from ${t.table} where ${where} ${asc}`;
+  return `select ${cols} from ${t.table} where ${where} and name collate nocase >= $l ${asc}`;
+}
+function vodPage(db: Db, kind: 'movie' | 'series', by: VodBrowseSelector, sourceIds: string[], at: VodPagePosition, limit = VOD_PAGE_DEFAULT): VodPageRow[] {
+  const { params } = vodWhere(kind, by, sourceIds);
+  const p: SqlNamed = { ...params, $limit: limit };
+  const key = 'after' in at ? at.after : 'before' in at ? at.before : null;
+  if (key) { p.$n = key.name; p.$i = key.id; } else if ('letter' in at && at.letter !== '#') p.$l = at.letter;
+  const rows = stmt(db, vodPageSql(kind, by, at)).all(p) as VodPageRow[];
+  return 'before' in at ? rows.reverse() : rows;
 }
 
 function channelSort(sort: 'alphabetical' | 'number'): string {
@@ -245,6 +267,7 @@ export function runQuery(db: Db, req: DataRequest): unknown {
         series: (stmt(db, `select count(*) as c from vod_series where ${SRC}`).get({ $sources: j(req.sourceIds) }) as { c: number }).c,
       };
     case 'vodLetters': return vodLetters(db, req.kind, req.by, req.sourceIds);
+    case 'vodPage': return vodPage(db, req.kind, req.by, req.sourceIds, req.at, req.limit);
     case 'tmdbMoves':
       return readTmdbMoves(db);
     case 'syncNow': case 'syncEpisodes': case 'rematchEpg': case 'updateVodDetails': case 'importPlaylist': case 'clearAll': case 'ackTmdbMoves':

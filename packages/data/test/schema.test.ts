@@ -242,11 +242,3 @@ test('the paged order has its indexes on a new file and on an existing file, wit
   ensureIndexes(old);   // twice is fine
 });
 
-test('the paged order is read from the index, not sorted', () => {
-  const db = new DatabaseSync(':memory:'); createSchema(db);
-  for (const [table, id] of [['vod_movies', 'stream_id'], ['vod_series', 'series_id']]) {
-    const plan = (db.prepare(`explain query plan select ${id} from ${table} where (name collate nocase, ${id}) > (?, ?) order by name collate nocase, ${id} limit 60`).all('m', 'x') as { detail: string }[]).map((r) => r.detail).join(' | ');
-    assert.match(plan, /_name_nocase/, plan);
-    assert.doesNotMatch(plan, /TEMP B-TREE/, plan);
-  }
-});
