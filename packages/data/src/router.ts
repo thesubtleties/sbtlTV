@@ -1,5 +1,5 @@
 import type { Db } from './platform.js';
-import { isDataRequest, type DataReply, type DataRequest, type VodDetailFields } from '@sbtltv/core';
+import { isDataRequest, VOD_LETTERS, type DataReply, type DataRequest, type VodDetailFields } from '@sbtltv/core';
 import { runQuery } from './queries.js';
 
 export type SyncJob =
@@ -33,7 +33,7 @@ export function isSameJob(a: SyncJob, b: SyncJob): boolean {
 // Plain string sets, not derived from the DataRequest union: a new request
 // variant must be added here (and to validateRequest) or it is refused at runtime.
 const CONTROL = new Set(['syncNow', 'syncEpisodes', 'rematchEpg', 'updateVodDetails', 'importPlaylist', 'clearAll', 'ackTmdbMoves']);
-const READS = new Set(['categories', 'channels', 'channelsByIds', 'channelsByGuideIds', 'favoriteGuides', 'channelCount', 'channelSearch', 'guideSearch', 'programsInRange', 'currentProgram', 'syncStatus', 'movies', 'series', 'episodes', 'vodCategories', 'vodCounts', 'playlistRows', 'tmdbMoves']);
+const READS = new Set(['categories', 'channels', 'channelsByIds', 'channelsByGuideIds', 'favoriteGuides', 'channelCount', 'channelSearch', 'guideSearch', 'programsInRange', 'currentProgram', 'syncStatus', 'movies', 'series', 'episodes', 'vodCategories', 'vodCounts', 'playlistRows', 'tmdbMoves', 'vodPage', 'vodLetters']);
 
 // Answers one renderer message: reads run against the read connection, control
 // requests are acknowledged and queued for the worker. Anything that is not a
@@ -66,6 +66,20 @@ function selector(by: unknown, idField: 'streamIds' | 'seriesIds'): void {
     default: bad('unknown selector');
   }
 }
+const MAX_VOD_PAGE = 200;
+function vodBrowse(r: Record<string, unknown>): void {
+  if (r.kind !== 'movie' && r.kind !== 'series') bad('kind');
+  list(r.sourceIds, 'sourceIds', 'string');
+  const b = r.by as { kind?: unknown; categoryIds?: unknown } | null;
+  if (!b || typeof b !== 'object') bad('by must be an object');
+  if (b.kind === 'categories') list(b.categoryIds, 'categoryIds', 'string');
+  else if (b.kind !== 'all') bad('by must be all or categories');
+}
+function pageKey(v: unknown, name: string): void {
+  const k = v as { name?: unknown; id?: unknown } | null;
+  if (!k || typeof k !== 'object') bad(`${name} must be an object`);
+  text(k.name, `${name}.name`); text(k.id, `${name}.id`);
+}
 export function validateRequest(req: DataRequest): DataRequest {
   const r = req as DataRequest & Record<string, unknown>;
   switch (r.type) {
@@ -85,6 +99,18 @@ export function validateRequest(req: DataRequest): DataRequest {
       if (r.limit !== undefined) { num(r.limit, 'limit'); if ((r.limit as number) < 1) bad('limit must be positive'); r.limit = Math.min(r.limit as number, MAX_LIMIT); }
       break;
     case 'episodes': list(r.seriesIds, 'seriesIds', 'string'); break;
+    case 'vodLetters': vodBrowse(r); break;
+    case 'vodPage': {
+      vodBrowse(r);
+      const at = r.at as Record<string, unknown> | null;
+      if (!at || typeof at !== 'object') bad('at must be an object');
+      if (Object.keys(at).length !== 1) bad('at must have exactly one of after, before, letter');
+      if ('after' in at) pageKey(at.after, 'after');
+      else if ('before' in at) pageKey(at.before, 'before');
+      else if (!(VOD_LETTERS as readonly unknown[]).includes(at.letter)) bad('letter must be # or A-Z');
+      if (r.limit !== undefined) { num(r.limit, 'limit'); if ((r.limit as number) < 1 || (r.limit as number) > MAX_VOD_PAGE) bad(`limit must be 1-${MAX_VOD_PAGE}`); }
+      break;
+    }
     case 'vodCategories': list(r.sourceIds, 'sourceIds', 'string'); if (r.kind !== 'movie' && r.kind !== 'series') bad('kind'); break;
     case 'syncNow': if (r.sourceId !== undefined) text(r.sourceId, 'sourceId'); if (!['channels', 'vod', 'all'].includes(r.what as string)) bad('what'); break;
     case 'syncEpisodes':
