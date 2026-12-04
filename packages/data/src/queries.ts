@@ -1,6 +1,6 @@
 import type { Db, Statement, SqlNamed } from './platform.js';
 import { readTmdbMoves } from './tmdb-moves.js';
-import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow } from '@sbtltv/core';
+import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow, VOD_LETTERS, vodLetter, type VodBrowseSelector, type VodLetter, type VodLetters } from '@sbtltv/core';
 
 // Every request compiles to a fixed statement. Lists travel as JSON text and
 // are expanded with json_each, so a 10-id and a 10,000-id request are the
@@ -34,6 +34,35 @@ const PROGRAM_COLS = `p.id, l.stream_id, p.title, p.description, p.start, p.end,
 const MOVIE_COLS = `stream_id, source_id, name, title, year, stream_icon, direct_url, plot, "cast", director, genre, release_date, duration, rating, tmdb_id, imdb_id, added, backdrop_path, popularity, match_attempted`;
 const SERIES_COLS = `series_id, source_id, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, imdb_id, added, backdrop_path, popularity, match_attempted`;
 const LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+// The TV's paged library (vodPage / vodLetters): one table per kind, the order (name collate nocase, id).
+const VOD_TABLES = {
+  movie: { table: 'vod_movies', id: 'stream_id', poster: 'stream_icon', itemType: 'movie' },
+  series: { table: 'vod_series', id: 'series_id', poster: 'cover', itemType: 'series' },
+} as const;
+function vodWhere(kind: 'movie' | 'series', by: VodBrowseSelector, sourceIds: string[]): { where: string; params: SqlNamed } {
+  const t = VOD_TABLES[kind];
+  const params: SqlNamed = { $sources: j(sourceIds) };
+  if (by.kind === 'all') return { where: SRC, params };
+  return { where: `${t.id} in (select item_id from vod_item_categories where item_type = '${t.itemType}' and category_id in (select value from json_each($cats))) and ${SRC}`, params: { ...params, $cats: j(by.categoryIds) } };
+}
+// Counts by first character, then the letters in the order's sequence: '#' titles before A (below 'a' after NOCASE's
+// ASCII folding, and empty names), A..Z, '#' titles after Z (above 'z': symbols and every non-ASCII start).
+function vodLetters(db: Db, kind: 'movie' | 'series', by: VodBrowseSelector, sourceIds: string[]): VodLetters {
+  const { where, params } = vodWhere(kind, by, sourceIds);
+  const rows = stmt(db, `select substr(name, 1, 1) as c, count(*) as n from ${VOD_TABLES[kind].table} where ${where} group by c`).all(params) as { c: string; n: number }[];
+  const count = new Map<VodLetter, number>();
+  for (const { c, n } of rows) count.set(vodLetter(c), (count.get(vodLetter(c)) ?? 0) + n);
+  const top = rows.filter(({ c }) => vodLetter(c) === '#' && c.toLowerCase() < 'a').reduce((s, { n }) => s + n, 0);
+  let at = top;
+  const letters = VOD_LETTERS.filter((l) => count.has(l)).map((letter) => {
+    if (letter === '#') return { letter, count: count.get('#')!, start: 0 };
+    const out = { letter, count: count.get(letter)!, start: at };
+    at += out.count;
+    return out;
+  });
+  return { total: rows.reduce((s, { n }) => s + n, 0), letters };
+}
 
 function channelSort(sort: 'alphabetical' | 'number'): string {
   return sort === 'number'
@@ -215,6 +244,7 @@ export function runQuery(db: Db, req: DataRequest): unknown {
         movies: (stmt(db, `select count(*) as c from vod_movies where ${SRC}`).get({ $sources: j(req.sourceIds) }) as { c: number }).c,
         series: (stmt(db, `select count(*) as c from vod_series where ${SRC}`).get({ $sources: j(req.sourceIds) }) as { c: number }).c,
       };
+    case 'vodLetters': return vodLetters(db, req.kind, req.by, req.sourceIds);
     case 'tmdbMoves':
       return readTmdbMoves(db);
     case 'syncNow': case 'syncEpisodes': case 'rematchEpg': case 'updateVodDetails': case 'importPlaylist': case 'clearAll': case 'ackTmdbMoves':
