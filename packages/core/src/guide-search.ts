@@ -23,7 +23,11 @@ export interface GuideSearchResult {
 
 export const GUIDE_SEARCH_MIN_CHARS = 2;
 
+// Accents gone, lower case. Stored in every data file (channels.name_folded): changing it needs a data migration
+// that refolds every channel name (schema.ts foldChannelNames), and the pinned outputs in its test change with it.
 const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** The form channel names are stored in (channels.name_folded) and compared in. */
+export const foldForSearch = fold;
 const wordsOf = (t: string) => t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 const MAX_WORDS = 8;
@@ -97,9 +101,15 @@ export function guideSearchMatch(query: string): GuideSearchMatch | null {
   return { live: fts, title, mentions: `(${fts}) NOT (${title})` };
 }
 
-/** Channel names: every word somewhere in the name. Symbols count, so E! finds E!. */
+/** The words a channel name must contain, folded (split on whitespace only, so symbols stay). */
+export function channelNameWords(query: string): string[] {
+  return fold(query).split(/\s+/).filter(Boolean);
+}
+
+/** Channel names: every word somewhere in the name. Symbols count, so E! finds E!. The guide search does the same
+ * in SQL over stored folded names (instr per word); this is its reference. */
 export function matchesChannelName(name: string, query: string): boolean {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = channelNameWords(query);
   if (!words.length) return false;
   const folded = fold(name);
   return words.every((w) => folded.includes(w));
@@ -131,17 +141,38 @@ export function matchRanges(text: string, query: string): Array<[number, number]
   return out;
 }
 
-/** Every word starts a word of the title. Grey's counts as greys, and & as and. */
-export function isTitleMatch(title: string, query: string): boolean {
-  const folded = fold(title);
-  const inTitle = [...wordsOf(folded), ...wordsOf(folded.replace(/['\u2019]/g, ''))];
-  const words = wordsOf(fold(query));
-  return (words.length > 1 ? words.filter((w) => w !== 'and') : words).every((w) => inTitle.some((t) => t.startsWith(w)));
+const titleQueryWords = (query: string) => { const words = wordsOf(fold(query)); return words.length > 1 ? words.filter((w) => w !== 'and') : words; };
+// A word of the search starts a word of the title: found at a position whose previous character is no letter or
+// digit. Query words are letters and digits only, so that is "a prefix of some title word" without splitting the
+// title (a Unicode word split per title cost ~350 µs under Hermes; the guide search checks thousands per search).
+const WORD_CHAR = /^[\p{L}\p{N}]$/u;
+function startsWord(text: string, p: number): boolean {
+  if (p === 0) return true;
+  const low = text.charCodeAt(p - 1);
+  const high = p >= 2 ? text.charCodeAt(p - 2) : 0;
+  const pair = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
+  const prev = pair ? text.slice(p - 2, p) : text[p - 1];
+  return !WORD_CHAR.test(prev);
+}
+function hasWordStarting(text: string, w: string): boolean {
+  for (let p = text.indexOf(w); p !== -1; p = text.indexOf(w, p + 1)) if (startsWord(text, p)) return true;
+  return false;
+}
+function titleMatchFolded(folded: string, words: string[]): boolean {
+  const plain = folded.replace(/['\u2019]/g, '');   // Grey's also counts as greys
+  return words.every((w) => hasWordStarting(folded, w) || (plain !== folded && hasWordStarting(plain, w)));
 }
 
-/** Names with a word starting so come first, then channels that have a guide. */
-export function sortChannels<T extends { name: string; has_guide?: number }>(channels: T[], query: string): T[] {
-  const score = (c: T) => (isTitleMatch(c.name, query) ? 0 : 2) + (c.has_guide ? 0 : 1);
+/** Every word starts a word of the title. Grey's counts as greys, and & as and. */
+export function isTitleMatch(title: string, query: string): boolean {
+  return titleMatchFolded(fold(title), titleQueryWords(query));
+}
+
+/** Names with a word starting so come first, then channels that have a guide. A stored folded name
+ * (`name_folded`, = foldForSearch(name)) saves folding each name again. */
+export function sortChannels<T extends { name: string; has_guide?: number; name_folded?: string }>(channels: T[], query: string): T[] {
+  const words = titleQueryWords(query);
+  const score = (c: T) => (titleMatchFolded(c.name_folded ?? fold(c.name), words) ? 0 : 2) + (c.has_guide ? 0 : 1);
   return channels.map((c) => ({ c, s: score(c) })).sort((a, b) => a.s - b.s).map((x) => x.c);
 }
 
@@ -160,11 +191,18 @@ const LIVE_MENTIONS = 3;
 
 type Grouped = GuideAiring & { rank: number; titleHit: boolean };
 
+// Folds each distinct text once per search: thousands of airings share a few hundred titles, and folding (NFD +
+// a Unicode regex) is slow under Hermes.
+function foldOnce(): (t: string) => string {
+  const seen = new Map<string, string>();
+  return (t) => { let f = seen.get(t); if (f === undefined) { f = fold(t); seen.set(t, f); } return f; };
+}
+
 /** One row per show: its next airing, the rest under it, an exact title first. */
-function byShow(airings: Grouped[], query: string): GuideAiring[] {
+function byShow(airings: Grouped[], query: string, foldTitle: (t: string) => string): GuideAiring[] {
   const shows = new Map<string, Grouped[]>();
   for (const a of [...airings].sort((x, y) => x.startMs - y.startMs)) {
-    const key = fold(a.title);
+    const key = foldTitle(a.title);
     (shows.get(key) ?? shows.set(key, []).get(key)!).push(a);
   }
   const exact = fold(query.trim());
@@ -176,11 +214,14 @@ function byShow(airings: Grouped[], query: string): GuideAiring[] {
 
 export function groupAirings(rows: GuideSearchRow[], query: string, nowMs: number): Pick<GuideSearchResult, 'onNow' | 'later' | 'mentions'> {
   const groups = new Map<string, Grouped>();
+  const foldTitle = foldOnce();
+  const words = titleQueryWords(query);
   for (const r of rows) {
-    const key = `${fold(r.title)}|${r.start}`;
+    const title = foldTitle(r.title);
+    const key = `${title}|${r.start}`;
     let g = groups.get(key);
     if (!g) {
-      g = { key, title: r.title, description: r.description, startMs: r.start, endMs: r.end, channels: [], programIds: [], rank: r.rank, titleHit: isTitleMatch(r.title, query) };
+      g = { key, title: r.title, description: r.description, startMs: r.start, endMs: r.end, channels: [], programIds: [], rank: r.rank, titleHit: titleMatchFolded(title, words) };
       groups.set(key, g);
     }
     g.rank = Math.min(g.rank, r.rank);
@@ -196,7 +237,7 @@ export function groupAirings(rows: GuideSearchRow[], query: string, nowMs: numbe
   const liveMentions = mentions.filter(live).sort(byRank);
   return {
     onNow: [...hits.filter(live).sort(byRank), ...liveMentions.slice(0, LIVE_MENTIONS).map((g) => ({ ...g, byDescription: true }))],
-    later: byShow(hits.filter((g) => !live(g)), query),
-    mentions: [...liveMentions.slice(LIVE_MENTIONS), ...byShow(mentions.filter((g) => !live(g)), query)],
+    later: byShow(hits.filter((g) => !live(g)), query, foldTitle),
+    mentions: [...liveMentions.slice(LIVE_MENTIONS), ...byShow(mentions.filter((g) => !live(g)), query, foldTitle)],
   };
 }
