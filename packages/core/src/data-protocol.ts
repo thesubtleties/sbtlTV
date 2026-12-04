@@ -60,6 +60,8 @@ export type DataRequest =
   | { id: number; type: 'vodCategories'; kind: 'movie' | 'series'; sourceIds: string[] }
   | { id: number; type: 'vodCounts'; sourceIds: string[] }
   | { id: number; type: 'playlistRows'; sourceId: string }   // a file-based playlist, to rebuild it (setup export)
+  | { id: number; type: 'vodPage'; kind: 'movie' | 'series'; by: VodBrowseSelector; sourceIds: string[]; at: VodPagePosition; limit?: number }
+  | { id: number; type: 'vodLetters'; kind: 'movie' | 'series'; by: VodBrowseSelector; sourceIds: string[] }
   | { id: number; type: 'syncNow'; sourceId?: string; what: 'channels' | 'vod' | 'all' }
   // maxAgeMs: skip when the stored list is newer than that. prefetch: a hover warm-up;
   // it queues behind opens, and a newer prefetch replaces one still waiting.
@@ -97,6 +99,24 @@ export type SeriesSelector =
   | { kind: 'search'; text: string }
   | { kind: 'popular' };
 
+// TV library pages (vodPage / vodLetters): the whole library A-Z, a page at a time.
+export type VodBrowseSelector = { kind: 'all' } | { kind: 'categories'; categoryIds: string[] };
+export const VOD_LETTERS = ['#', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'] as const;
+export type VodLetter = typeof VOD_LETTERS[number];
+/** A title's rail letter: its first character if an ASCII letter (SQLite's NOCASE order folds ASCII only, so each
+ * letter's titles stay one block), else #. */
+export function vodLetter(name: string): VodLetter {
+  const c = name.charAt(0);
+  return /^[A-Za-z]$/.test(c) ? (c.toUpperCase() as VodLetter) : '#';
+}
+/** A row of the order (name collate nocase, id); pages continue after or before it, whether or not it still exists. */
+export interface VodPageKey { name: string; id: string }
+export type VodPagePosition = { after: VodPageKey } | { before: VodPageKey } | { letter: VodLetter };
+export interface VodPageRow { id: string; name: string; poster: string | null; year: string | null; rating: string | null }
+/** start: index of the letter's first title in the order; # = 0 (its titles sit before A and after Z). */
+export interface VodLetterCount { letter: VodLetter; count: number; start: number }
+export interface VodLetters { total: number; letters: VodLetterCount[] }
+
 // ---- Replies ----
 export type ReplyFor<R extends DataRequest> =
   R extends { type: 'categories' } ? CategoryRow[] :
@@ -113,6 +133,8 @@ export type ReplyFor<R extends DataRequest> =
   R extends { type: 'episodes' } ? EpisodeRow[] :
   R extends { type: 'vodCategories' } ? VodCategoryRow[] :
   R extends { type: 'vodCounts' } ? { movies: number; series: number } :
+  R extends { type: 'vodPage' } ? VodPageRow[] :
+  R extends { type: 'vodLetters' } ? VodLetters :
   R extends { type: 'syncEpisodes' } ? { accepted: true; queued: boolean } :   // queued false only when the stored list is fresh
   R extends { type: 'tmdbMoves' } ? TmdbMove[] :
   R extends { type: 'syncNow' | 'rematchEpg' | 'updateVodDetails' | 'importPlaylist' | 'clearAll' | 'ackTmdbMoves' } ? { accepted: true } :
