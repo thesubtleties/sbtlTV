@@ -1,7 +1,8 @@
+import { foldForSearch } from '@sbtltv/core';
 import { rollbackQuietly } from './sql.js';
 import type { Db } from './platform.js';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 // Search over the guide. External content: the text lives in epg_programs, so a write
 // that changes programmes must end with reindexGuide or the index points at wrong rows.
@@ -45,7 +46,8 @@ create table if not exists channels (
   direct_url text not null,
   tv_archive integer not null default 0,
   tv_archive_days integer,
-  is_adult integer not null default 0
+  is_adult integer not null default 0,
+  name_folded text   -- foldForSearch(name): the guide search matches channel names on it in SQL
 );
 create index if not exists channels_source on channels(source_id);
 create index if not exists channels_source_name on channels(source_id, name);
@@ -178,7 +180,22 @@ const MIGRATIONS: Array<(db: Db) => void> = [
     const cols = db.prepare(`select name from pragma_table_info('vod_series')`).all() as { name: string }[];
     if (!cols.some((c) => c.name === 'episodes_fetched')) db.exec(`alter table vod_series add column episodes_fetched integer`);
   },
+  // v4: channel names stored folded, so the guide search matches them in SQL instead of folding every name per search.
+  (db) => {
+    const cols = db.prepare(`select name from pragma_table_info('channels')`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'name_folded')) db.exec(`alter table channels add column name_folded text`);
+    foldChannelNames(db);
+  },
 ];
+
+// Fills name_folded where it is missing (the v4 migration; test data written with plain SQL). Channel writes store it
+// themselves (replaceChannels); a channel without one matches no guide search. Returns rows filled.
+export function foldChannelNames(db: Db): number {
+  const rows = db.prepare(`select stream_id, name from channels where name_folded is null`).all() as { stream_id: string; name: string }[];
+  const set = db.prepare(`update channels set name_folded = ? where stream_id = ?`);
+  for (const r of rows) set.run(foldForSearch(r.name), r.stream_id);
+  return rows.length;
+}
 
 export class NewerSchemaError extends Error {}
 

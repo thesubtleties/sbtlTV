@@ -1,3 +1,4 @@
+import { foldForSearch } from '@sbtltv/core';
 import type { Db, Platform } from './platform.js';
 import type { Category, Channel, Episode, DataTable, VodDetailFields } from '@sbtltv/core';
 import { redact } from './redact.js';
@@ -57,10 +58,11 @@ export function replaceChannels(db: Db, sourceId: string, listed: { categories: 
     db.prepare(`delete from categories where source_id = ?`).run(sourceId);
     const insCat = db.prepare(`insert into categories(category_id, source_id, name, position) values (?, ?, ?, ?)`);
     for (const c of input.categories) insCat.run(c.category_id, sourceId, named(c.category_name), c.position ?? null);
-    const insCh = db.prepare(`insert into channels(stream_id, source_id, name, channel_num, stream_icon, epg_channel_id, direct_url, tv_archive, tv_archive_days, is_adult) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insCh = db.prepare(`insert into channels(stream_id, source_id, name, name_folded, channel_num, stream_icon, epg_channel_id, direct_url, tv_archive, tv_archive_days, is_adult) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const insLink = db.prepare(`insert or ignore into channel_categories(stream_id, category_id) values (?, ?)`);
     for (const ch of input.channels) {
-      insCh.run(ch.stream_id, sourceId, named(ch.name), ch.channel_num ?? null, ch.stream_icon ?? '', ch.epg_channel_id ?? '', ch.direct_url, b(ch.tv_archive), (ch as { tv_archive_days?: number }).tv_archive_days ?? null, b(ch.is_adult));
+      const name = named(ch.name);
+      insCh.run(ch.stream_id, sourceId, name, foldForSearch(name), ch.channel_num ?? null, ch.stream_icon ?? '', ch.epg_channel_id ?? '', ch.direct_url, b(ch.tv_archive), (ch as { tv_archive_days?: number }).tv_archive_days ?? null, b(ch.is_adult));
       for (const cat of ch.category_ids) insLink.run(ch.stream_id, cat);
     }
     db.prepare(`

@@ -25,6 +25,45 @@ test('replaceChannels swaps one source and leaves the other alone', () => {
   assert.deepEqual({ ...meta }, { epg_url: 'http://x/xmltv.php', channel_count: 1, category_count: 1 });
 });
 
+test('replaceChannels stores each name folded for the guide search', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  replaceChannels(db, 's1', {
+    categories: [],
+    channels: [{ stream_id: 's1_30', source_id: 's1', name: 'Fútbol ÑTV', stream_icon: '', epg_channel_id: '', category_ids: [], direct_url: 'http://x/30' }],
+  });
+  assert.equal((db.prepare(`select name_folded from channels where stream_id = 's1_30'`).get() as { name_folded: string }).name_folded, 'futbol ntv');
+});
+
+test('every write of a channel name stores the folded name too (the guide search finds no channel without one)', () => {
+  const root = new URL('../src/', import.meta.url);
+  const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+  const table = String.raw`(?:main\.)?["'\x60\[]?channels["'\x60\]]?`;
+  for (const f of files) {
+    const text = readFileSync(new URL(f, root), 'utf8');
+    for (const m of text.matchAll(new RegExp(String.raw`\b(?:insert|replace)\s+(?:or\s+\w+\s+)?into\s+${table}(\s*\(([^)]*)\))?`, 'gi'))) {
+      assert.ok(m[2] !== undefined && /\bname_folded\b/.test(m[2]), `${f}: an insert into channels without name_folded in its column list: ${m[0]}`);
+    }
+    for (const m of text.matchAll(new RegExp(String.raw`\bupdate\s+(?:or\s+\w+\s+)?${table}\s+set\s+([^\x60;]*)`, 'gi'))) {
+      if (/\bname\s*=/.test(m[1])) assert.match(m[1], /\bname_folded\s*=/, `${f}: a channel name update without name_folded: ${m[0]}`);
+    }
+    for (const m of text.matchAll(/\bdo\s+update\s+set\s+([^\x60;]*)/gi)) {
+      if (/\bname\s*=\s*excluded\.name\b/.test(m[1]) && /channels/.test(text.slice(Math.max(0, m.index! - 400), m.index))) assert.match(m[1], /\bname_folded\s*=/, `${f}: ${m[0]}`);
+    }
+  }
+});
+
+test('the write scan catches the forms it looks for', () => {
+  const bad = ['insert into channels(stream_id, name) values (?, ?)', 'INSERT OR REPLACE INTO "channels" (stream_id, name)', 'replace into main.channels(name)', 'insert into channels select * from staged', 'update channels set name = ?'];
+  const table = String.raw`(?:main\.)?["'\x60\[]?channels["'\x60\]]?`;
+  const insert = new RegExp(String.raw`\b(?:insert|replace)\s+(?:or\s+\w+\s+)?into\s+${table}(\s*\(([^)]*)\))?`, 'gi');
+  const update = new RegExp(String.raw`\bupdate\s+(?:or\s+\w+\s+)?${table}\s+set\s+([^\x60;]*)`, 'gi');
+  for (const sql of bad) {
+    const caught = [...sql.matchAll(insert)].some((m) => m[2] === undefined || !/\bname_folded\b/.test(m[2]))
+      || [...sql.matchAll(update)].some((m) => /\bname\s*=/.test(m[1]) && !/\bname_folded\s*=/.test(m[1]));
+    assert.ok(caught, sql);
+  }
+});
+
 test('replaceChannels stores a stream the provider lists twice once, in all its categories (#133)', () => {
   const db = new DatabaseSync(':memory:'); seedFixture(db);
   const hbo = { stream_id: 's1_30', source_id: 's1', name: 'HBO', stream_icon: '', epg_channel_id: 'hbo.us', direct_url: 'http://x/30', channel_num: 7 };
@@ -161,7 +200,7 @@ test('replaceVod keeps details the provider stopped sending', () => {
   assert.deepEqual({ ...m }, { plot: 'from tmdb', cast: 'Pacino', genre: 'Thriller' });
 });
 
-import { mkdtempSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db.js';

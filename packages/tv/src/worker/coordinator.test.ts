@@ -262,6 +262,18 @@ describe('coordinator', () => {
     expect(s.out).toContainEqual({ t: 'ctl', reply: { type: 'debug-counts', tag: 9, counts: { channels: 0, programmes: 0, links: 0, movies: 0, series: 0, moviesMatched: 0, seriesMatched: 0 } } });
   });
 
+  it('debug-search-profile times the guide search parts on the read connection (stick profiling)', () => {
+    const s = setup(); s.init();
+    s.c.handle({ t: 'ctl', msg: { type: 'debug-search-profile', tag: 4, request: { query: 'news', sourceIds: [], nowMs: Date.now(), hideAdult: true } } });
+    const reply = s.out.map((o) => ('reply' in o ? o.reply : null)).find((r) => r !== null && 'type' in r && r.type === 'debug-search-profile');
+    if (!reply || !('type' in reply) || reply.type !== 'debug-search-profile' || !reply.profile) throw new Error(`no profile: ${JSON.stringify(reply)}`);
+    expect(reply.profile.runs).toHaveLength(3);
+    expect(reply.profile.runs[0].parts.map((p) => p.name)).toEqual([
+      'adult categories', 'channels: match folded names (SQL)', 'channels: sort matches (JS)',
+      'programmes: on now (FTS)', 'programmes: later, title (FTS)', 'programmes: later, mentions (FTS)', 'programmes: group airings (JS)',
+    ]);
+  });
+
   it('debug-status says which job workers are up and whether the app is in the background (stick idle windows)', () => {
     const s = setup(); s.init();
     s.req({ type: 'syncNow', sourceId: 'src-1', what: 'channels' });
