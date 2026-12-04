@@ -1,6 +1,6 @@
 // Shared test data (queries, router and writes tests). Its own file: under vitest, importing a test file runs its tests.
 import type { Db } from '../src/platform.js';
-import { createSchema, reindexGuide } from '../src/schema.js';
+import { createSchema, foldChannelNames, reindexGuide } from '../src/schema.js';
 
 export function seedFixture(db: Db): void {
   createSchema(db);
@@ -27,5 +27,6 @@ export function seedFixture(db: Db): void {
     insert into vod_item_categories values ('s1_sr1', 'series', 's1_drama');
     insert into vod_episodes(id, series_id, season_num, episode_num, title, direct_url) values ('s1_e1', 's1_sr1', 1, 1, 'Pilot', 'http://x/e1'), ('s1_e2', 's1_sr1', 1, 2, 'Pilot 2', 'http://x/e2');
   `);
+  foldChannelNames(db);
   reindexGuide(db);
 }
