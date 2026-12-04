@@ -3,7 +3,7 @@ import { test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { createSchema, foldChannelNames, reindexGuide } from '../src/schema.js';
 import { replaceChannels } from '../src/writes.js';
-import { isAdultCategoryName, matchesChannelName, sortChannels } from '@sbtltv/core';
+import { GUIDE_SEARCH_MIN_CHARS, isAdultCategoryName, matchesChannelName, sortChannels } from '@sbtltv/core';
 import { runQuery } from '../src/queries.js';
 import type { GuideSearchResult } from '@sbtltv/core';
 import { seedFixture } from './fixtures.js';
@@ -330,6 +330,7 @@ test('guideSearch caps the channel list but counts them all, in name order', () 
   const add = db.prepare(`insert into channels(stream_id, source_id, name, direct_url, epg_channel_id) values (?, 's1', ?, '', '')`);
   for (let i = 0; i < 205; i++) add.run(`z${i}`, `Sports ${String(i).padStart(3, '0')}`);
   db.exec('commit');
+  foldChannelNames(db);
   const r = search(db, { query: 'sports' });
   assert.equal(r.channels.length, 200);
   assert.equal(r.channelTotal, 205);
@@ -385,6 +386,7 @@ test('guideSearch lists channels by a word starting so, then by having a guide',
   db.exec(`insert into channels(stream_id, source_id, name, direct_url, epg_channel_id) values
     ('s1_60', 's1', 'A Conflict', '', ''), ('s1_61', 's1', 'NFL Network', '', ''), ('s1_62', 's1', 'NFL Now', '', 'n.us')`);
   db.exec(`insert into epg_links values ('s1_62', 'epg1', 'n.us', 's1', 'exact', 'exact_id')`);
+  foldChannelNames(db);
   const names = (runQuery(db, { id: 1, type: 'guideSearch', query: 'nfl', sourceIds: [], nowMs: 500, hideAdult: false }) as GuideSearchResult).channels.map((c) => c.name);
   assert.deepEqual(names.slice(0, 2), ['NFL Now', 'NFL Network']);
 });
@@ -432,9 +434,11 @@ test("a favorite's guide id: the guide's most confident match, else the provider
   assert.deepEqual(Object.fromEntries(rows.map((r) => [r.stream_id, r.guide])), { m1_1: 'high.a', m1_2: 'raw-b', m1_3: '' });
 });
 
-// The guide search's channel half before name_folded, verbatim: every channel read, then matched and sorted in JS.
+// The guide search's channel half from before name_folded (#231): every channel read, then matched and sorted in JS
+// (matchesChannelName and sortChannels as pinned by core's tests). The reference for the fuzz below; delete it when
+// channel matching changes on purpose.
 function oldChannelSearch(db: DatabaseSync, query: string, sourceIds: string[], hideAdult: boolean) {
-  if (query.trim().length < 2) return { channels: [], channelTotal: 0 };   // GUIDE_SEARCH_MIN_CHARS: nothing is searched
+  if (query.trim().length < GUIDE_SEARCH_MIN_CHARS) return { channels: [], channelTotal: 0 };
   const adult = hideAdult ? (db.prepare(`select category_id, name from categories`).all() as { category_id: string; name: string }[]).filter((c) => isAdultCategoryName(c.name)).map((c) => c.category_id) : [];
   const rows = db.prepare(`select ch.stream_id, ch.name, ch.stream_icon,
       exists(select 1 from epg_links l where l.stream_id = ch.stream_id) as has_guide
@@ -442,8 +446,9 @@ function oldChannelSearch(db: DatabaseSync, query: string, sourceIds: string[], 
       and ($hide = 0 or (ch.is_adult = 0 and not exists (
         select 1 from channel_categories cc where cc.stream_id = ch.stream_id and cc.category_id in (select value from json_each($adult)))))
     order by ch.name collate nocase`).all({ $sources: JSON.stringify(sourceIds), $hide: hideAdult ? 1 : 0, $adult: JSON.stringify(adult) }) as { stream_id: string; name: string; stream_icon: string; has_guide: number }[];
+  // node:sqlite rows have a null prototype: spread into plain objects for deepEqual.
   const named = sortChannels(rows.map((r) => ({ ...r })).filter((c) => matchesChannelName(c.name, query)), query);
-  return { channels: named.slice(0, 200), channelTotal: named.length };
+  return { channels: named.slice(0, 200), channelTotal: named.length };   // 200 = queries.ts GUIDE_SEARCH_CHANNELS
 }
 
 test('guideSearch finds the same channels, in the same order, as matching every name in JS did (fuzz over stored folded names)', () => {
@@ -452,14 +457,17 @@ test('guideSearch finds the same channels, in the same order, as matching every 
   const pick = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
   const pieces = ['BBC', 'One', 'Fútbol', 'TV', 'HD', 'E!', 'Ñoño', 'РОССИЯ', '1', 'Sky', 'Sports', '&', 'News', "Grey's", 'Canal+', 'Première', 'ＷＩＤＥ', 'ﬁlm4', 'Ǆungla', '24/7', 'UK:', 'US|', 'ÉSPN', 'çà', 'العربية', '日本', '🎬', 'the', 'The', 'news'];
   const db = new DatabaseSync(':memory:'); createSchema(db);
-  db.exec(`insert into categories values ('s1_x', 's1', 'Adult XXX', 0), ('s1_n', 's1', 'News', 1), ('s2_n', 's2', 'News', 0)`);
-  for (const src of ['s1', 's2']) {
+  // s1 has an adult category; s2 doesn't. Channels in it are hidden by the category alone (most have is_adult 0).
+  const categories = { s1: [{ category_id: 's1_x', category_name: 'Adult XXX', source_id: 's1' }, { category_id: 's1_n', category_name: 'News', source_id: 's1' }], s2: [{ category_id: 's2_n', category_name: 'News', source_id: 's2' }] };
+  for (const src of ['s1', 's2'] as const) {
     const channels = Array.from({ length: 300 }, (_, i) => ({
       stream_id: `${src}_${i}`, source_id: src, name: Array.from({ length: 1 + Math.floor(rnd() * 4) }, () => pick(pieces)).join(pick([' ', ' ', ': ', '-'])),
-      stream_icon: '', epg_channel_id: '', direct_url: 'u', category_ids: [rnd() < 0.1 ? `${src}_x` : `${src}_n`].filter((c) => c !== 's2_x'), is_adult: rnd() < 0.05,
+      stream_icon: '', epg_channel_id: '', direct_url: 'u', category_ids: [src === 's1' && rnd() < 0.1 ? 's1_x' : `${src}_n`], is_adult: rnd() < 0.05,
     }));
-    replaceChannels(db, src, { categories: [], channels });
+    replaceChannels(db, src, { categories: categories[src], channels });
   }
+  const hiddenByCategory = db.prepare(`select count(*) c from channels ch join channel_categories cc on cc.stream_id = ch.stream_id where cc.category_id = 's1_x' and ch.is_adult = 0`).get() as { c: number };
+  assert.ok(hiddenByCategory.c > 10, `the fuzz needs channels hidden by their category alone (${hiddenByCategory.c})`);
   db.exec(`insert into epg_links select stream_id, 'e', 'x', source_id, 'exact', 'exact_id' from channels where rowid % 3 = 0`);
   const queries = [...pieces, 'futbol', 'bbc one', 'nono', 'россия', 'wide', 'film', 'dzungla', 'espn', 'ca', 'e!', 'ne', 'sports news', 'grey', 'greys', ' tv ', 'zz', '日', 'the news'];
   for (const q of queries) for (const sourceIds of [[], ['s1']]) for (const hideAdult of [false, true]) {
@@ -467,4 +475,10 @@ test('guideSearch finds the same channels, in the same order, as matching every 
     const want = oldChannelSearch(db, q, sourceIds, hideAdult);
     assert.deepEqual({ channels: got.channels.map((c) => ({ ...c })), channelTotal: got.channelTotal }, want, `query ${JSON.stringify(q)} sources ${sourceIds} hide ${hideAdult}`);
   }
+});
+
+test('a channel without a folded name matches no guide search, never every one', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  db.exec(`insert into channels(stream_id, source_id, name, direct_url) values ('s1_77', 's1', 'Zebra', 'u')`);   // name_folded left null
+  for (const query of ['zebra', 'football', 'zzz']) assert.ok(!search(db, { query }).channels.some((c) => c.stream_id === 's1_77'), query);
 });

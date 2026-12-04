@@ -1,6 +1,6 @@
 import type { Db, Statement, SqlNamed } from './platform.js';
 import { readTmdbMoves } from './tmdb-moves.js';
-import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchResult, type GuideSearchRow } from '@sbtltv/core';
+import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow } from '@sbtltv/core';
 
 // Every request compiles to a fixed statement. Lists travel as JSON text and
 // are expanded with json_each, so a 10-id and a 10,000-id request are the
@@ -65,15 +65,16 @@ function guideSearch(db: Db, req: Extract<DataRequest, { type: 'guideSearch' }>)
     : [];
   const shared = { $sources: j(req.sourceIds), $hide: req.hideAdult ? 1 : 0, $adult: j(adult) };
   // Channel names match in SQL on the stored folded names: every word inside (matchesChannelName's rule), so only
-  // the matches reach JS. Folding every name per search cost 1-2 s on a Fire TV stick.
+  // the matches reach JS. Folding every name per search cost 1-2 s on a Fire TV stick. A name not folded yet
+  // matches nothing (coalesce: instr on NULL would make the check pass, matching every search).
   const words = channelNameWords(req.query);
   const matched = words.length === 0 ? [] : stmt(db, `select ch.stream_id, ch.name, ch.stream_icon,
       exists(select 1 from epg_links l where l.stream_id = ch.stream_id) as has_guide, ch.name_folded
     from channels ch where ${CH_SRC} and ${NOT_HIDDEN}
-      and not exists (select 1 from json_each($words) w where instr(ch.name_folded, w.value) = 0)
-    order by ch.name collate nocase`).all({ ...shared, $words: j(words) }) as (GuideSearchResult['channels'][number] & { name_folded: string })[];
-  const named = sortChannels(matched, req.query).map(({ name_folded: _, ...c }) => c);
-  const channels = { channels: named.slice(0, GUIDE_SEARCH_CHANNELS), channelTotal: named.length };
+      and not exists (select 1 from json_each($words) w where instr(coalesce(ch.name_folded, ''), w.value) = 0)
+    order by ch.name collate nocase`).all({ ...shared, $words: j(words) }) as (GuideSearchChannel & { name_folded: string })[];
+  const named = sortChannels(matched, req.query);
+  const channels = { channels: named.slice(0, GUIDE_SEARCH_CHANNELS).map(({ name_folded: _, ...c }) => c), channelTotal: named.length };
   const match = guideSearchMatch(req.query);
   if (!match) return { ...empty, ...channels };
   const airings = (rank: string) => `

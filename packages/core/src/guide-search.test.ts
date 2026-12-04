@@ -149,11 +149,22 @@ describe('matchesChannelName', () => {
 
 describe('stored folded names (guide search matches channels in SQL)', () => {
   const names = ['Fútbol TV', 'UK: BBC One', 'USA E! HD', 'РОССИЯ 1', "Grey's Anatomy 24/7", 'Ñoño Canal', 'Sky Sports & News', 'ＷＩＤＥ ＴＶ', 'Ǆungla', 'ﬁlm4'];
-  it('foldForSearch is the fold matchesChannelName uses: every word of the query inside the folded name', () => {
-    for (const name of names) for (const q of ['futbol', 'bbc one', 'e!', 'россия', 'greys', 'nono', 'sports news', 'wide', 'dzungla', 'film']) {
-      const words = channelNameWords(q);
-      expect(words.length > 0 && words.every((w) => foldForSearch(name).includes(w))).toBe(matchesChannelName(name, q));
-    }
+  // Stored in every data file (channels.name_folded): a change here needs a migration that refolds every name.
+  it('foldForSearch is pinned', () => {
+    const pinned: [string, string][] = [
+      ['Fútbol TV', 'futbol tv'], ['UK: BBC One', 'uk: bbc one'], ['РОССИЯ 1', 'россия 1'], ['Ñoño Canal', 'nono canal'],
+      ['Grey\u2019s Anatomy', 'grey\u2019s anatomy'], ['ＷＩＤＥ ＴＶ', 'ｗｉｄｅ ｔｖ'], ['Ǆungla', 'ǆungla'], ['ﬁlm4', 'ﬁlm4'],
+      ['İstanbul', 'istanbul'], ['Straße', 'straße'], ['ΣΟΦΟΣ', 'σοφος'], ['Ελληνικά', 'ελληνικα'], ['日本テレビ', '日本テレヒ'], ['Ölçü Ş', 'olcu s'],
+    ];
+    for (const [name, folded] of pinned) expect([name, foldForSearch(name)]).toEqual([name, folded]);
+  });
+  it('a channel matches when every word of the query is inside its folded name', () => {
+    const cases: [string, string, boolean][] = [
+      ['Fútbol TV', 'futbol', true], ['UK: BBC One', 'bbc one', true], ['UK: BBC One', 'one bbc', true], ['UK: BBC One', 'bbc two', false],
+      ['USA E! HD', 'e!', true], ['РОССИЯ 1', 'россия', true], ["Grey's Anatomy 24/7", 'greys', false], ['Ñoño Canal', 'nono', true],
+      ['Sky Sports & News', 'sports news', true], ['ＷＩＤＥ ＴＶ', 'wide', false], ['ﬁlm4', 'film', false], ['UK: BBC One', 'k: b', true],
+    ];
+    for (const [name, q, want] of cases) expect([name, q, matchesChannelName(name, q)]).toEqual([name, q, want]);
   });
   it('sortChannels gives the same order with stored folded names as without', () => {
     const rows = names.map((name, i) => ({ name, has_guide: i % 2 }));
@@ -320,9 +331,13 @@ describe('isAdultCategoryName, other spellings', () => {
   });
 });
 
+// Frozen copies of the guide search code from before #231's speed-ups, the references its fuzz tests compare against:
+// they prove the speed-ups changed no result. Delete them when matching changes on purpose.
+const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const seeded = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+
 describe('groupAirings folds each distinct title once (stick: 6,400 rows took 1.4 s)', () => {
   // groupAirings before the per-search fold cache, verbatim.
-  const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   type G = GuideAiring & { rank: number; titleHit: boolean };
   function byShowOld(airings: G[], query: string): GuideAiring[] {
     const shows = new Map<string, G[]>();
@@ -353,13 +368,13 @@ describe('groupAirings folds each distinct title once (stick: 6,400 rows took 1.
     };
   }
   it('gives exactly what it gave before', () => {
-    let seed = 3; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const rnd = seeded(3);
     const titles = ['News at Ten', 'NEWS AT TEN', 'Nëws at Ten', 'Sky News', "Grey's Anatomy", 'Greys Anatomy', 'Fútbol', 'Football Night', 'The News', 'Late News & Weather', 'Ñews', 'news'];
     for (const query of ['news', 'football', 'grey', 'the news', 'futbol', 'nëws']) {
       const rows: GuideSearchRow[] = Array.from({ length: 800 }, (_, i) => ({
         id: `p${i}`, title: titles[Math.floor(rnd() * titles.length)], description: 'd', start: Math.floor(rnd() * 20) * 1000, end: 99_000,
         stream_id: `c${Math.floor(rnd() * 30)}`, channel_name: 'C', stream_icon: '', rank: Math.floor(rnd() * 50) - 25,
-      }) as GuideSearchRow);
+      }));
       expect(groupAirings(rows, query, 9_500)).toEqual(groupOld(rows, query, 9_500));
     }
   });
@@ -367,7 +382,6 @@ describe('groupAirings folds each distinct title once (stick: 6,400 rows took 1.
 
 describe('isTitleMatch without splitting titles into words (stick: a Unicode word split per group cost 935 ms)', () => {
   // isTitleMatch before, verbatim.
-  const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const wordsOf = (t: string) => t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   function isTitleMatchOld(title: string, query: string): boolean {
     const folded = fold(title);
@@ -375,8 +389,12 @@ describe('isTitleMatch without splitting titles into words (stick: a Unicode wor
     const words = wordsOf(fold(query));
     return (words.length > 1 ? words.filter((w) => w !== 'and') : words).every((w) => inTitle.some((t) => t.startsWith(w)));
   }
+  it('a lone low surrogate before a word is not taken as half of a pair', () => {
+    expect(isTitleMatch('a\uDC00b', 'b')).toBe(true);
+    expect(isTitleMatch('\uD801\uDC00b', 'b')).toBe(false);   // a real pair: an astral letter, so b starts no word
+  });
   it('answers exactly as before (fuzz: accents, apostrophes, symbols, astral letters, numbers, scripts)', () => {
-    let seed = 5; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const rnd = seeded(5);
     const bits = ['news', 'News', 'NEWS', "grey's", 'grey\u2019s', 'greys', 'anatomy', 'the', 'and', '&', 'fútbol', 'futbol', 'e!', '24/7', '1', 'Ñoño', 'новости', '日本', '𝐀𝐁𝐂', '😀', 'a', 'ab', "'", '-', ':', ' ', 'ⅷ', 'ǆ', 'ﬁ', 'x\u0301y', 'abc123', '٣'];
     const phrase = (n: number) => Array.from({ length: n }, () => bits[Math.floor(rnd() * bits.length)]).join(rnd() < 0.5 ? ' ' : '');
     for (let i = 0; i < 20000; i++) {

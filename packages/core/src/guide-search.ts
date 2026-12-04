@@ -23,8 +23,10 @@ export interface GuideSearchResult {
 
 export const GUIDE_SEARCH_MIN_CHARS = 2;
 
+// Accents gone, lower case. Stored in every data file (channels.name_folded): changing it needs a data migration
+// that refolds every channel name (schema.ts foldChannelNames), and the pinned outputs in its test change with it.
 const fold = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-/** Accents gone, lower case: the form channel names are stored in (channels.name_folded) and compared in. */
+/** The form channel names are stored in (channels.name_folded) and compared in. */
 export const foldForSearch = fold;
 const wordsOf = (t: string) => t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
@@ -147,7 +149,9 @@ const WORD_CHAR = /^[\p{L}\p{N}]$/u;
 function startsWord(text: string, p: number): boolean {
   if (p === 0) return true;
   const low = text.charCodeAt(p - 1);
-  const prev = low >= 0xdc00 && low <= 0xdfff && p >= 2 ? String.fromCodePoint(text.codePointAt(p - 2)!) : text[p - 1];
+  const high = p >= 2 ? text.charCodeAt(p - 2) : 0;
+  const pair = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
+  const prev = pair ? text.slice(p - 2, p) : text[p - 1];
   return !WORD_CHAR.test(prev);
 }
 function hasWordStarting(text: string, w: string): boolean {
@@ -195,10 +199,10 @@ function foldOnce(): (t: string) => string {
 }
 
 /** One row per show: its next airing, the rest under it, an exact title first. */
-function byShow(airings: Grouped[], query: string, folded: (t: string) => string): GuideAiring[] {
+function byShow(airings: Grouped[], query: string, foldTitle: (t: string) => string): GuideAiring[] {
   const shows = new Map<string, Grouped[]>();
   for (const a of [...airings].sort((x, y) => x.startMs - y.startMs)) {
-    const key = folded(a.title);
+    const key = foldTitle(a.title);
     (shows.get(key) ?? shows.set(key, []).get(key)!).push(a);
   }
   const exact = fold(query.trim());
@@ -210,10 +214,10 @@ function byShow(airings: Grouped[], query: string, folded: (t: string) => string
 
 export function groupAirings(rows: GuideSearchRow[], query: string, nowMs: number): Pick<GuideSearchResult, 'onNow' | 'later' | 'mentions'> {
   const groups = new Map<string, Grouped>();
-  const folded = foldOnce();
+  const foldTitle = foldOnce();
   const words = titleQueryWords(query);
   for (const r of rows) {
-    const title = folded(r.title);
+    const title = foldTitle(r.title);
     const key = `${title}|${r.start}`;
     let g = groups.get(key);
     if (!g) {
@@ -233,7 +237,7 @@ export function groupAirings(rows: GuideSearchRow[], query: string, nowMs: numbe
   const liveMentions = mentions.filter(live).sort(byRank);
   return {
     onNow: [...hits.filter(live).sort(byRank), ...liveMentions.slice(0, LIVE_MENTIONS).map((g) => ({ ...g, byDescription: true }))],
-    later: byShow(hits.filter((g) => !live(g)), query, folded),
-    mentions: [...liveMentions.slice(LIVE_MENTIONS), ...byShow(mentions.filter((g) => !live(g)), query, folded)],
+    later: byShow(hits.filter((g) => !live(g)), query, foldTitle),
+    mentions: [...liveMentions.slice(LIVE_MENTIONS), ...byShow(mentions.filter((g) => !live(g)), query, foldTitle)],
   };
 }

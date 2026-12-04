@@ -189,7 +189,7 @@ const MIGRATIONS: Array<(db: Db) => void> = [
 ];
 
 // Fills name_folded where it is missing (the v4 migration; test data written with plain SQL). Channel writes store it
-// themselves (replaceChannels). If foldForSearch ever changes, a migration must refold every name. Returns rows filled.
+// themselves (replaceChannels); a channel without one matches no guide search. Returns rows filled.
 export function foldChannelNames(db: Db): number {
   const rows = db.prepare(`select stream_id, name from channels where name_folded is null`).all() as { stream_id: string; name: string }[];
   const set = db.prepare(`update channels set name_folded = ? where stream_id = ?`);
