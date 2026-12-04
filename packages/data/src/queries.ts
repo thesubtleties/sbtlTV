@@ -65,14 +65,15 @@ function guideSearch(db: Db, req: Extract<DataRequest, { type: 'guideSearch' }>)
     : [];
   const shared = { $sources: j(req.sourceIds), $hide: req.hideAdult ? 1 : 0, $adult: j(adult) };
   // Channel names match in SQL on the stored folded names: every word inside (matchesChannelName's rule), so only
-  // the matches reach JS. Folding every name per search cost 1-2 s on a Fire TV stick. A name not folded yet
-  // matches nothing (coalesce: instr on NULL would make the check pass, matching every search).
-  const words = channelNameWords(req.query);
+  // the matches reach JS. Folding every name per search cost 1-2 s on a Fire TV stick. One instr per distinct word,
+  // inline and checked first: a json_each of the words per channel row cost ~6x more. A name not folded yet matches
+  // nothing (instr on NULL is NULL, never > 0).
+  const words = [...new Set(channelNameWords(req.query))];
+  const hasWords = words.map((_, i) => `instr(ch.name_folded, $w${i}) > 0`).join(' and ');
   const matched = words.length === 0 ? [] : stmt(db, `select ch.stream_id, ch.name, ch.stream_icon,
       exists(select 1 from epg_links l where l.stream_id = ch.stream_id) as has_guide, ch.name_folded
-    from channels ch where ${CH_SRC} and ${NOT_HIDDEN}
-      and not exists (select 1 from json_each($words) w where instr(coalesce(ch.name_folded, ''), w.value) = 0)
-    order by ch.name collate nocase`).all({ ...shared, $words: j(words) }) as (GuideSearchChannel & { name_folded: string })[];
+    from channels ch where ${hasWords} and ${CH_SRC} and ${NOT_HIDDEN}
+    order by ch.name collate nocase`).all({ ...shared, ...Object.fromEntries(words.map((w, i) => [`$w${i}`, w])) }) as (GuideSearchChannel & { name_folded: string })[];
   const named = sortChannels(matched, req.query);
   const channels = { channels: named.slice(0, GUIDE_SEARCH_CHANNELS).map(({ name_folded: _, ...c }) => c), channelTotal: named.length };
   const match = guideSearchMatch(req.query);

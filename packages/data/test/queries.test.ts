@@ -482,3 +482,13 @@ test('a channel without a folded name matches no guide search, never every one',
   db.exec(`insert into channels(stream_id, source_id, name, direct_url) values ('s1_77', 's1', 'Zebra', 'u')`);   // name_folded left null
   for (const query of ['zebra', 'football', 'zzz']) assert.ok(!search(db, { query }).channels.some((c) => c.stream_id === 's1_77'), query);
 });
+
+test('guideSearch matches channels on many and repeated words (one instr per distinct word)', () => {
+  const db = new DatabaseSync(':memory:'); seedSearch(db);
+  db.exec(`insert into channels(stream_id, source_id, name, direct_url) values ('s1_88', 's1', 'A B C D E F G H I J K L Ñ', 'u')`);
+  foldChannelNames(db);
+  const ids = (query: string) => search(db, { query }).channels.map((c) => c.stream_id);
+  assert.deepEqual(ids('a b c d e f g h i j k l n'), ['s1_88']);
+  assert.deepEqual(ids('cbs cbs CBS'), ids('cbs'));
+  assert.deepEqual(ids('a b c d e f g h i j k l z'), []);
+});
