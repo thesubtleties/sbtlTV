@@ -215,18 +215,18 @@ test('tmdbMoves is read on the read connection; ackTmdbMoves is queued as a writ
 test('vodPage and vodLetters are answered; malformed ones are refused', () => {
   const db = new DatabaseSync(':memory:'); seedFixture(db);
   const send = (req: Record<string, unknown>) => { const out: DataReply[] = []; routeRendererMessage(db, { id: 1, ...req }, (r) => out.push(r), () => {}); return out[0]; };
-  const page = { type: 'vodPage', kind: 'movie', by: { kind: 'all' }, sourceIds: [], at: { letter: 'A' } };
+  const page = { type: 'vodPage', kind: 'movie', by: { kind: 'all' }, sourceIds: [], at: { kind: 'letter', letter: 'A' } };
   const ok = [
-    page, { ...page, at: { after: { name: 'x', id: 'y' } } }, { ...page, at: { before: { name: 'x', id: 'y' } } }, { ...page, at: { letter: '#' } },
-    { ...page, limit: 200 }, { ...page, kind: 'series' }, { ...page, by: { kind: 'categories', categoryIds: ['c'] } },
+    page, { ...page, at: { kind: 'after', key: { name: 'x', id: 'y' } } }, { ...page, at: { kind: 'before', key: { name: 'x', id: 'y' } } }, { ...page, at: { kind: 'letter', letter: '#' } },
+    { ...page, limit: 200 }, { ...page, limit: 500 }, { ...page, kind: 'series' }, { ...page, by: { kind: 'categories', categoryIds: ['c'] } },
     { type: 'vodLetters', kind: 'series', by: { kind: 'all' }, sourceIds: ['s1'] },
   ];
   for (const req of ok) assert.equal(send(req).ok, true, JSON.stringify(req));
   assert.deepEqual((send(page) as { data: { name: string }[] }).data.map((r) => r.name), ['Alien', 'Heat']);   // a letter page starts at A and continues
   const refused = [
     { ...page, kind: 'film' }, { ...page, by: { kind: 'popular' } }, { ...page, by: { kind: 'search', text: 'x' } }, { ...page, at: {} },
-    { ...page, at: { letter: 'AB' } }, { ...page, at: { letter: 'a' } }, { ...page, at: { after: { name: 1, id: 'y' } } },
-    { ...page, at: { after: { name: 'x', id: 'y' }, letter: 'A' } }, { ...page, limit: 0 }, { ...page, limit: 201 }, { ...page, sourceIds: 's1' },
+    { ...page, at: { kind: 'letter', letter: 'AB' } }, { ...page, at: { kind: 'letter', letter: 'a' } }, { ...page, at: { kind: 'after', key: { name: 1, id: 'y' } } },
+    { ...page, at: { kind: 'after', letter: 'A' } }, { ...page, at: { kind: 'end' } }, { ...page, limit: 1.5 }, { ...page, limit: 0 }, { ...page, sourceIds: 's1' },
     { type: 'vodLetters', kind: 'movie', by: { kind: 'all' }, sourceIds: 's1' },
   ];
   for (const req of refused) { const r = send(req); assert.ok(!r.ok && /invalid request/.test(r.error), `${JSON.stringify(req)} -> ${JSON.stringify(r)}`); }
@@ -236,7 +236,7 @@ test('vodPage pages past a title longer than any search text (a cursor is a whol
   const db = new DatabaseSync(':memory:'); seedFixture(db);
   const long = `A${'x'.repeat(1500)}`;
   const out: DataReply[] = [];
-  routeRendererMessage(db, { id: 1, type: 'vodPage', kind: 'movie', by: { kind: 'all' }, sourceIds: [], at: { after: { name: long, id: 's1_m9' } } }, (r) => out.push(r), () => {});
+  routeRendererMessage(db, { id: 1, type: 'vodPage', kind: 'movie', by: { kind: 'all' }, sourceIds: [], at: { kind: 'after', key: { name: long, id: 's1_m9' } } }, (r) => out.push(r), () => {});
   assert.equal(out[0].ok, true, JSON.stringify(out[0]));
   assert.deepEqual((out[0] as { data: { name: string }[] }).data.map((r) => r.name), ['Heat']);
 });

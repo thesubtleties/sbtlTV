@@ -30,3 +30,6 @@ export function seedFixture(db: Db): void {
   foldChannelNames(db);
   reindexGuide(db);
 }
+
+// A repeatable random number in [0, 1) for fuzz tests.
+export const seeded = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };

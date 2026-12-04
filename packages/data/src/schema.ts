@@ -12,11 +12,15 @@ create virtual table if not exists epg_programs_fts using fts5(
   tokenize="unicode61 remove_diacritics 2");
 `;
 
-// The TV's paged library order (vodPage). Indexes only: older builds ignore them, so no version bump (and no rollback
-// wipe). Created on new files with the schema and on existing files at every writer open.
+// The one name index per VOD table: the paged order (vodPage), also used by every other name order and LIKE search
+// (all case-insensitive, so the old plain (name) indexes served no query and are dropped). source_id last: a source
+// filter is checked from the index, not by reading each row. Indexes only, so no version bump (older builds ignore
+// them; no rollback wipe): created on new files and at every writer open.
 const PAGED_ORDER_DDL = `
-create index if not exists vod_movies_name_nocase on vod_movies(name collate nocase, stream_id);
-create index if not exists vod_series_name_nocase on vod_series(name collate nocase, series_id);
+create index if not exists vod_movies_name_nocase on vod_movies(name collate nocase, stream_id, source_id);
+create index if not exists vod_series_name_nocase on vod_series(name collate nocase, series_id, source_id);
+drop index if exists vod_movies_name;
+drop index if exists vod_series_name;
 `;
 export function ensureIndexes(db: Db): void {
   db.exec(PAGED_ORDER_DDL);
@@ -119,7 +123,6 @@ create table if not exists vod_movies (
 create index if not exists vod_movies_source_tmdb on vod_movies(source_id, tmdb_id);
 create index if not exists vod_movies_tmdb on vod_movies(tmdb_id);
 create index if not exists vod_movies_popularity on vod_movies(popularity);
-create index if not exists vod_movies_name on vod_movies(name);
 
 create table if not exists vod_series (
   series_id text primary key,
@@ -136,7 +139,6 @@ create table if not exists vod_series (
 create index if not exists vod_series_source_tmdb on vod_series(source_id, tmdb_id);
 create index if not exists vod_series_tmdb on vod_series(tmdb_id);
 create index if not exists vod_series_popularity on vod_series(popularity);
-create index if not exists vod_series_name on vod_series(name);
 
 create table if not exists vod_episodes (
   id text primary key,
@@ -163,7 +165,7 @@ export function createSchema(db: Db): void {
   try {
     db.exec(DDL);
     db.exec(GUIDE_INDEX_DDL);
-    db.exec(PAGED_ORDER_DDL);
+    ensureIndexes(db);
     db.prepare("insert or replace into meta(key, value) values ('schema_version', ?)").run(String(SCHEMA_VERSION));
     db.exec('commit');
   } catch (e) {

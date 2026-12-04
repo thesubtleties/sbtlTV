@@ -230,15 +230,20 @@ test('only the role that recovers may replace the file', () => {
   assert.equal(existsSync(file), true);
 });
 
-test('the paged order has its indexes on a new file and on an existing file, without a version bump', () => {
-  const names = (db: DatabaseSync) => (db.prepare(`select name from sqlite_master where type='index' and name like '%_name_nocase'`).all() as { name: string }[]).map((r) => r.name).sort();
+test('one name index per VOD table: the paged order\'s, on new and existing files, without a version bump', () => {
+  const nameIndexes = (db: DatabaseSync) => (db.prepare(`select name from sqlite_master where type='index' and name like 'vod_%_name%'`).all() as { name: string }[]).map((r) => r.name).sort();
+  const columns = (db: DatabaseSync, index: string) => (db.prepare(`select name, coll from pragma_index_xinfo(?) where key = 1`).all(index) as { name: string; coll: string }[]).map((r) => `${r.name}:${r.coll}`);
   const fresh = new DatabaseSync(':memory:'); createSchema(fresh);
-  assert.deepEqual(names(fresh), ['vod_movies_name_nocase', 'vod_series_name_nocase']);
+  assert.deepEqual(nameIndexes(fresh), ['vod_movies_name_nocase', 'vod_series_name_nocase']);
+  // source_id in the index: the source filter is checked without reading each row
+  assert.deepEqual(columns(fresh, 'vod_movies_name_nocase'), ['name:nocase', 'stream_id:BINARY', 'source_id:BINARY']);
+  assert.deepEqual(columns(fresh, 'vod_series_name_nocase'), ['name:nocase', 'series_id:BINARY', 'source_id:BINARY']);
+  // An existing file: the plain name indexes (no query can use them: every name order and LIKE is case-insensitive)
+  // are dropped, the paged order's created.
   const old = new DatabaseSync(':memory:'); createSchema(old);
-  old.exec(`drop index vod_movies_name_nocase; drop index vod_series_name_nocase`);
-  migrate(old);   // already at SCHEMA_VERSION: only the idempotent index step runs
-  assert.deepEqual(names(old), ['vod_movies_name_nocase', 'vod_series_name_nocase']);
+  old.exec(`drop index vod_movies_name_nocase; drop index vod_series_name_nocase; create index vod_movies_name on vod_movies(name); create index vod_series_name on vod_series(name)`);
+  migrate(old);
+  assert.deepEqual(nameIndexes(old), ['vod_movies_name_nocase', 'vod_series_name_nocase']);
   assert.equal(Number((old.prepare(`select value from meta where key='schema_version'`).get() as { value: string }).value), SCHEMA_VERSION);
   ensureIndexes(old);   // twice is fine
 });
-

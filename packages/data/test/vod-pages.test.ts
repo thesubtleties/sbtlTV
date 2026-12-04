@@ -3,7 +3,8 @@ import { test } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { vodLetter, type VodLetters, type VodPageRow } from '@sbtltv/core';
 import { createSchema } from '../src/schema.js';
-import { runQuery, vodPageSql } from '../src/queries.js';
+import { runQuery, vodPageQuery } from '../src/queries.js';
+import { seeded } from './fixtures.js';
 
 // Movies (or series) for source s1 unless given; categories via vod_item_categories.
 function seedVod(names: string[], opts: { kind?: 'movie' | 'series'; source?: string; category?: string; idPrefix?: string } = {}): DatabaseSync {
@@ -23,9 +24,8 @@ function addVod(db: DatabaseSync, names: string[], { kind = 'movie', source = 's
 const letters = (db: DatabaseSync, over: Record<string, unknown> = {}) =>
   runQuery(db, { id: 1, type: 'vodLetters', kind: 'movie', by: { kind: 'all' }, sourceIds: [], ...over } as never) as VodLetters;
 // The order every page follows, straight from SQL (reference).
-function fullOrder(db: DatabaseSync, kind: 'movie' | 'series' = 'movie', where = '1'): { id: string; name: string }[] {
-  const [t, id] = kind === 'movie' ? ['vod_movies', 'stream_id'] : ['vod_series', 'series_id'];
-  return (db.prepare(`select ${id} as id, name from ${t} where ${where} order by name collate nocase, ${id}`).all() as { id: string; name: string }[]).map((r) => ({ ...r }));
+function fullOrder(db: DatabaseSync, where = '1'): { id: string; name: string }[] {
+  return (db.prepare(`select stream_id as id, name from vod_movies where ${where} order by name collate nocase, stream_id`).all() as { id: string; name: string }[]).map((r) => ({ ...r }));
 }
 
 test('vodLetters: counts per letter, # for anything not an ASCII letter, starts where each letter begins', () => {
@@ -61,7 +61,7 @@ test('vodLetters: sources and categories narrow the counts; series work the same
 });
 
 test('vodLetters fuzz: every letter start lands on its first title', () => {
-  let seed = 9; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const rnd = seeded(9);
   const starts = ['', ' ', '1', '#', '[', '_', '~', 'a', 'A', 'b', 'B', 'z', 'Z', 'é', 'É', 'ı', '日', '🎬', 'm', 'M', 'q'];
   const names = Array.from({ length: 2000 }, () => starts[Math.floor(rnd() * starts.length)] + ['lien', 'abe', ' x', '', 'zz'][Math.floor(rnd() * 5)]);
   const db = seedVod(names);
@@ -79,11 +79,11 @@ const page = (db: DatabaseSync, at: unknown, over: Record<string, unknown> = {})
 // Every row, page by page, forwards from the top or backwards from the end.
 function walk(db: DatabaseSync, dir: 'after' | 'before', over: Record<string, unknown> = {}): VodPageRow[] {
   const out: VodPageRow[] = [];
-  let p = dir === 'after' ? page(db, { letter: '#' }, over) : page(db, { before: { name: '\u{10FFFF}', id: '\u{10FFFF}' } }, over);
+  let p = dir === 'after' ? page(db, { kind: 'letter', letter: '#' }, over) : page(db, { kind: 'before', key: { name: '\u{10FFFF}', id: '\u{10FFFF}' } }, over);
   while (p.length) {
     if (dir === 'after') out.push(...p); else out.unshift(...p);
     const edge = dir === 'after' ? p[p.length - 1] : p[0];
-    p = page(db, { [dir]: { name: edge.name, id: edge.id } }, over);
+    p = page(db, { kind: dir, key: { name: edge.name, id: edge.id } }, over);
   }
   return out;
 }
@@ -98,7 +98,7 @@ test('vodPage: paging forwards and backwards gives every title once, in order (c
 
 test('vodPage: rows carry the slim fields; no poster is null', () => {
   const db = seedVod(['Alien', 'Babe', 'Cars']);
-  const rows = page(db, { letter: '#' });
+  const rows = page(db, { kind: 'letter', letter: '#' });
   assert.deepEqual(rows.map((r) => ({ ...r })), [
     { id: 's1_m0', name: 'Alien', poster: null, year: null, rating: null },
     { id: 's1_m1', name: 'Babe', poster: 'http://img/1.jpg', year: '1999', rating: '7.1' },
@@ -107,41 +107,54 @@ test('vodPage: rows carry the slim fields; no poster is null', () => {
 });
 
 test('vodPage: a letter page starts where vodLetters says that letter starts', () => {
-  let seed = 4; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const rnd = seeded(4);
   const starts = ['', '1', '[', '~', 'a', 'B', 'c', 'Z', 'é', '日', 'm', 'M'];
   const db = seedVod(Array.from({ length: 500 }, (_, i) => starts[Math.floor(rnd() * starts.length)] + `x${i}`));
   const order = fullOrder(db);
-  for (const l of letters(db).letters) assert.deepEqual(ids(page(db, { letter: l.letter })), ids(order.slice(l.start, l.start + 7)), l.letter);
+  for (const l of letters(db).letters) assert.deepEqual(ids(page(db, { kind: 'letter', letter: l.letter })), ids(order.slice(l.start, l.start + 7)), l.letter);
 });
 
 test('vodPage: a cursor row deleted by a sync still continues from its place', () => {
   const db = seedVod(['Alien', 'Babe', 'Cars', 'Dune', 'Eraserhead']);
-  const first = page(db, { letter: '#' }, { limit: 2 });
+  const first = page(db, { kind: 'letter', letter: '#' }, { limit: 2 });
   db.exec(`delete from vod_movies where stream_id = '${first[1].id}'`);
-  assert.deepEqual(page(db, { after: { name: first[1].name, id: first[1].id } }, { limit: 2 }).map((r) => r.name), ['Cars', 'Dune']);
+  assert.deepEqual(page(db, { kind: 'after', key: { name: first[1].name, id: first[1].id } }, { limit: 2 }).map((r) => r.name), ['Cars', 'Dune']);
 });
 
 test('vodPage: sources, categories and series; empty results', () => {
   const db = seedVod(['Alien', 'Babe'], { category: 'c1' });
   addVod(db, ['Avatar'], { source: 's2' });
   addVod(db, ['Lost', 'Atlanta'], { kind: 'series' });
-  assert.deepEqual(page(db, { letter: '#' }, { sourceIds: ['s2'] }).map((r) => r.name), ['Avatar']);
-  assert.deepEqual(page(db, { letter: '#' }, { by: { kind: 'categories', categoryIds: ['c1'] } }).map((r) => r.name), ['Alien', 'Babe']);
-  assert.deepEqual(page(db, { letter: '#' }, { kind: 'series' }).map((r) => r.name), ['Atlanta', 'Lost']);
-  assert.deepEqual(page(db, { letter: 'Q' }), []);
-  assert.deepEqual(page(seedVod([]), { letter: '#' }), []);
+  assert.deepEqual(page(db, { kind: 'letter', letter: '#' }, { sourceIds: ['s2'] }).map((r) => r.name), ['Avatar']);
+  assert.deepEqual(page(db, { kind: 'letter', letter: '#' }, { by: { kind: 'categories', categoryIds: ['c1'] } }).map((r) => r.name), ['Alien', 'Babe']);
+  assert.deepEqual(page(db, { kind: 'letter', letter: '#' }, { kind: 'series' }).map((r) => r.name), ['Atlanta', 'Lost']);
+  assert.deepEqual(page(db, { kind: 'letter', letter: 'Q' }), []);
+  assert.deepEqual(page(seedVod([]), { kind: 'letter', letter: '#' }), []);
 });
 
 test('vodPage: the default page is 60 rows', () => {
   const db = seedVod(Array.from({ length: 100 }, (_, i) => `t${String(i).padStart(3, '0')}`));
-  assert.equal((runQuery(db, { id: 1, type: 'vodPage', kind: 'movie', by: { kind: 'all' }, sourceIds: [], at: { letter: '#' } } as never) as VodPageRow[]).length, 60);
+  assert.equal((runQuery(db, { id: 1, type: 'vodPage', kind: 'movie', by: { kind: 'all' }, sourceIds: [], at: { kind: 'letter', letter: '#' } } as never) as VodPageRow[]).length, 60);
 });
 
 test('vodPage seeks to its position in the name index (cost does not grow with depth), for every position', () => {
   const db = seedVod([]);
-  for (const kind of ['movie', 'series'] as const) for (const at of [{ after: { name: 'm', id: 'x' } }, { before: { name: 'm', id: 'x' } }, { letter: 'M' }] as const) {
-    const plan = (db.prepare(`explain query plan ${vodPageSql(kind, { kind: 'all' }, at)}`).all({ $sources: '[]', $limit: 60, ...('letter' in at ? { $l: 'M' } : { $n: 'm', $i: 'x' }) }) as { detail: string }[]).map((r) => r.detail).join(' | ');
-    assert.match(plan, /SEARCH vod_(movies|series) USING INDEX vod_(movies|series)_name_nocase \(name[<>]\?\)/, `${kind} ${JSON.stringify(at)}: ${plan}`);
+  const at = [{ kind: 'after', key: { name: 'm', id: 'x' } }, { kind: 'before', key: { name: 'm', id: 'x' } }, { kind: 'letter', letter: 'M' }] as const;
+  for (const kind of ['movie', 'series'] as const) for (const a of at) for (const sourceIds of [[], ['s1', 's2']]) {
+    const { sql, params } = vodPageQuery(kind, { kind: 'all' }, sourceIds, a, 60);
+    const plan = (db.prepare(`explain query plan ${sql}`).all(params) as { detail: string }[]).map((r) => r.detail).join(' | ');
+    assert.match(plan, /SEARCH vod_\w+ USING (COVERING )?INDEX vod_\w+_name_nocase/, `${kind} ${JSON.stringify(a)}: ${plan}`);
     assert.doesNotMatch(plan, /TEMP B-TREE/, plan);
   }
+  const { sql, params } = vodPageQuery('movie', { kind: 'all' }, [], { kind: 'letter', letter: '#' }, 60);   // the top: a scan from the start, in order
+  assert.doesNotMatch((db.prepare(`explain query plan ${sql}`).all(params) as { detail: string }[]).map((r) => r.detail).join(' | '), /TEMP B-TREE/);
+});
+
+test('vodPage with several sources: every page walk gives exactly the selected sources, in the one order', () => {
+  const db = seedVod(['Alien', 'babe', 'Cars', 'alien', 'Zed'], { source: 's1' });
+  addVod(db, ['Avatar', 'Babe', 'ZZ Top', 'cars'], { source: 's2' });
+  addVod(db, ['Arrival', 'Brazil', 'Cube'], { source: 's3' });
+  const want = fullOrder(db, `source_id in ('s1', 's3')`);
+  assert.deepEqual(ids(walk(db, 'after', { sourceIds: ['s1', 's3'] })), ids(want));
+  assert.deepEqual(ids(walk(db, 'before', { sourceIds: ['s1', 's3'] })), ids(want));
 });

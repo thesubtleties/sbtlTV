@@ -1,6 +1,6 @@
 import type { Db, Statement, SqlNamed } from './platform.js';
 import { readTmdbMoves } from './tmdb-moves.js';
-import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow, VOD_LETTERS, vodLetter, type VodBrowseSelector, type VodLetter, type VodLetters, type VodPagePosition, type VodPageRow } from '@sbtltv/core';
+import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow, VOD_LETTERS, vodLetter, type VodBrowseSelector, type VodKind, type VodLetter, type VodLetters, type VodPagePosition, type VodPageRow } from '@sbtltv/core';
 
 // Every request compiles to a fixed statement. Lists travel as JSON text and
 // are expanded with json_each, so a 10-id and a 10,000-id request are the
@@ -37,53 +37,63 @@ const LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 // The TV's paged library (vodPage / vodLetters): one table per kind, the order (name collate nocase, id).
 const VOD_TABLES = {
-  movie: { table: 'vod_movies', id: 'stream_id', poster: 'stream_icon', itemType: 'movie' },
-  series: { table: 'vod_series', id: 'series_id', poster: 'cover', itemType: 'series' },
+  movie: { table: 'vod_movies', id: 'stream_id', poster: 'stream_icon' },
+  series: { table: 'vod_series', id: 'series_id', poster: 'cover' },
 } as const;
-function vodWhere(kind: 'movie' | 'series', by: VodBrowseSelector, sourceIds: string[]): { where: string; params: SqlNamed } {
-  const t = VOD_TABLES[kind];
+function vodWhere(kind: VodKind, by: VodBrowseSelector, sourceIds: string[]): { where: string; params: SqlNamed } {
   const params: SqlNamed = { $sources: j(sourceIds) };
   if (by.kind === 'all') return { where: SRC, params };
-  return { where: `${t.id} in (select item_id from vod_item_categories where item_type = '${t.itemType}' and category_id in (select value from json_each($cats))) and ${SRC}`, params: { ...params, $cats: j(by.categoryIds) } };
+  return { where: `${VOD_TABLES[kind].id} in (select item_id from vod_item_categories where item_type = '${kind}' and category_id in (select value from json_each($cats))) and ${SRC}`, params: { ...params, $cats: j(by.categoryIds) } };
 }
-// Counts by first character, then the letters in the order's sequence: '#' titles before A (below 'a' after NOCASE's
-// ASCII folding, and empty names), A..Z, '#' titles after Z (above 'z': symbols and every non-ASCII start).
-function vodLetters(db: Db, kind: 'movie' | 'series', by: VodBrowseSelector, sourceIds: string[]): VodLetters {
+// One count per first character. In the order, '#' titles sit in two runs: those whose first character sorts below
+// 'a' (NOCASE folds ASCII only: digits, punctuation, empty names) come before A, everything else (symbols above 'z',
+// any non-ASCII start) after Z. So A starts after the first run.
+function vodLetters(db: Db, kind: VodKind, by: VodBrowseSelector, sourceIds: string[]): VodLetters {
   const { where, params } = vodWhere(kind, by, sourceIds);
   const rows = stmt(db, `select substr(name, 1, 1) as c, count(*) as n from ${VOD_TABLES[kind].table} where ${where} group by c`).all(params) as { c: string; n: number }[];
   const count = new Map<VodLetter, number>();
-  for (const { c, n } of rows) count.set(vodLetter(c), (count.get(vodLetter(c)) ?? 0) + n);
-  const top = rows.filter(({ c }) => vodLetter(c) === '#' && c.toLowerCase() < 'a').reduce((s, { n }) => s + n, 0);
-  let at = top;
-  const letters = VOD_LETTERS.filter((l) => count.has(l)).map((letter) => {
-    if (letter === '#') return { letter, count: count.get('#')!, start: 0 };
-    const out = { letter, count: count.get(letter)!, start: at };
-    at += out.count;
-    return out;
-  });
-  return { total: rows.reduce((s, { n }) => s + n, 0), letters };
+  let total = 0; let beforeA = 0;
+  for (const { c, n } of rows) {
+    const letter = vodLetter(c);
+    count.set(letter, (count.get(letter) ?? 0) + n);
+    total += n;
+    if (letter === '#' && c < 'a') beforeA += n;
+  }
+  let at = beforeA;
+  const letters: VodLetters['letters'] = [];
+  for (const letter of VOD_LETTERS) {
+    const n = count.get(letter);
+    if (n === undefined) continue;
+    if (letter === '#') { letters.push({ letter, count: n, start: 0 }); continue; }
+    letters.push({ letter, count: n, start: at });
+    at += n;
+  }
+  return { total, letters };
 }
-const VOD_PAGE_DEFAULT = 60;
+const VOD_PAGE_SIZE = 60;
 // One page of the order (name collate nocase, id). after/before continue from a row whether or not it still exists
-// (keyset); a letter starts at its first title (# = the top). before returns ascending rows too.
-export function vodPageSql(kind: 'movie' | 'series', by: VodBrowseSelector, at: VodPagePosition): string {
+// (keyset); a letter starts at its first title (# = the top). The bound is on name alone so SQLite seeks in the
+// index (a (name, id) row value scans it from the start); ties on name are split by id.
+export function vodPageQuery(kind: VodKind, by: VodBrowseSelector, sourceIds: string[], at: VodPagePosition, limit = VOD_PAGE_SIZE): { sql: string; params: SqlNamed } {
   const t = VOD_TABLES[kind];
-  const { where } = vodWhere(kind, by, []);
-  const cols = `${t.id} as id, name, nullif(${t.poster}, '') as poster, year, rating`;
+  const { where, params } = vodWhere(kind, by, sourceIds);
+  const select = `select ${t.id} as id, name, nullif(${t.poster}, '') as poster, year, rating from ${t.table} where ${where}`;
   const asc = `order by name collate nocase, ${t.id} limit $limit`;
-  // The bound on name alone lets SQLite seek in the index; a (name, id) row value would scan it from the start.
-  if ('after' in at) return `select ${cols} from ${t.table} where ${where} and name collate nocase >= $n and (name collate nocase > $n or ${t.id} > $i) ${asc}`;
-  if ('before' in at) return `select ${cols} from ${t.table} where ${where} and name collate nocase <= $n and (name collate nocase < $n or ${t.id} < $i) order by name collate nocase desc, ${t.id} desc limit $limit`;
-  if (at.letter === '#') return `select ${cols} from ${t.table} where ${where} ${asc}`;
-  return `select ${cols} from ${t.table} where ${where} and name collate nocase >= $l ${asc}`;
-}
-function vodPage(db: Db, kind: 'movie' | 'series', by: VodBrowseSelector, sourceIds: string[], at: VodPagePosition, limit = VOD_PAGE_DEFAULT): VodPageRow[] {
-  const { params } = vodWhere(kind, by, sourceIds);
   const p: SqlNamed = { ...params, $limit: limit };
-  const key = 'after' in at ? at.after : 'before' in at ? at.before : null;
-  if (key) { p.$n = key.name; p.$i = key.id; } else if ('letter' in at && at.letter !== '#') p.$l = at.letter;
-  const rows = stmt(db, vodPageSql(kind, by, at)).all(p) as VodPageRow[];
-  return 'before' in at ? rows.reverse() : rows;
+  switch (at.kind) {
+    case 'after':
+      return { sql: `${select} and name collate nocase >= $n and (name collate nocase > $n or ${t.id} > $i) ${asc}`, params: { ...p, $n: at.key.name, $i: at.key.id } };
+    case 'before':
+      return { sql: `${select} and name collate nocase <= $n and (name collate nocase < $n or ${t.id} < $i) order by name collate nocase desc, ${t.id} desc limit $limit`, params: { ...p, $n: at.key.name, $i: at.key.id } };
+    case 'letter':
+      return at.letter === '#' ? { sql: `${select} ${asc}`, params: p } : { sql: `${select} and name collate nocase >= $l ${asc}`, params: { ...p, $l: at.letter } };
+  }
+}
+// before reads backwards from its row; the page goes back in ascending order.
+function vodPage(db: Db, kind: VodKind, by: VodBrowseSelector, sourceIds: string[], at: VodPagePosition, limit?: number): VodPageRow[] {
+  const { sql, params } = vodPageQuery(kind, by, sourceIds, at, limit);
+  const rows = stmt(db, sql).all(params) as VodPageRow[];
+  return at.kind === 'before' ? rows.reverse() : rows;
 }
 
 function channelSort(sort: 'alphabetical' | 'number'): string {

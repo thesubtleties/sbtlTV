@@ -70,19 +70,21 @@ const MAX_VOD_PAGE = 200;
 // A cursor is a whole stored name (provider titles have no length limit): a cap below a real title would stop paging
 // past it, and a shortened cursor sorts earlier (rows would repeat). Only a sanity bound.
 const MAX_CURSOR_TEXT = 1_000_000;
+function vodKind(v: unknown): void { if (v !== 'movie' && v !== 'series') bad('kind must be movie or series'); }
 function vodBrowse(r: Record<string, unknown>): void {
-  if (r.kind !== 'movie' && r.kind !== 'series') bad('kind');
+  vodKind(r.kind);
   list(r.sourceIds, 'sourceIds', 'string');
   const b = r.by as { kind?: unknown; categoryIds?: unknown } | null;
   if (!b || typeof b !== 'object') bad('by must be an object');
   if (b.kind === 'categories') list(b.categoryIds, 'categoryIds', 'string');
   else if (b.kind !== 'all') bad('by must be all or categories');
 }
-function pageKey(v: unknown, name: string): void {
-  const k = v as { name?: unknown; id?: unknown } | null;
-  if (!k || typeof k !== 'object') bad(`${name} must be an object`);
-  for (const [field, v] of [['name', k.name], ['id', k.id]] as const) {
-    if (typeof v !== 'string' || v.length > MAX_CURSOR_TEXT) bad(`${name}.${field} must be a string`);
+function pageKey(key: unknown): void {
+  const k = key as { name?: unknown; id?: unknown } | null;
+  if (!k || typeof k !== 'object') bad('key must be an object');
+  for (const [field, value] of [['name', k.name], ['id', k.id]] as const) {
+    if (typeof value !== 'string') bad(`key.${field} must be a string`);
+    if (value.length > MAX_CURSOR_TEXT) bad(`key.${field} is longer than ${MAX_CURSOR_TEXT}`);
   }
 }
 export function validateRequest(req: DataRequest): DataRequest {
@@ -107,16 +109,18 @@ export function validateRequest(req: DataRequest): DataRequest {
     case 'vodLetters': vodBrowse(r); break;
     case 'vodPage': {
       vodBrowse(r);
-      const at = r.at as Record<string, unknown> | null;
+      const at = r.at as { kind?: unknown; key?: unknown; letter?: unknown } | null;
       if (!at || typeof at !== 'object') bad('at must be an object');
-      if (Object.keys(at).length !== 1) bad('at must have exactly one of after, before, letter');
-      if ('after' in at) pageKey(at.after, 'after');
-      else if ('before' in at) pageKey(at.before, 'before');
-      else if (!(VOD_LETTERS as readonly unknown[]).includes(at.letter)) bad('letter must be # or A-Z');
-      if (r.limit !== undefined) { num(r.limit, 'limit'); if ((r.limit as number) < 1 || (r.limit as number) > MAX_VOD_PAGE) bad(`limit must be 1-${MAX_VOD_PAGE}`); }
+      if (at.kind === 'after' || at.kind === 'before') pageKey(at.key);
+      else if (at.kind === 'letter') { if (!(VOD_LETTERS as readonly unknown[]).includes(at.letter)) bad('letter must be # or A-Z'); }
+      else bad('at.kind must be after, before or letter');
+      if (r.limit !== undefined) {
+        if (!Number.isInteger(r.limit) || (r.limit as number) < 1) bad('limit must be a positive integer');
+        r.limit = Math.min(r.limit as number, MAX_VOD_PAGE);
+      }
       break;
     }
-    case 'vodCategories': list(r.sourceIds, 'sourceIds', 'string'); if (r.kind !== 'movie' && r.kind !== 'series') bad('kind'); break;
+    case 'vodCategories': list(r.sourceIds, 'sourceIds', 'string'); vodKind(r.kind); break;
     case 'syncNow': if (r.sourceId !== undefined) text(r.sourceId, 'sourceId'); if (!['channels', 'vod', 'all'].includes(r.what as string)) bad('what'); break;
     case 'syncEpisodes':
       text(r.seriesId, 'seriesId');
@@ -126,7 +130,7 @@ export function validateRequest(req: DataRequest): DataRequest {
       break;
     case 'rematchEpg': text(r.sourceId, 'sourceId'); break;
     case 'ackTmdbMoves': if (!Number.isInteger(r.upTo)) bad('upTo'); break;
-    case 'updateVodDetails': if (r.kind !== 'movie' && r.kind !== 'series') bad('kind'); text(r.itemId, 'itemId'); if (!r.fields || typeof r.fields !== 'object') bad('fields'); if (r.tmdbId !== undefined && !Number.isInteger(r.tmdbId)) bad('tmdbId'); break;
+    case 'updateVodDetails': vodKind(r.kind); text(r.itemId, 'itemId'); if (!r.fields || typeof r.fields !== 'object') bad('fields'); if (r.tmdbId !== undefined && !Number.isInteger(r.tmdbId)) bad('tmdbId'); break;
     case 'importPlaylist': text(r.sourceId, 'sourceId'); if (typeof r.content !== 'string' || r.content.length > 64 * 1024 * 1024) bad('content must be a string under 64MB'); break;
   }
   return req;
