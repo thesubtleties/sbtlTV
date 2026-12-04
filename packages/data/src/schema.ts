@@ -12,6 +12,16 @@ create virtual table if not exists epg_programs_fts using fts5(
   tokenize="unicode61 remove_diacritics 2");
 `;
 
+// The TV's paged library order (vodPage). Indexes only: older builds ignore them, so no version bump (and no rollback
+// wipe). Created on new files with the schema and on existing files at every writer open.
+const PAGED_ORDER_DDL = `
+create index if not exists vod_movies_name_nocase on vod_movies(name collate nocase, stream_id);
+create index if not exists vod_series_name_nocase on vod_series(name collate nocase, series_id);
+`;
+export function ensureIndexes(db: Db): void {
+  db.exec(PAGED_ORDER_DDL);
+}
+
 const DDL = `
 create table if not exists meta (key text primary key, value text not null);
 
@@ -153,6 +163,7 @@ export function createSchema(db: Db): void {
   try {
     db.exec(DDL);
     db.exec(GUIDE_INDEX_DDL);
+    db.exec(PAGED_ORDER_DDL);
     db.prepare("insert or replace into meta(key, value) values ('schema_version', ?)").run(String(SCHEMA_VERSION));
     db.exec('commit');
   } catch (e) {
@@ -219,4 +230,5 @@ export function migrate(db: Db): void {
       throw e;
     }
   }
+  ensureIndexes(db);
 }

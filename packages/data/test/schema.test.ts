@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_VERSION, createSchema, foldChannelNames, migrate, reindexGuide } from '../src/schema.js';
+import { SCHEMA_VERSION, createSchema, ensureIndexes, foldChannelNames, migrate, reindexGuide } from '../src/schema.js';
 import { openDatabase } from '../src/db.js';
 import { nodePlatform } from '../src/node/index.js';
 
@@ -228,4 +228,25 @@ test('only the role that recovers may replace the file', () => {
   first.close();
   assert.throws(() => openDatabase(nodePlatform(), file, { readOnly: false, recover: false }), /newer/);
   assert.equal(existsSync(file), true);
+});
+
+test('the paged order has its indexes on a new file and on an existing file, without a version bump', () => {
+  const names = (db: DatabaseSync) => (db.prepare(`select name from sqlite_master where type='index' and name like '%_name_nocase'`).all() as { name: string }[]).map((r) => r.name).sort();
+  const fresh = new DatabaseSync(':memory:'); createSchema(fresh);
+  assert.deepEqual(names(fresh), ['vod_movies_name_nocase', 'vod_series_name_nocase']);
+  const old = new DatabaseSync(':memory:'); createSchema(old);
+  old.exec(`drop index vod_movies_name_nocase; drop index vod_series_name_nocase`);
+  migrate(old);   // already at SCHEMA_VERSION: only the idempotent index step runs
+  assert.deepEqual(names(old), ['vod_movies_name_nocase', 'vod_series_name_nocase']);
+  assert.equal(Number((old.prepare(`select value from meta where key='schema_version'`).get() as { value: string }).value), SCHEMA_VERSION);
+  ensureIndexes(old);   // twice is fine
+});
+
+test('the paged order is read from the index, not sorted', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  for (const [table, id] of [['vod_movies', 'stream_id'], ['vod_series', 'series_id']]) {
+    const plan = (db.prepare(`explain query plan select ${id} from ${table} where (name collate nocase, ${id}) > (?, ?) order by name collate nocase, ${id} limit 60`).all('m', 'x') as { detail: string }[]).map((r) => r.detail).join(' | ');
+    assert.match(plan, /_name_nocase/, plan);
+    assert.doesNotMatch(plan, /TEMP B-TREE/, plan);
+  }
 });
