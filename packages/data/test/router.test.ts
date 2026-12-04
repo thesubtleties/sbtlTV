@@ -231,3 +231,12 @@ test('vodPage and vodLetters are answered; malformed ones are refused', () => {
   ];
   for (const req of refused) { const r = send(req); assert.ok(!r.ok && /invalid request/.test(r.error), `${JSON.stringify(req)} -> ${JSON.stringify(r)}`); }
 });
+
+test('vodPage pages past a title longer than any search text (a cursor is a whole stored name)', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  const long = `A${'x'.repeat(1500)}`;
+  const out: DataReply[] = [];
+  routeRendererMessage(db, { id: 1, type: 'vodPage', kind: 'movie', by: { kind: 'all' }, sourceIds: [], at: { after: { name: long, id: 's1_m9' } } }, (r) => out.push(r), () => {});
+  assert.equal(out[0].ok, true, JSON.stringify(out[0]));
+  assert.deepEqual((out[0] as { data: { name: string }[] }).data.map((r) => r.name), ['Heat']);
+});

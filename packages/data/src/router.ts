@@ -67,6 +67,9 @@ function selector(by: unknown, idField: 'streamIds' | 'seriesIds'): void {
   }
 }
 const MAX_VOD_PAGE = 200;
+// A cursor is a whole stored name (provider titles have no length limit): a cap below a real title would stop paging
+// past it, and a shortened cursor sorts earlier (rows would repeat). Only a sanity bound.
+const MAX_CURSOR_TEXT = 1_000_000;
 function vodBrowse(r: Record<string, unknown>): void {
   if (r.kind !== 'movie' && r.kind !== 'series') bad('kind');
   list(r.sourceIds, 'sourceIds', 'string');
@@ -78,7 +81,9 @@ function vodBrowse(r: Record<string, unknown>): void {
 function pageKey(v: unknown, name: string): void {
   const k = v as { name?: unknown; id?: unknown } | null;
   if (!k || typeof k !== 'object') bad(`${name} must be an object`);
-  text(k.name, `${name}.name`); text(k.id, `${name}.id`);
+  for (const [field, v] of [['name', k.name], ['id', k.id]] as const) {
+    if (typeof v !== 'string' || v.length > MAX_CURSOR_TEXT) bad(`${name}.${field} must be a string`);
+  }
 }
 export function validateRequest(req: DataRequest): DataRequest {
   const r = req as DataRequest & Record<string, unknown>;
