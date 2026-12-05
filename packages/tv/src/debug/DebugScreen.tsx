@@ -4,7 +4,10 @@ import { runSelfTests } from '../selftest/runner';
 import { dbSuite } from '../selftest/db.selftest';
 import { filesSuite } from '../selftest/files.selftest';
 import { netSuite } from '../selftest/net.selftest';
-import { runSearchProfile, runStickTest } from './run';
+import { ensureInit, runSearchProfile, runStickTest } from './run';
+import { sendToTestComputer } from './handoff';
+import { LibraryScreen, type LibraryReport } from '../library/LibraryScreen';
+import { native } from '../native/sbtl-native';
 import { startDataClient } from '../client/start';
 import type { DataClient } from '../client/data-client';
 import type { SelfTestResult } from '../worker/protocol';
@@ -56,6 +59,24 @@ export function DebugScreen() {
     catch (e) { setStatus(`stick test failed: ${(e as Error).message}`); console.log('STICK failed ' + (e as Error).message + ' | ' + String((e as Error).stack).split('\n').slice(0, 6).join(' | ')); }
     setBusy(false);
   };
+  // The Movies/Series grid (the app has no setup yet: test logins). Memory is sampled while it is open; on Back its
+  // frame/key numbers and page timings go to stick-library.json.
+  const [library, setLibrary] = useState<string[] | null>(null);
+  const openLibrary = async () => {
+    setBusy(true);
+    try { const sources = await ensureInit(client()); native.memoryStageBegin('library'); setLibrary(sources.map((x) => x.id)); }
+    catch (e) { setStatus(`library failed: ${(e as Error).message}`); }
+    setBusy(false);
+  };
+  const closeLibrary = async (r: LibraryReport) => {
+    const mem = native.memoryStageEnd();
+    setLibrary(null);
+    const mb = (kb: number | null) => (kb === null ? null : Math.round(kb / 1024));
+    const text = JSON.stringify({ at: new Date().toISOString(), ...r, peakPssMb: mb(mem.peakPssKb), lastPssMb: mb(mem.lastPssKb) }, null, 2);
+    native.writeText(`${native.dirs().document}/stick-library.json`, text);
+    await sendToTestComputer('stick-library.json', text);
+    setStatus(`library: ${r.keys} keys, slow frames ${r.slowFrames}/${r.frames}, key->frame p95 ${r.keyToFrameP95} ms`);
+  };
   const searchProfile = async () => {
     setBusy(true);
     try { await runSearchProfile(client, setStatus); }
@@ -69,11 +90,12 @@ export function DebugScreen() {
       <Text style={{ color: '#fff', fontSize: 20 }}>{label}</Text>
     </Pressable>
   );
+  if (library) return <LibraryScreen client={client()} sourceIds={library} onExit={(r) => void closeLibrary(r)} />;
   return (
     <View style={{ flex: 1, backgroundColor: '#000', padding: 40 }}>
       <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 20 }}>sbtlTV stick test</Text>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}{button('Worker self-test', () => viaWorker('selftest', 2), true)}{button('Worker cancel test', () => viaWorker('cancel-test', 1), true)}{button('Kill sync worker', () => { client().control({ type: 'debug-kill', lane: 'sync' }); console.log('WORKERTEST kill sent'); setStatus('kill sent to the sync worker'); }, true, false, true)}</View>
-      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}</View>
+      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}{button('Library', () => void openLibrary(), true)}</View>
       <Text style={{ color: '#fff', fontSize: 18 }}>{status}</Text>
       <Text style={{ color: '#666', fontSize: 14, marginTop: 20 }}>frame {frame}</Text>
     </View>

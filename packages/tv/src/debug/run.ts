@@ -36,7 +36,7 @@ function nextControl<R extends TvControlReply>(client: DataClient, match: (r: Tv
 
 // One init per client: the data worker ignores a second one.
 const started = new WeakMap<DataClient, Promise<Source[]>>();
-function ensureInit(client: DataClient): Promise<Source[]> {
+export function ensureInit(client: DataClient): Promise<Source[]> {
   let p = started.get(client);
   if (!p) {
     p = (async () => {

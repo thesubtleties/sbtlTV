@@ -1,0 +1,53 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import type { DataClient } from '../client/data-client';
+import { LibraryData, type LibraryView } from './controller';
+import { Grid, prefetchAhead } from './Grid';
+import { useRemoteKeys } from './keys';
+import { navigate, startNav, type Nav } from './nav';
+import { letterAt, rowAt } from './pages';
+import { LibraryPerf } from './perf';
+import { Rail } from './Rail';
+
+export interface LibraryReport { keys: number; frames: number; slowFrames: number; worstFrameMs: number; keyToFrameP50: number; keyToFrameP95: number; timings: { what: string; ms: number }[] }
+const EMPTY: LibraryView = { total: 0, letters: [], run: null, error: null, timings: [] };
+
+// Movies/Series "All": tabs, the A-Z grid and the rail (spec section 2). Bare bones: OK on a title does nothing yet.
+export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClient; sourceIds: string[]; onExit: (r: LibraryReport) => void }) {
+  const [nav, setNav] = useState<Nav>(startNav);
+  const [view, setView] = useState<LibraryView>(EMPTY);
+  const perf = useMemo(() => new LibraryPerf(), []);
+  const data = useMemo(() => new LibraryData((b) => client.query(b as never), nav.kind, sourceIds, setView), [client, nav.kind, sourceIds]);
+  const navRef = useRef(nav); navRef.current = nav;
+  useEffect(() => { perf.start(); return () => perf.stop(); }, [perf]);
+  useEffect(() => { setView(EMPTY); void data.open(); return () => data.close(); }, [data]);
+  useEffect(() => client.subscribe((ev) => {
+    if (ev.kind === 'changed' && ev.table === (navRef.current.kind === 'movie' ? 'vod_movies' : 'vod_series')) {
+      void data.refresh(rowAt(data.view().run, navRef.current.index)?.id ?? null).then((at) => { if (at !== null) setNav((n) => ({ ...n, index: at })); });
+    }
+  }), [client, data]);
+  useRemoteKeys((p) => {
+    perf.key(p);
+    const v = data.view();
+    const next = navigate(navRef.current, p.key, { total: v.total, letters: v.letters });
+    if (next.exit) { onExit({ ...perf.read(), timings: v.timings }); return; }
+    if (next.index !== navRef.current.index) { data.focus(next.index); prefetchAhead(v.run, next.index, next.index > navRef.current.index ? 1 : -1); }
+    setNav(next);
+  });
+  const current = nav.area === 'rail' ? nav.railLetter : letterAt(nav.index, view.letters);
+  return (
+    <View style={s.root}>
+      <View style={s.tabs}>
+        {(['movie', 'series'] as const).map((k) => <Text key={k} style={[s.tab, nav.kind === k && s.tabOn, nav.area === 'tabs' && nav.kind === k && s.tabFocus]}>{k === 'movie' ? 'Movies' : 'Series'}</Text>)}
+        <Text style={s.status}>{view.error ? `retrying: ${view.error}` : view.total ? `${nav.index + 1} / ${view.total}` : 'loading...'}</Text>
+      </View>
+      <Grid run={view.run} focus={nav.area === 'grid' || nav.area === 'rail' ? nav.index : -1} total={view.total} />
+      <Rail letters={view.letters} current={current} focused={nav.area === 'rail'} total={view.total} />
+    </View>
+  );
+}
+const s = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#000' }, tabs: { position: 'absolute', left: 48, top: 20, right: 64, flexDirection: 'row', alignItems: 'center' },
+  tab: { color: '#889', fontSize: 22, marginRight: 28 }, tabOn: { color: '#fff' }, tabFocus: { color: '#0cc', textDecorationLine: 'underline' },
+  status: { color: '#667', fontSize: 14, marginLeft: 'auto' },
+});
