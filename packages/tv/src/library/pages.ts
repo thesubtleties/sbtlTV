@@ -14,12 +14,22 @@ export function letterAt(index: number, letters: VodLetterCount[]): VodLetter {
 }
 const keyOf = (r: VodPageRow) => ({ name: r.name, id: r.id });
 
+// Outside the run: a focus a little past either edge (scrolling, a held key) or still in the letter region the run
+// started in extends the run toward it; only a jump elsewhere starts a new run at the focus's letter.
 export function nextNeed(run: Run | null, focus: number, total: number, letters: VodLetterCount[]): Need {
-  const end = run ? run.start + run.rows.length : 0;
-  if (!run || focus < run.start || focus >= end) {
-    const letter = letterAt(focus, letters);
-    const anchor = letter === '#' ? 0 : letters.find((l) => l.letter === letter)?.start ?? 0;
-    return { at: { kind: 'letter', letter }, anchor };
+  const letter = letterAt(focus, letters);
+  const letterStart = letter === '#' ? 0 : letters.find((l) => l.letter === letter)?.start ?? 0;
+  const fresh: Need = { at: { kind: 'letter', letter }, anchor: letterStart };
+  if (!run || run.rows.length === 0) return fresh;
+  const end = run.start + run.rows.length;
+  if (focus >= end) {
+    const near = focus - end < 2 * PAGE || (letterStart >= run.start && letterStart <= end);
+    if (!near) return fresh;
+    return run.atEnd || end >= total ? null : { at: { kind: 'after', key: keyOf(run.rows[run.rows.length - 1]) }, anchor: end };
+  }
+  if (focus < run.start) {
+    if (run.start - focus > 2 * PAGE) return fresh;
+    return run.atStart ? null : { at: { kind: 'before', key: keyOf(run.rows[0]) }, anchor: run.start };
   }
   if (!run.atEnd && end < total && focus + PAGE >= end && run.rows.length) return { at: { kind: 'after', key: keyOf(run.rows[run.rows.length - 1]) }, anchor: end };
   if (!run.atStart && run.start > 0 && focus - PAGE < run.start && run.rows.length) return { at: { kind: 'before', key: keyOf(run.rows[0]) }, anchor: run.start };
@@ -35,6 +45,7 @@ export function addPage(run: Run | null, need: NonNullable<Need>, rows: VodPageR
 }
 
 export function trimRun(run: Run, focus: number): Run {
+  if (focus < run.start || focus >= run.start + run.rows.length) return run;   // the focus is on its way: keep what we have
   const from = Math.max(run.start, focus - 2 * PAGE);
   const to = Math.min(run.start + run.rows.length, focus + 2 * PAGE + 1);
   if (from === run.start && to === run.start + run.rows.length) return run;

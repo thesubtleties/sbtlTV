@@ -63,3 +63,24 @@ describe('trimRun / rowAt', () => {
     expect(rowAt(null, 0)).toBeNull();
   });
 });
+
+describe('the focus beyond the loaded rows (held Down, deep in a letter, scrolling up past a jump)', () => {
+  const big: VodLetterCount[] = [{ letter: 'A', count: 300, start: 0 }, { letter: 'B', count: 300, start: 300 }, { letter: 'C', count: 300, start: 600 }];
+  it('inside the same letter region, the run extends toward the focus instead of reloading the letter', () => {
+    const r: Run = { start: 300, rows: rows(300, PAGE), atStart: false, atEnd: false };
+    expect(nextNeed(r, 395, 900, big)).toEqual({ at: { kind: 'after', key: { name: row(359).name, id: 'm359' } }, anchor: 360 });
+    expect(nextNeed(r, 590, 900, big)?.at.kind).toBe('after');   // far into B: still extends (each page closes the gap)
+  });
+  it('a jump to another letter beyond the run starts a new run there', () => {
+    const r: Run = { start: 300, rows: rows(300, PAGE), atStart: false, atEnd: false };
+    expect(nextNeed(r, 600, 900, big)).toEqual({ at: { kind: 'letter', letter: 'C' }, anchor: 600 });
+  });
+  it('scrolling up just above the run reads before it, even into the previous letter', () => {
+    const r: Run = { start: 300, rows: rows(300, PAGE), atStart: false, atEnd: false };
+    expect(nextNeed(r, 295, 900, big)).toEqual({ at: { kind: 'before', key: { name: row(300).name, id: 'm300' } }, anchor: 300 });
+  });
+  it('trimming leaves a run alone while the focus is outside it', () => {
+    const r: Run = { start: 300, rows: rows(300, PAGE), atStart: false, atEnd: false };
+    expect(trimRun(r, 590)).toBe(r);
+  });
+});
