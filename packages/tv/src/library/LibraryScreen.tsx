@@ -18,20 +18,25 @@ export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClien
   const [view, setView] = useState<LibraryView>(EMPTY);
   const perf = useMemo(() => new LibraryPerf(), []);
   const data = useMemo(() => new LibraryData((b) => client.query(b as never), nav.kind, sourceIds, setView), [client, nav.kind, sourceIds]);
-  const navRef = useRef(nav); navRef.current = nav;
+  // The latest focus for key handling: set as each key is handled, not on render, so presses that arrive before the
+  // next render (a held key, auto-repeat) each move on from the previous one instead of from a stale focus.
+  const navRef = useRef(nav);
+  const timingsRef = useRef<{ what: string; ms: number }[]>([]);   // every controller's timings (Movies and Series)
   useEffect(() => { perf.start(); return () => perf.stop(); }, [perf]);
-  useEffect(() => { setView(EMPTY); void data.open(); return () => data.close(); }, [data]);
+  useEffect(() => { setView(EMPTY); void data.open(); return () => { timingsRef.current.push(...data.view().timings); data.close(); }; }, [data]);
   useEffect(() => client.subscribe((ev) => {
     if (ev.kind === 'changed' && ev.table === (navRef.current.kind === 'movie' ? 'vod_movies' : 'vod_series')) {
-      void data.refresh(rowAt(data.view().run, navRef.current.index)?.id ?? null).then((at) => { if (at !== null) setNav((n) => ({ ...n, index: at })); });
+      void data.refresh(rowAt(data.view().run, navRef.current.index)?.id ?? null).then((at) => { if (at !== null) { navRef.current = { ...navRef.current, index: at }; setNav(navRef.current); } });
     }
   }), [client, data]);
   useRemoteKeys((p) => {
     perf.key(p);
     const v = data.view();
     const next = navigate(navRef.current, p.key, { total: v.total, letters: v.letters });
-    if (next.exit) { onExit({ ...perf.read(), timings: v.timings }); return; }
-    if (next.index !== navRef.current.index) { data.focus(next.index); prefetchAhead(v.run, next.index, next.index > navRef.current.index ? 1 : -1); }
+    if (next.exit) { onExit({ ...perf.read(), timings: [...timingsRef.current, ...v.timings] }); return; }
+    const prev = navRef.current;
+    navRef.current = next;
+    if (next.kind === prev.kind && next.index !== prev.index) { data.focus(next.index); prefetchAhead(v.run, next.index, next.index > prev.index ? 1 : -1); }
     setNav(next);
   });
   const current = nav.area === 'rail' ? nav.railLetter : letterAt(nav.index, view.letters);
