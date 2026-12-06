@@ -66,3 +66,20 @@ describe('an empty library', () => {
     expect(e(startNav, 'back').exit).toBe(true);
   });
 });
+
+describe('# titles after Z, and the rail at its ends', () => {
+  // # = 2 titles before A and 3 after C: 0-1 #, 2-11 A, 12-16 C, 17-19 #
+  const lz: VodLetterCount[] = [{ letter: '#', count: 5, start: 0 }, { letter: 'A', count: 10, start: 2 }, { letter: 'C', count: 5, start: 12 }];
+  const z = { total: 20, letters: lz };
+  it('after Z, Rewind goes back to the last letter and Fast-forward stays', () => {
+    const s = { ...startNav, index: 18 };
+    expect(navigate(s, 'prev', z).index).toBe(12);
+    expect(navigate(s, 'next', z)).toEqual(s);
+  });
+  it('the rail does not move the focus at its first or last letter', () => {
+    const top = { ...startNav, area: 'rail' as const, railLetter: '#' as const, index: 18 };
+    expect(navigate(top, 'up', z)).toEqual(top);
+    const bottom = { ...startNav, area: 'rail' as const, railLetter: 'C' as const, index: 14 };
+    expect(navigate(bottom, 'down', z)).toEqual(bottom);
+  });
+});

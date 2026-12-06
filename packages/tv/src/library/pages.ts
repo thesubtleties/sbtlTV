@@ -40,8 +40,10 @@ export function addPage(run: Run | null, need: NonNullable<Need>, rows: VodPageR
   if (need.at.kind === 'letter' || !run) return { start: need.anchor, rows, atStart: need.anchor === 0, atEnd: rows.length < PAGE };
   const have = new Set(run.rows.map((r) => r.id));
   const fresh = rows.filter((r) => !have.has(r.id));
-  if (need.at.kind === 'after') return { ...run, rows: [...run.rows, ...fresh], atEnd: rows.length === 0 };
-  return { ...run, start: run.start - fresh.length, rows: [...fresh, ...run.rows], atStart: rows.length === 0 || run.start - fresh.length <= 0 };
+  // A page with nothing new (empty, or only titles renamed into the run) closes that direction: asking again from the
+  // same edge would return the same page forever.
+  if (need.at.kind === 'after') return { ...run, rows: [...run.rows, ...fresh], atEnd: fresh.length === 0 };
+  return { ...run, start: run.start - fresh.length, rows: [...fresh, ...run.rows], atStart: fresh.length === 0 || run.start - fresh.length <= 0 };
 }
 
 export function trimRun(run: Run, focus: number): Run {

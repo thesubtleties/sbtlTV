@@ -19,7 +19,10 @@ export function DebugScreen() {
   const [busy, setBusy] = useState(false);
   const [frame, setFrame] = useState(0);
   const raf = useRef(0);
-  useEffect(() => { const tick = () => { setFrame((f) => (f + 1) % 1000); raf.current = requestAnimationFrame(tick); }; raf.current = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf.current); }, []);
+  // The Movies/Series grid when open (its source ids): declared first, the frame counter below pauses while it shows.
+  const [library, setLibrary] = useState<string[] | null>(null);
+  // Paused while the library shows: this screen's re-render every frame would load the library's measured frames.
+  useEffect(() => { if (library) return; const tick = () => { setFrame((f) => (f + 1) % 1000); raf.current = requestAnimationFrame(tick); }; raf.current = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf.current); }, [library]);
   const selfTest = async () => {
     setBusy(true); setStatus('self-test...');
     const r = await runSelfTests([dbSuite, filesSuite, netSuite]);
@@ -61,7 +64,6 @@ export function DebugScreen() {
   };
   // The Movies/Series grid (the app has no setup yet: test logins). Memory is sampled while it is open; on Back its
   // frame/key numbers and page timings go to stick-library.json.
-  const [library, setLibrary] = useState<string[] | null>(null);
   const openLibrary = async () => {
     setBusy(true);
     try { const sources = await ensureInit(client()); native.memoryStageBegin('library'); setLibrary(sources.map((x) => x.id)); }

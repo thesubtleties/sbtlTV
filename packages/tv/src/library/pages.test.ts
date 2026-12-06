@@ -84,3 +84,15 @@ describe('the focus beyond the loaded rows (held Down, deep in a letter, scrolli
     expect(trimRun(r, 590)).toBe(r);
   });
 });
+
+describe('a page that adds nothing new', () => {
+  it('closes that direction, so the same request is not asked forever', () => {
+    const r: Run = { start: 0, rows: rows(0, 10), atStart: true, atEnd: false };
+    const need = { at: { kind: 'after' as const, key: { name: row(9).name, id: 'm9' } }, anchor: 10 };
+    const next = addPage(r, need, rows(5, 5));   // only titles already in the run (renamed between two pages)
+    expect(next.atEnd).toBe(true);
+    expect(nextNeed(next, 8, 100, letters)).toBeNull();
+    const back: Run = { start: 50, rows: rows(50, 10), atStart: false, atEnd: true };
+    expect(addPage(back, { at: { kind: 'before', key: { name: row(50).name, id: 'm50' } }, anchor: 50 }, rows(52, 3)).atStart).toBe(true);
+  });
+});

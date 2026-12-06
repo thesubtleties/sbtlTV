@@ -5,12 +5,13 @@ import { LibraryData, type LibraryView } from './controller';
 import { Grid, prefetchAhead } from './Grid';
 import { useRemoteKeys } from './keys';
 import { navigate, startNav, type Nav } from './nav';
-import { letterAt, rowAt } from './pages';
+import { letterAt } from './pages';
 import { LibraryPerf } from './perf';
 import { Rail } from './Rail';
 
 export interface LibraryReport { keys: number; frames: number; slowFrames: number; worstFrameMs: number; keyToFrameP50: number; keyToFrameP95: number; timings: { what: string; ms: number }[] }
 const EMPTY: LibraryView = { total: 0, letters: [], run: null, error: null, timings: [] };
+const REFRESH_EVERY_MS = 1000;
 
 // Movies/Series "All": tabs, the A-Z grid and the rail (spec section 2). Bare bones: OK on a title does nothing yet.
 export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClient; sourceIds: string[]; onExit: (r: LibraryReport) => void }) {
@@ -21,14 +22,29 @@ export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClien
   // The latest focus for key handling: set as each key is handled, not on render, so presses that arrive before the
   // next render (a held key, auto-repeat) each move on from the previous one instead of from a stale focus.
   const navRef = useRef(nav);
+  const dataRef = useRef(data); dataRef.current = data;
   const timingsRef = useRef<{ what: string; ms: number }[]>([]);   // every controller's timings (Movies and Series)
   useEffect(() => { perf.start(); return () => perf.stop(); }, [perf]);
   useEffect(() => { setView(EMPTY); void data.open(); return () => { timingsRef.current.push(...data.view().timings); data.close(); }; }, [data]);
-  useEffect(() => client.subscribe((ev) => {
-    if (ev.kind === 'changed' && ev.table === (navRef.current.kind === 'movie' ? 'vod_movies' : 'vod_series')) {
-      void data.refresh(rowAt(data.view().run, navRef.current.index)?.id ?? null).then((at) => { if (at !== null) { navRef.current = { ...navRef.current, index: at }; setNav(navRef.current); } });
-    }
-  }), [client, data]);
+  // A sync: at most one refresh a second (a sync sends a `changed` per source and per TMDB batch). Its result moves
+  // the focus only if this controller is still the screen's and nobody moved since it started.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const run = () => {
+      timer = null;
+      const startedAt = navRef.current.index;
+      void data.refresh().then((at) => {
+        if (at === null || data !== dataRef.current || navRef.current.index !== startedAt) return;
+        navRef.current = { ...navRef.current, index: at }; setNav(navRef.current);
+      });
+    };
+    const offEvents = client.subscribe((ev) => {
+      if (ev.kind !== 'changed' || data !== dataRef.current || timer !== null) return;
+      if (ev.table === (navRef.current.kind === 'movie' ? 'vod_movies' : 'vod_series')) timer = setTimeout(run, REFRESH_EVERY_MS);
+    });
+    const offControl = client.onControl((r) => { if (r.type === 'ready') data.retry(); });   // the data worker is back
+    return () => { offEvents(); offControl(); if (timer !== null) clearTimeout(timer); };
+  }, [client, data]);
   useRemoteKeys((p) => {
     perf.key(p);
     const v = data.view();
