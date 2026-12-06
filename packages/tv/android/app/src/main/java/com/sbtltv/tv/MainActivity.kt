@@ -1,7 +1,11 @@
 package com.sbtltv.tv
 import expo.modules.ReactActivityDelegateWrapper
 
+import android.view.KeyEvent
 import com.facebook.react.ReactActivity
+import com.facebook.react.ReactApplication
+import com.facebook.react.bridge.Arguments
+import com.sbtltv.sbtlnative.KeyCapture
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
@@ -20,4 +24,20 @@ class MainActivity : ReactActivity() {
    */
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       ReactActivityDelegateWrapper(this, BuildConfig.IS_NEW_ARCHITECTURE_ENABLED, DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled))
+
+  // While a screen captures keys (KeyCapture.on), its remote presses go to JS (auto-repeat and press time included)
+  // and Android's focus search never runs; otherwise everything is Android's as usual.
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (!KeyCapture.on) return super.dispatchKeyEvent(event)
+    val name = KeyCapture.nameOf(event.keyCode) ?: return super.dispatchKeyEvent(event)
+    if (event.action == KeyEvent.ACTION_DOWN) {
+      val map = Arguments.createMap()
+      map.putString("key", name)
+      map.putInt("repeat", event.repeatCount)
+      map.putDouble("at", event.eventTime.toDouble())
+      map.putDouble("now", android.os.SystemClock.uptimeMillis().toDouble())
+      (application as ReactApplication).reactHost?.currentReactContext?.emitDeviceEvent("tvkey", map)
+    }
+    return true
+  }
 }

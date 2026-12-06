@@ -67,6 +67,11 @@ describe('source boundaries', () => {
       expect(reached.filter((p) => p.startsWith('debug/') || p.startsWith('app-screen'))).toEqual([]);
     }
   });
+  it('the library never reaches the debug screen or its test logins', () => {
+    const reached = [...reach('library/LibraryScreen.tsx')].map(rel);
+    expect(reached).toContain('library/controller.ts');
+    expect(reached.filter((p) => p.startsWith('debug/'))).toEqual([]);
+  });
   it('no Expo on the data side', () => {
     expect(where(/from 'expo/).filter((p) => /^(worker|selftest|native|platform|host)\//.test(p))).toEqual([]);
   });

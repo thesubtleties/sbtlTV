@@ -22,6 +22,7 @@ export interface Spec extends TurboModule {
   memoryStageBegin(stage: string): boolean;
   memoryStageEnd(): { stage: string; peakPssKb: number; peakRamPssKb: number; peakSwapPssKb: number; peakRssKb: number; lastPssKb: number; samples: number; maxReadUs: number };
   keepScreenOn(on: boolean): boolean;   // false: no activity (a worker runtime)
+  captureKeys(on: boolean): boolean;   // remote keys to JS ('tvkey' events) instead of Android's focus
   removeAsync(path: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   openText(path: string, chunkBytes: number): Promise<number>;

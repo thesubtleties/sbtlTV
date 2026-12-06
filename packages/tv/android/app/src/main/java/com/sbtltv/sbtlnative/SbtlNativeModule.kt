@@ -71,6 +71,9 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
     return true
   }
 
+  // Remote keys to JS ('tvkey' events from MainActivity) instead of Android's focus, for screens that own their focus.
+  override fun captureKeys(on: Boolean): Boolean { KeyCapture.on = on; return true }
+
   override fun memoryStageBegin(stage: String): Boolean { MemorySampler.process.begin(stage); return true }
   override fun memoryStageEnd(): WritableMap = MemorySampler.process.end().let { r ->
     Arguments.createMap().apply {
