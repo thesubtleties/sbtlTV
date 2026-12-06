@@ -6,7 +6,7 @@ import { rowAt, type Run } from './pages';
 
 export const CARD_W = 150; export const CARD_H = 225; const GAP = 16; export const ROW_H = CARD_H + 44;
 const SCROLL_MS = 140;
-export const VISIBLE_ROWS = 2; const SLOTS = VISIBLE_ROWS + 3;   // visible + two above + one below, reused
+export const VISIBLE_ROWS = 2; const SLOTS = VISIBLE_ROWS + 2;   // visible + one above + one below, reused
 
 const Card = memo(function Card({ row, focused }: { row: VodPageRow | null; focused: boolean }) {
   return (
@@ -39,7 +39,7 @@ export function Grid({ run, focus, total }: { run: Run | null; focus: number; to
   }, [firstRow, y]);
   const lastRow = Math.max(0, Math.ceil(total / COLS) - 1);
   const rows: number[] = [];
-  for (let r = Math.max(0, firstRow - 2); r <= Math.min(lastRow, firstRow + VISIBLE_ROWS); r++) rows.push(r);
+  for (let r = Math.max(0, firstRow - 1); r <= Math.min(lastRow, firstRow + VISIBLE_ROWS); r++) rows.push(r);
   return (
     <View style={s.clip}>
       <Animated.View style={{ transform: [{ translateY: y }] }}>
