@@ -9,6 +9,6 @@ export class LibraryPerf {
     if (this.pending !== null) { this.lat.push(performance.now() - this.pending); if (this.lat.length > 1000) this.lat.shift(); this.pending = null; } this.raf = requestAnimationFrame(tick); };
     this.raf = requestAnimationFrame(tick); }
   stop() { this.live = false; cancelAnimationFrame(this.raf); }
-  key(p: RemotePress) { this.keys++; const o = performance.now() - p.now; this.offset = this.offset === null ? o : Math.min(this.offset, o); if (this.pending === null) this.pending = p.at + this.offset; }
+  key(p: RemotePress) { this.keys++; if (p.now <= 0) return; const o = performance.now() - p.now; this.offset = this.offset === null ? o : Math.min(this.offset, o); if (this.pending === null) this.pending = p.at + this.offset; }
   read() { return { keys: this.keys, frames: this.gaps.length, slowFrames: this.gaps.filter((g) => g > 34).length, worstFrameMs: Math.round(Math.max(0, ...this.gaps)), keyToFrameP50: Math.round(pct(this.lat, 0.5)), keyToFrameP95: Math.round(pct(this.lat, 0.95)) }; }
 }

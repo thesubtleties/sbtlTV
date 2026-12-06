@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { DataClient } from '../client/data-client';
-import { LibraryData, type LibraryView } from './controller';
+import { LibraryData, type LibraryView, type Timing } from './controller';
 import { Grid, prefetchAhead } from './Grid';
 import { useRemoteKeys } from './keys';
-import { navigate, startNav, type Nav } from './nav';
-import { letterAt } from './pages';
+import { COLS, navigate, startNav, type Nav } from './nav';
+import { letterAt } from './letters';
 import { LibraryPerf } from './perf';
 import { Rail } from './Rail';
 
-export interface LibraryReport { keys: number; frames: number; slowFrames: number; worstFrameMs: number; keyToFrameP50: number; keyToFrameP95: number; timings: { what: string; ms: number }[] }
+export type LibraryReport = ReturnType<LibraryPerf['read']> & { timings: Timing[] };
 const EMPTY: LibraryView = { total: 0, letters: [], run: null, error: null, timings: [] };
 const REFRESH_EVERY_MS = 1000;
 
@@ -18,14 +18,14 @@ export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClien
   const [nav, setNav] = useState<Nav>(startNav);
   const [view, setView] = useState<LibraryView>(EMPTY);
   const perf = useMemo(() => new LibraryPerf(), []);
-  const data = useMemo(() => new LibraryData((b) => client.query(b as never), nav.kind, sourceIds, setView), [client, nav.kind, sourceIds]);
+  const data = useMemo(() => new LibraryData((b) => client.query(b), nav.kind, sourceIds, setView), [client, nav.kind, sourceIds]);
   // The latest focus for key handling: set as each key is handled, not on render, so presses that arrive before the
   // next render (a held key, auto-repeat) each move on from the previous one instead of from a stale focus.
   const navRef = useRef(nav);
   const dataRef = useRef(data); dataRef.current = data;
-  const timingsRef = useRef<{ what: string; ms: number }[]>([]);   // every controller's timings (Movies and Series)
+  const timingsRef = useRef<Timing[]>([]);   // every controller's timings (Movies and Series)
   useEffect(() => { perf.start(); return () => perf.stop(); }, [perf]);
-  useEffect(() => { setView(EMPTY); void data.open(); return () => { timingsRef.current.push(...data.view().timings); data.close(); }; }, [data]);
+  useEffect(() => { setView(EMPTY); data.open(); return () => { timingsRef.current.push(...data.view().timings); data.close(); }; }, [data]);
   // A sync: at most one refresh a second (a sync sends a `changed` per source and per TMDB batch). Its result moves
   // the focus only if this controller is still the screen's and nobody moved since it started.
   useEffect(() => {
@@ -45,14 +45,25 @@ export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClien
     const offControl = client.onControl((r) => { if (r.type === 'ready') data.retry(); });   // the data worker is back
     return () => { offEvents(); offControl(); if (timer !== null) clearTimeout(timer); };
   }, [client, data]);
+  // A sync or a refresh that shrank the library: the focus stays on a title that exists.
+  useEffect(() => {
+    if (view.total > 0 && navRef.current.index > view.total - 1) { navRef.current = { ...navRef.current, index: view.total - 1 }; setNav(navRef.current); }
+  }, [view.total]);
   useRemoteKeys((p) => {
     perf.key(p);
+    // Right after a Movies/Series switch, until the new controller renders: drop the key (the old one's counts are stale).
+    if (dataRef.current.kind !== navRef.current.kind) return;
+    const data = dataRef.current;
     const v = data.view();
     const next = navigate(navRef.current, p.key, { total: v.total, letters: v.letters });
     if (next.exit) { onExit({ ...perf.read(), timings: [...timingsRef.current, ...v.timings] }); return; }
     const prev = navRef.current;
     navRef.current = next;
-    if (next.kind === prev.kind && next.index !== prev.index) { data.focus(next.index); prefetchAhead(v.run, next.index, next.index > prev.index ? 1 : -1); }
+    if (next.kind === prev.kind && next.index !== prev.index) {
+      data.focus(next.index);
+      const row = (i: number) => Math.floor(i / COLS);
+      if (row(next.index) !== row(prev.index)) prefetchAhead(v.run, next.index, next.index > prev.index ? 1 : -1);   // rows only
+    }
     setNav(next);
   });
   const current = nav.area === 'rail' ? nav.railLetter : letterAt(nav.index, view.letters);

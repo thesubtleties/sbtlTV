@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { VodLetterCount, VodPageRow } from '@sbtltv/core';
-import { PAGE, addPage, letterAt, nextNeed, rowAt, trimRun, type Run } from './pages';
+import { PAGE, addPage, nextNeed, rowAt, trimRun, type Run } from './pages';
+import { letterAt } from './letters';
 
 const row = (i: number): VodPageRow => ({ id: `m${i}`, name: `t${String(i).padStart(5, '0')}`, poster: null, year: null, rating: null });
 const rows = (from: number, n: number) => Array.from({ length: n }, (_, k) => row(from + k));
@@ -94,5 +95,14 @@ describe('a page that adds nothing new', () => {
     expect(nextNeed(next, 8, 100, letters)).toBeNull();
     const back: Run = { start: 50, rows: rows(50, 10), atStart: false, atEnd: true };
     expect(addPage(back, { at: { kind: 'before', key: { name: row(50).name, id: 'm50' } }, anchor: 50 }, rows(52, 3)).atStart).toBe(true);
+  });
+});
+
+describe('a jump into the # titles after Z', () => {
+  const lz: VodLetterCount[] = [{ letter: '#', count: 300, start: 0 }, { letter: 'A', count: 300, start: 100 }, { letter: 'C', count: 300, start: 400 }];
+  it('starts a fresh run at the first title after Z, not at the top of the library', () => {
+    const r: Run = { start: 0, rows: rows(0, PAGE), atStart: true, atEnd: false };
+    expect(nextNeed(r, 850, 900, lz)).toEqual({ at: { kind: 'after', key: { name: '{', id: '' } }, anchor: 700 });
+    expect(nextNeed(null, 850, 900, lz)).toEqual({ at: { kind: 'after', key: { name: '{', id: '' } }, anchor: 700 });
   });
 });

@@ -1,25 +1,28 @@
 // The library's data window (spec section 2): one contiguous run of rows around the focus, the page holding it plus
 // a page before and after, filled by vodPage (after / before its edges, or a letter page after a jump) and trimmed
 // beyond two pages. Pure: the controller asks what to load next and hands the rows back.
-import type { VodLetter, VodLetterCount, VodPagePosition, VodPageRow } from '@sbtltv/core';
+import type { VodLetterCount, VodPagePosition, VodPageRow } from '@sbtltv/core';
+import { AFTER_Z, afterZStart, isAfterZ, letterAt, letterStart } from './letters';
 
 export const PAGE = 60;
 export interface Run { start: number; rows: VodPageRow[]; atStart: boolean; atEnd: boolean }
 export type Need = { at: VodPagePosition; anchor: number } | null;
 
-/** The rail letter of an absolute index: the A-Z block holding it, else # (before A or after the last letter). */
-export function letterAt(index: number, letters: VodLetterCount[]): VodLetter {
-  for (const l of letters) if (l.letter !== '#' && index >= l.start && index < l.start + l.count) return l.letter;
-  return '#';
-}
 const keyOf = (r: VodPageRow) => ({ name: r.name, id: r.id });
 
-// Outside the run: a focus a little past either edge (scrolling, a held key) or still in the letter region the run
-// started in extends the run toward it; only a jump elsewhere starts a new run at the focus's letter.
-export function nextNeed(run: Run | null, focus: number, total: number, letters: VodLetterCount[]): Need {
+// Where a fresh run for this focus starts: its letter's first page, or for the # titles after Z the first of them.
+function freshNeed(focus: number, letters: VodLetterCount[]): NonNullable<Need> {
+  const z = afterZStart(letters);
+  if (z !== null && isAfterZ(focus, letters)) return { at: { kind: 'after', key: AFTER_Z }, anchor: z };
   const letter = letterAt(focus, letters);
-  const letterStart = letter === '#' ? 0 : letters.find((l) => l.letter === letter)?.start ?? 0;
-  const fresh: Need = { at: { kind: 'letter', letter }, anchor: letterStart };
+  return { at: { kind: 'letter', letter }, anchor: letterStart(letter, letters) ?? 0 };
+}
+
+// Outside the run: a focus a little past either edge (scrolling, a held key) or still in the letter region the run
+// started in extends the run toward it; only a jump elsewhere starts a new run there.
+export function nextNeed(run: Run | null, focus: number, total: number, letters: VodLetterCount[]): Need {
+  const fresh = freshNeed(focus, letters);
+  const letterStart = fresh.anchor;
   if (!run || run.rows.length === 0) return fresh;
   const end = run.start + run.rows.length;
   if (focus >= end) {
@@ -31,13 +34,15 @@ export function nextNeed(run: Run | null, focus: number, total: number, letters:
     if (run.start - focus > 2 * PAGE) return fresh;
     return run.atStart ? null : { at: { kind: 'before', key: keyOf(run.rows[0]) }, anchor: run.start };
   }
-  if (!run.atEnd && end < total && focus + PAGE >= end && run.rows.length) return { at: { kind: 'after', key: keyOf(run.rows[run.rows.length - 1]) }, anchor: end };
-  if (!run.atStart && run.start > 0 && focus - PAGE < run.start && run.rows.length) return { at: { kind: 'before', key: keyOf(run.rows[0]) }, anchor: run.start };
+  if (!run.atEnd && end < total && focus + PAGE >= end) return { at: { kind: 'after', key: keyOf(run.rows[run.rows.length - 1]) }, anchor: end };
+  if (!run.atStart && run.start > 0 && focus - PAGE < run.start) return { at: { kind: 'before', key: keyOf(run.rows[0]) }, anchor: run.start };
   return null;
 }
 
+// A need that does not continue the run from its edge (a letter page, the first page after Z) starts a new run.
 export function addPage(run: Run | null, need: NonNullable<Need>, rows: VodPageRow[]): Run {
-  if (need.at.kind === 'letter' || !run) return { start: need.anchor, rows, atStart: need.anchor === 0, atEnd: rows.length < PAGE };
+  const continues = run !== null && (need.at.kind === 'after' ? need.anchor === run.start + run.rows.length : need.at.kind === 'before' && need.anchor === run.start);
+  if (!continues || !run) return { start: need.anchor, rows, atStart: need.anchor === 0, atEnd: rows.length < PAGE };
   const have = new Set(run.rows.map((r) => r.id));
   const fresh = rows.filter((r) => !have.has(r.id));
   // A page with nothing new (empty, or only titles renamed into the run) closes that direction: asking again from the

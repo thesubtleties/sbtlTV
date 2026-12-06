@@ -2,18 +2,13 @@
 // -> the next focus. Letters without titles are not in `letters`, so the rail and next/prev skip them.
 import type { VodKind, VodLetter, VodLetterCount } from '@sbtltv/core';
 import type { RemoteKey } from './keys';
-import { letterAt } from './pages';
+import { afterZStart, isAfterZ, letterAt, letterStart } from './letters';
 
 export const COLS = 5;
 export interface Nav { kind: VodKind; area: 'tabs' | 'grid' | 'rail'; index: number; railLetter: VodLetter; exit: boolean }
 export const startNav: Nav = { kind: 'movie', area: 'grid', index: 0, railLetter: '#', exit: false };
 
-const startOf = (letter: VodLetter, letters: VodLetterCount[]) => (letter === '#' ? 0 : letters.find((l) => l.letter === letter)?.start ?? 0);
-// Past the last A-Z letter: the # titles after Z (their letter is #, but they sit at the end, not the top).
-function afterZ(index: number, letters: VodLetterCount[]): boolean {
-  const last = letters.filter((l) => l.letter !== '#').at(-1);
-  return last !== undefined && index >= last.start + last.count;
-}
+const startOf = (letter: VodLetter, letters: VodLetterCount[]) => letterStart(letter, letters) ?? 0;
 function stepLetter(letter: VodLetter, letters: VodLetterCount[], dir: 1 | -1): VodLetter {
   const order = letters.map((l) => l.letter);
   const i = order.indexOf(letter);
@@ -31,16 +26,10 @@ export function navigate(s: Nav, key: RemoteKey, ctx: { total: number; letters: 
     return s;
   }
   if (s.area === 'rail') {
-    if (key === 'up' || key === 'down') {
-      const railLetter = stepLetter(s.railLetter, letters, key === 'down' ? 1 : -1);
-      return railLetter === s.railLetter ? s : { ...s, railLetter, index: startOf(railLetter, letters) };   // at an end: stay
-    }
     if (key === 'ok' || key === 'left' || key === 'back') return { ...s, area: 'grid' };
-    if (key === 'next' || key === 'prev') {
-      const railLetter = stepLetter(s.railLetter, letters, key === 'next' ? 1 : -1);
-      return railLetter === s.railLetter ? s : { ...s, railLetter, index: startOf(railLetter, letters) };
-    }
-    return s;
+    if (key !== 'up' && key !== 'down' && key !== 'next' && key !== 'prev') return s;
+    const railLetter = stepLetter(s.railLetter, letters, key === 'down' || key === 'next' ? 1 : -1);
+    return railLetter === s.railLetter ? s : { ...s, railLetter, index: startOf(railLetter, letters) };   // at an end: stay
   }
   if (key === 'back') return { ...s, exit: true };
   if (total === 0) return key === 'up' ? { ...s, area: 'tabs' } : s;
@@ -55,9 +44,10 @@ export function navigate(s: Nav, key: RemoteKey, ctx: { total: number; letters: 
     case 'left': return col === 0 ? s : { ...s, index: s.index - 1 };
     case 'right': return col === COLS - 1 || s.index === total - 1 ? { ...s, area: 'rail', railLetter: letterAt(s.index, letters) } : { ...s, index: s.index + 1 };
     case 'next': case 'prev': {
-      if (afterZ(s.index, letters)) {   // Rewind: back to the last letter; Fast-forward: nothing further
-        const last = letters.filter((l) => l.letter !== '#').at(-1)!;
-        return key === 'prev' ? { ...s, railLetter: last.letter, index: last.start } : s;
+      if (isAfterZ(s.index, letters)) {   // Rewind: back to the last letter; Fast-forward: nothing further
+        if (key === 'next') return s;
+        const last = letterAt((afterZStart(letters) ?? 1) - 1, letters);
+        return { ...s, railLetter: last, index: startOf(last, letters) };
       }
       const from = letterAt(s.index, letters);
       const railLetter = stepLetter(from, letters, key === 'next' ? 1 : -1);
