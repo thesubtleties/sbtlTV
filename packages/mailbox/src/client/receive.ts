@@ -1,5 +1,7 @@
 /** The receiving side of a knock: shows a code, reveals its key once rung, opens the drop, says whether it opened. */
-import { decodeB64, dropAad, dropKey, knockWords, newReceiverSecret, open, type CreateKnockRes, type DropRes, type ReceiverPoll } from '../protocol/index.js';
+// File by file, never the protocol index: it pulls in sync (and node:zlib), which the TV app can't load.
+import { decodeB64, dropAad, dropKey, knockWords, newReceiverSecret, open } from '../protocol/pairing.js';
+import type { CreateKnockRes, DropRes, ReceiverPoll } from '../protocol/messages.js';
 import { MailboxError, tolerantPoll, type Transport } from './transport.js';
 
 export type ReceiveState =
@@ -20,7 +22,7 @@ export class Receiver {
    * opts.accept: whether a received payload is usable (the app checks it's a valid setup). The giver
    * hears "received" only when it is, and "couldn't be read" when it isn't.
    */
-  constructor(private t: Transport, private wordlist: readonly string[], private onChange: (s: ReceiveState) => void, private opts: { pollMs?: number; accept?: (payload: Buffer) => boolean } = {}) {}
+  constructor(private t: Transport, private wordlist: readonly string[], private onChange: (s: ReceiveState) => void, private opts: { pollMs?: number; accept?: (payload: Buffer) => boolean | Promise<boolean> } = {}) {}
 
   private set(s: ReceiveState) { this.state = s; this.onChange(s); }
   private fail(e: unknown) {
@@ -81,7 +83,7 @@ export class Receiver {
             throw e;
           }
           let usable = false;
-          try { usable = this.opts.accept ? this.opts.accept(payload) : true; } catch { usable = false; }
+          try { usable = this.opts.accept ? await this.opts.accept(payload) : true; } catch { usable = false; }
           await this.ack(usable);
           this.stopped = true;
           if (!usable) return this.set({ step: 'failed', reason: 'broken' });

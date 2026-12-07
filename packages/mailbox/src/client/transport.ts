@@ -1,5 +1,8 @@
 /** HTTP to the mailbox: version header, proof-of-work on writes, errors as MailboxError codes. */
-import { CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, MAX_DROP_BYTES, POW_BITS_HEADER, POW_HEADER, VERSION_HEADER, powBitsFor, powInput, solvePowAsync, type ErrorCode } from '../protocol/index.js';
+// File by file, never the protocol index: it pulls in sync (and node:zlib), which the TV app can't load.
+import { CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, POW_BITS_HEADER, POW_HEADER, powBitsFor, powInput, solvePowAsync } from '../protocol/pow.js';
+import { APP_HEADER, VERSION_HEADER, type AppKind } from '../protocol/version.js';
+import { MAX_DROP_BYTES, type ErrorCode } from '../protocol/messages.js';
 
 export type Fetch = (req: Request) => Promise<Response>;
 export interface TransportOpts {
@@ -12,6 +15,10 @@ export interface TransportOpts {
   bits?: number;
   /** Called before each proof with its difficulty, so the app can say how long it may take */
   onWork?: (bits: number) => void;
+  /** Which app this is; unset = desktop (no header, as every desktop build so far) */
+  app?: AppKind;
+  /** The proof-of-work search (the TV does it natively); default solvePowAsync */
+  solvePow?: (input: string, bits: number, stopped: () => boolean) => Promise<string>;
 }
 
 export class MailboxError extends Error {
@@ -53,6 +60,7 @@ export class Transport {
   private async send(method: string, path: string, body: unknown, pow: boolean, bits?: number, retried = false): Promise<Response> {
     const text = body === undefined ? '' : JSON.stringify(body);
     const headers: Record<string, string> = { [VERSION_HEADER]: this.o.version };
+    if (this.o.app) headers[APP_HEADER] = this.o.app;
     if (this.o.auth) headers.authorization = `Bearer ${this.o.auth}`;
     if (text) headers['content-type'] = 'application/json';
     if (pow && (this.level === null || !this.challenge || this.clock() - this.challenge.at > CHALLENGE_REFRESH_MS) && bits === undefined) await this.hello();
@@ -66,7 +74,8 @@ export class Transport {
       const challenge = this.challenge.value;
       let nonce: string;
       try {
-        nonce = await solvePowAsync(powInput(path, text, challenge, this.o.version), need, undefined, undefined, () => this.stopped);
+        const solve = this.o.solvePow ?? ((input: string, b: number, stopped: () => boolean) => solvePowAsync(input, b, undefined, undefined, stopped));
+        nonce = await solve(powInput(path, text, challenge, this.o.version), need, () => this.stopped);
       } catch {
         throw new MailboxError('cancelled');
       }
