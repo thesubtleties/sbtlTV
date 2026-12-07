@@ -74,6 +74,28 @@ describe('transport options for the TV', () => {
     expect((receiver.state as { payload: Buffer }).payload.toString()).toBe('the setup');
   });
 
+  it('cancelled while an async accept is still deciding: stays cancelled, never received', async () => {
+    const { app } = createApp({ powBits: 4, minVersion: '0.17.0' });
+    const f: Fetch = (r) => Promise.resolve(app.fetch(r));
+    const t = () => new Transport({ base: 'http://mailbox', version: '0.17.0', bits: 4, fetch: f });
+    let deciding = false; let decide: (ok: boolean) => void = () => {};
+    const rx: ReceiveState[] = [];
+    const receiver = new Receiver(t(), WORDS, (s) => rx.push(s), { pollMs: 5, accept: () => new Promise<boolean>((res) => { deciding = true; decide = res; }) });
+    const sender = new Sender(t(), WORDS, () => {}, { pollMs: 5 });
+    void receiver.start();
+    await until(() => receiver.state.step === 'code');
+    void sender.ring((receiver.state as { code: string }).code);
+    await until(() => receiver.state.step === 'words' && sender.state.step === 'words');
+    receiver.confirmWords();
+    void sender.confirm(Buffer.from('the setup'));
+    await until(() => deciding);
+    await receiver.cancel();
+    decide(true);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(receiver.state).toEqual({ step: 'failed', reason: 'cancelled' });
+    expect(rx.map((s) => s.step)).not.toContain('received');
+  });
+
   it('the receive path never imports the protocol index (it pulls in sync and node:zlib)', () => {
     for (const f of ['receive.ts', 'transport.ts']) expect(readFileSync(new URL(`./${f}`, import.meta.url), 'utf8')).not.toMatch(/protocol\/index/);
   });

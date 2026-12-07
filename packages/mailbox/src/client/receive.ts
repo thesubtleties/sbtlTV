@@ -35,6 +35,9 @@ export class Receiver {
     this.set({ step: 'failed', reason });
   }
 
+  /** Cancelled or failed meanwhile (a method, so TypeScript doesn't narrow the state across awaits). */
+  private ended(): boolean { return this.state.step === 'failed'; }
+
   /** The person saw the same words as the giver. Until then a drop is left unfetched. */
   confirmWords(): void { if (this.state.step === 'words') this.wordsConfirmed = true; }
 
@@ -84,7 +87,10 @@ export class Receiver {
           }
           let usable = false;
           try { usable = this.opts.accept ? await this.opts.accept(payload) : true; } catch { usable = false; }
+          // Cancelled while the app was deciding (an async accept) or sending the receipt: it stays cancelled
+          if (this.ended()) return;
           await this.ack(usable);
+          if (this.ended()) return;
           this.stopped = true;
           if (!usable) return this.set({ step: 'failed', reason: 'broken' });
           return this.set({ step: 'received', payload });
