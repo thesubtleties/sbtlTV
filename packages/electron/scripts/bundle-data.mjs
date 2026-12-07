@@ -59,6 +59,26 @@ if (existsSync('src/mailbox/mailbox-ipc.ts')) {
   });
 }
 
+// Main-process files that re-export shared workspace code (the setup format from @sbtltv/core, the word
+// list from @sbtltv/mailbox): tsc emits them with bare imports Node can't load at runtime, so each is
+// rebuilt self-contained over tsc's output. Their imports of this package's own modules stay imports.
+await build({
+  entryPoints: ['src/setup-body.ts', 'src/eff-wordlist.ts'],
+  outdir: 'dist',
+  allowOverwrite: true,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  sourcemap: true,
+  external: ['electron'],
+  plugins: [{
+    name: 'own-modules-external',
+    setup(b) { b.onResolve({ filter: /^\.\.?\// }, (args) => (/[\\/]packages[\\/]electron[\\/]src[\\/]/.test(args.importer) ? { path: args.path, external: true } : undefined)); },
+  }],
+  logLevel: 'warning',
+});
+
 // Guard: the bundle must import this package's own modules, never carry its own copy of them (a
 // second settings store on the same file). Fails the build if the plugin above stopped matching.
 // Every file written counts (both entries and their shared chunks).
