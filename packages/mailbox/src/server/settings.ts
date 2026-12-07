@@ -12,6 +12,8 @@ export interface Settings {
   powBits: number;
   /** Oldest app version allowed to send or receive */
   minVersion: string;
+  /** Oldest TV app version allowed (the TV numbers its own releases) */
+  minTvVersion: string;
   /** Memory for drops nobody has picked up yet */
   dropMemoryMb: number;
   /** Drops at least this big are "large" */
@@ -50,6 +52,7 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   powBits: 20,
   minVersion: '0.17.0',
+  minTvVersion: '1.0.0',
   dropMemoryMb: 2048,
   largeDropKb: 16,
   largeDropMbPerHour: 200,
@@ -75,6 +78,7 @@ const version: Rule = (v) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v);
 const RULES: Record<keyof Settings, Rule> = {
   powBits: int(1, 23),
   minVersion: version,
+  minTvVersion: version,
   dropMemoryMb: int(1, 100_000),
   largeDropKb: int(1, 2048),
   largeDropMbPerHour: int(0, 100_000),
@@ -104,7 +108,7 @@ export function parseSettings(raw: unknown): Partial<Settings> {
 }
 
 const ENV: Record<string, keyof Settings> = {
-  POW_BITS: 'powBits', MIN_APP_VERSION: 'minVersion', DROP_MEMORY_MB: 'dropMemoryMb',
+  POW_BITS: 'powBits', MIN_APP_VERSION: 'minVersion', MIN_TV_VERSION: 'minTvVersion', DROP_MEMORY_MB: 'dropMemoryMb',
   LARGE_DROP_KB: 'largeDropKb', LARGE_DROP_MB_PER_HOUR: 'largeDropMbPerHour', MAILBOX_PAUSED: 'paused',
   LARGE_DROPS_PAUSED: 'largeDropsPaused', BUSY_PER_MINUTE: 'busyPerMinute', MAX_EXTRA_BITS: 'maxExtraBits',
   QUIET_PER_MINUTE: 'quietPerMinute', QUIET_MINUTES: 'quietMinutes',
