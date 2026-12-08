@@ -1,5 +1,8 @@
 /** HTTP to the mailbox: version header, proof-of-work on writes, errors as MailboxError codes. */
-import { CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, MAX_DROP_BYTES, POW_BITS_HEADER, POW_HEADER, VERSION_HEADER, powBitsFor, powInput, solvePowAsync, type ErrorCode } from '../protocol/index.js';
+// File by file, never the protocol index: it pulls in sync (and node:zlib), which the TV app can't load.
+import { CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, POW_BITS_HEADER, POW_HEADER, powBitsFor, powInput, solvePowAsync } from '../protocol/pow.js';
+import { APP_HEADER, VERSION_HEADER, type AppKind } from '../protocol/version.js';
+import { MAX_DROP_BYTES, type ErrorCode } from '../protocol/messages.js';
 
 export type Fetch = (req: Request) => Promise<Response>;
 export interface TransportOpts {
@@ -12,7 +15,15 @@ export interface TransportOpts {
   bits?: number;
   /** Called before each proof with its difficulty, so the app can say how long it may take */
   onWork?: (bits: number) => void;
+  /** Which app this is; unset = desktop (no header, as every desktop build so far) */
+  app?: AppKind;
+  /** The proof-of-work search (the TV does it natively); default solvePowAsync */
+  solvePow?: PowSolver;
 }
+
+/** Finds a nonce for `input` at `bits`; stops (rejects) when `signal` aborts. */
+export type PowSolver = (input: string, bits: number, signal: AbortSignal) => Promise<string>;
+const jsSolver: PowSolver = (input, bits, signal) => solvePowAsync(input, bits, undefined, undefined, () => signal.aborted);
 
 export class MailboxError extends Error {
   constructor(readonly code: ErrorCode | 'offline' | 'cancelled') { super(code); }
@@ -38,12 +49,13 @@ export class Transport {
   /** The relay's current level, from its last reply; null until it has said */
   private level: number | null = null;
   private stopped = false;
+  private readonly stopping = new AbortController();
   constructor(private o: TransportOpts) {}
 
   private clock(): number { return (this.o.now ?? Date.now)(); }
 
   /** Stops any proof-of-work in progress (it throws) and makes later requests fail as cancelled. */
-  stop(): void { this.stopped = true; }
+  stop(): void { this.stopped = true; this.stopping.abort(); }
 
   /** The level and a challenge before the first proof (or when the challenge is getting old). */
   private async hello(): Promise<void> {
@@ -53,6 +65,7 @@ export class Transport {
   private async send(method: string, path: string, body: unknown, pow: boolean, bits?: number, retried = false): Promise<Response> {
     const text = body === undefined ? '' : JSON.stringify(body);
     const headers: Record<string, string> = { [VERSION_HEADER]: this.o.version };
+    if (this.o.app) headers[APP_HEADER] = this.o.app;
     if (this.o.auth) headers.authorization = `Bearer ${this.o.auth}`;
     if (text) headers['content-type'] = 'application/json';
     if (pow && (this.level === null || !this.challenge || this.clock() - this.challenge.at > CHALLENGE_REFRESH_MS) && bits === undefined) await this.hello();
@@ -66,10 +79,14 @@ export class Transport {
       const challenge = this.challenge.value;
       let nonce: string;
       try {
-        nonce = await solvePowAsync(powInput(path, text, challenge, this.o.version), need, undefined, undefined, () => this.stopped);
-      } catch {
-        throw new MailboxError('cancelled');
+        nonce = await (this.o.solvePow ?? jsSolver)(powInput(path, text, challenge, this.o.version), need, this.stopping.signal);
+      } catch (e) {
+        // Stopped: cancelled. Anything else is the solver failing, which the app reports as broken
+        if (this.stopped) throw new MailboxError('cancelled');
+        throw e;
       }
+      // A solver that finished anyway after a stop: nothing more goes out
+      if (this.stopped) throw new MailboxError('cancelled');
       headers[POW_HEADER] = `${challenge}.${nonce}`;
     }
     let res: Response;

@@ -11,3 +11,13 @@ export function versionAtLeast(v: string, min: string): boolean {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
   return true;
 }
+
+/** Which app is asking: no header = desktop (every desktop build so far). Not security: it only lets the floors move apart. */
+export const APP_HEADER = 'x-sbtltv-app';
+export type AppKind = 'desktop' | 'tv';
+/** The app a request names (no or empty header = desktop), or null for one the relay doesn't know. */
+export function appKindOf(header: string | undefined): AppKind | null {
+  if (header === undefined || header === '' || header === 'desktop') return 'desktop';
+  if (header === 'tv') return 'tv';
+  return null;
+}

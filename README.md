@@ -106,6 +106,8 @@ pnpm build
 pnpm dev
 ```
 
+Rebuild with `pnpm build`, not a bare `tsc`: the build also bundles the files the app loads from shared packages.
+
 ### Building Distributables
 
 ```bash

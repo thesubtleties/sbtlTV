@@ -59,6 +59,42 @@ if (existsSync('src/mailbox/mailbox-ipc.ts')) {
   });
 }
 
+// Main-process files that re-export shared workspace code (the setup format from @sbtltv/core, the word
+// list from @sbtltv/mailbox): tsc emits them with bare imports Node can't load at runtime, so each is
+// rebuilt self-contained over tsc's output. Their imports of this package's own modules stay imports.
+await build({
+  entryPoints: ['src/setup-body.ts', 'src/eff-wordlist.ts'],
+  outdir: 'dist',
+  allowOverwrite: true,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  sourcemap: true,
+  external: ['electron'],
+  plugins: [{
+    name: 'own-modules-external',
+    setup(b) { b.onResolve({ filter: /^\.\.?\// }, (args) => (/[\\/]packages[\\/]electron[\\/]src[\\/]/.test(args.importer) ? { path: args.path, external: true } : undefined)); },
+  }],
+  logLevel: 'warning',
+});
+
+// Guard: main loads these straight from dist, and the packaged app has no .ts files (electron-builder drops them), so
+// a bare workspace import would only break the packaged app: dev and tests can still load the .ts through the
+// symlinks. Each must be self-contained (no @sbtltv import) and carry no settings store of its own.
+for (const file of ['dist/setup-body.js', 'dist/eff-wordlist.js']) {
+  const { readFileSync } = await import('node:fs');
+  const out = readFileSync(file, 'utf8');
+  if (/\b(?:from|import)\s*\(?\s*["']@sbtltv\//.test(out)) {
+    console.error(`bundle-data: ${file} still imports a workspace package; the packaged app could not load it`);
+    process.exit(1);
+  }
+  if (out.includes('new Store(') || out.includes('electron-store')) {
+    console.error(`bundle-data: ${file} contains its own settings store; the own-modules plugin did not apply`);
+    process.exit(1);
+  }
+}
+
 // Guard: the bundle must import this package's own modules, never carry its own copy of them (a
 // second settings store on the same file). Fails the build if the plugin above stopped matching.
 // Every file written counts (both entries and their shared chunks).
