@@ -77,6 +77,15 @@ describe('receiving a desktop setup on the TV', () => {
     expect(store.sources()[0]).toMatchObject({ id: 'a1', password: 'p' });
   });
 
+  it('pressing Accept twice applies once', async () => {
+    const { session, views, store } = await rig(gzipSync(Buffer.from(JSON.stringify(setup))));
+    await until(() => views.some((v) => v.step === 'preview'));
+    let saves = 0; store.onChange(() => saves++);
+    await Promise.all([session.accept(), session.accept()]);
+    expect(saves).toBe(1);
+    expect(views.filter((v) => v.step === 'applied')).toHaveLength(1);
+  });
+
   it('the TV says which app it is', async () => {
     const seen: string[] = [];
     const { app } = createApp({ powBits: 2, minVersion: '0.17.0', minTvVersion: '9.0.0' });
