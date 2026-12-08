@@ -83,6 +83,14 @@ describe('settings store', () => {
     expect(again.summaries()[0].hasLogin).toBe(false);
   });
 
+  it('a login saved before logins carried their server still works with the server saved beside it', async () => {
+    const f = memFiles();
+    f.m.set('/d/tv-settings.json', JSON.stringify({ version: 1, sources: [{ id: 'a1', name: 'Home', type: 'xtream', enabled: true, server: 'http://tv.example' }], settings: {} }));
+    f.m.set('/d/secrets.bin', 'S:' + JSON.stringify({ sources: { a1: { username: 'u', password: 'p' } }, apiKeys: {} }));
+    const s = await openSettingsStore({ files: f.files, vault: fakeVault(), dir: '/d', newId });
+    expect(s.sources()[0]).toMatchObject({ url: 'http://tv.example', username: 'u', password: 'p' });
+  });
+
   it('an empty secrets file counts as lost, not as "no secrets"', async () => {
     const f = memFiles(); const { s } = await open(f); await s.addSource(xtream);
     f.m.set('/d/secrets.bin', '');
