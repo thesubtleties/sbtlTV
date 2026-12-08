@@ -1,6 +1,7 @@
 // The TV's receive session against the real relay app and the real desktop Sender (Node's crypto on both sides here;
 // the TV shim's parity with Node is src/shims/node-crypto.shimtest.ts).
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { decodeB64, open } from '@sbtltv/mailbox/protocol/pairing';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '@sbtltv/mailbox/server/app';
 import { Sender, type SendState } from '@sbtltv/mailbox/client/send';
@@ -11,7 +12,8 @@ import { startReceive, type SessionView } from './session';
 
 const mem = (): StoreFiles => { const m = new Map<string, string>(); return { read: async (p) => m.get(p) ?? null, writeAtomic: async (p, t) => { m.set(p, t); } }; };
 const until = async (f: () => boolean, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 5)); } };
-const unzip = async (p: Uint8Array) => gunzipSync(p, { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
+// What the TV's native openDrop does (Drop.kt), with Node: strict base64, AES-GCM open, capped gunzip
+const openDrop = async (sealedB64: string, key: Uint8Array, aad: Uint8Array) => gunzipSync(open(Buffer.from(key), decodeB64(sealedB64), Buffer.from(aad)), { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
 
 async function rig(payload: Buffer, failSeals = 0) {
   const { app } = createApp({ powBits: 2, minVersion: '0.17.0', minTvVersion: '1.0.0' });
@@ -19,7 +21,7 @@ async function rig(payload: Buffer, failSeals = 0) {
   let fails = failSeals;
   const store = await openSettingsStore({ files: mem(), vault: { seal: async (t) => { if (fails > 0) { fails--; throw new Error('keystore busy'); } return t; }, open: async (t) => t, reset: async () => {} }, dir: '/d', newId: () => 'n' });
   const views: SessionView[] = [];
-  const session = startReceive({ base: 'http://relay', store, fetch, gunzip: unzip, pollMs: 5 }, (v) => views.push(v));
+  const session = startReceive({ base: 'http://relay', store, fetch, openDrop, pollMs: 5 }, (v) => views.push(v));
   await until(() => views.some((v) => v.step === 'code'));
   const code = (views.find((v) => v.step === 'code') as { code: string }).code;
   const sent: SendState[] = [];
@@ -91,7 +93,7 @@ describe('receiving a desktop setup on the TV', () => {
     const { app } = createApp({ powBits: 2, minVersion: '0.17.0', minTvVersion: '9.0.0' });
     const store = await openSettingsStore({ files: mem(), vault: { seal: async (t) => t, open: async (t) => t, reset: async () => {} }, dir: '/d', newId: () => 'n' });
     const views: SessionView[] = [];
-    startReceive({ base: 'http://relay', store, fetch: (r) => { seen.push(r.headers.get('x-sbtltv-app') ?? ''); return Promise.resolve(app.fetch(r)); }, gunzip: unzip, pollMs: 5 }, (v) => views.push(v));
+    startReceive({ base: 'http://relay', store, fetch: (r) => { seen.push(r.headers.get('x-sbtltv-app') ?? ''); return Promise.resolve(app.fetch(r)); }, openDrop, pollMs: 5 }, (v) => views.push(v));
     await until(() => views.some((v) => v.step === 'failed'));
     expect(views.at(-1)).toEqual({ step: 'failed', reason: 'update' });   // the TV floor (9.0.0) applies, not desktop's
     expect(seen.every((h) => h === 'tv')).toBe(true);

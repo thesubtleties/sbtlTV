@@ -24,14 +24,15 @@ export interface ReceiveDeps {
   base: string; store: SettingsStore; fetch: Fetch;
   /** The proof-of-work search (native on the TV); the shared JS one when not given. */
   solvePow?: PowSolver;
-  gunzip: (payload: Uint8Array) => Promise<string>;
+  /** Opens the sealed drop and unpacks the setup's text (natively on the TV; see Drop.kt). Refuses what doesn't open. */
+  openDrop: (sealedB64: string, key: Uint8Array, aad: Uint8Array) => Promise<string>;
   pollMs?: number;
 }
 export interface ReceiveSession { confirmWords(): void; accept(): Promise<void>; cancel(): Promise<void> }
 
-async function decode(gunzip: ReceiveDeps['gunzip'], payload: Uint8Array): Promise<SetupBody | null> {
+function decode(text: string): SetupBody | null {
   try {
-    const v: unknown = JSON.parse(await gunzip(payload));
+    const v: unknown = JSON.parse(text);
     // A Sync join comes the same way; the TV has no Sync yet (PR C), so it can't be read here
     if (v && typeof v === 'object' && (v as Record<string, unknown>).sbtlSync === 1) return null;
     return validateSetupBody(v);
@@ -42,13 +43,13 @@ export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void
   let body: SetupBody | null = null;
   let applying = false;
   const transport = new Transport({ base: deps.base, version: TV_VERSION, app: 'tv', fetch: deps.fetch, ...(deps.solvePow && { solvePow: deps.solvePow }) });
-  const r = new Receiver(transport, EFF_WORDS, (s: ReceiveState) => {
+  const r = new Receiver<string>(transport, EFF_WORDS, (s: ReceiveState<string>) => {
     if (s.step === 'starting') onView({ step: 'starting' });
     else if (s.step === 'code') onView({ step: 'code', code: formatCode(s.code), expiresAt: s.expiresAt });
     else if (s.step === 'words') onView({ step: 'words', words: s.words });
     else if (s.step === 'failed') { body = null; onView({ step: 'failed', reason: s.reason }); }
     else if (s.step === 'received' && body) onView({ step: 'preview', lines: previewLines(planReceived(body, deps.store.snapshot())) });
-  }, { pollMs: deps.pollMs, accept: async (payload) => (body = await decode(deps.gunzip, payload)) !== null });
+  }, { pollMs: deps.pollMs, openDrop: deps.openDrop, accept: (text) => (body = decode(text)) !== null });
   void r.start();
   return {
     confirmWords: () => r.confirmWords(),

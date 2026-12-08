@@ -4,17 +4,29 @@ import { decodeB64, dropAad, dropKey, knockWords, newReceiverSecret, open } from
 import type { CreateKnockRes, DropRes, ReceiverPoll } from '../protocol/messages.js';
 import { MailboxError, tolerantPoll, type Transport } from './transport.js';
 
-export type ReceiveState =
+export type ReceiveState<P = Buffer> =
   | { step: 'starting' }
   | { step: 'code'; code: string; expiresAt: number }
   | { step: 'words'; words: [string, string, string] }
-  | { step: 'received'; payload: Buffer }
+  | { step: 'received'; payload: P }
   | { step: 'failed'; reason: 'expired' | 'cancelled' | 'update' | 'offline' | 'busy' | 'broken' };
 
 const b64 = (b: Buffer) => b.toString('base64');
 
-export class Receiver {
-  state: ReceiveState = { step: 'starting' };
+export interface ReceiverOpts<P> {
+  pollMs?: number;
+  /** Whether a received payload is usable (the app checks it's a valid setup): the giver hears "received" only then. */
+  accept?: (payload: P) => boolean | Promise<boolean>;
+  /**
+   * Opens the sealed drop (base64 as the relay sent it) with the knock's key and additional data. Default: decode
+   * strictly and AES-GCM open here, giving a Buffer. The TV does it natively (a big drop would hold its JS thread for
+   * many seconds) and gives the setup's text. It must refuse what doesn't open, exactly like the default.
+   */
+  openDrop?: (sealedB64: string, key: Buffer, aad: Buffer) => Promise<P>;
+}
+
+export class Receiver<P = Buffer> {
+  state: ReceiveState<P> = { step: 'starting' };
   private id: string | null = null;
   private stopped = false;
   private wordsConfirmed = false;
@@ -23,9 +35,9 @@ export class Receiver {
    * opts.accept: whether a received payload is usable (the app checks it's a valid setup). The giver
    * hears "received" only when it is, and "couldn't be read" when it isn't.
    */
-  constructor(private t: Transport, private wordlist: readonly string[], private onChange: (s: ReceiveState) => void, private opts: { pollMs?: number; accept?: (payload: Buffer) => boolean | Promise<boolean> } = {}) {}
+  constructor(private t: Transport, private wordlist: readonly string[], private onChange: (s: ReceiveState<P>) => void, private opts: ReceiverOpts<P> = {}) {}
 
-  private set(s: ReceiveState) { this.state = s; this.onChange(s); }
+  private set(s: ReceiveState<P>) { this.state = s; this.onChange(s); }
   private fail(e: unknown) {
     if (this.stopped && this.state.step === 'failed') return;
     const code = e instanceof MailboxError ? e.code : 'broken';
@@ -81,9 +93,11 @@ export class Receiver {
         if (p.status === 'dropped' && giverKey && key && this.wordsConfirmed) {
           const d = await this.t.get<DropRes>(`/v1/knock/${k.id}/drop`);
           if (!decodeB64(d.giverKey, 32).equals(giverKey)) throw new MailboxError('bad-request');
-          let payload: Buffer;
+          let payload: P;
           try {
-            payload = open(key, decodeB64(d.sealed), dropAad(secret.commitment));
+            const aad = dropAad(secret.commitment);
+            // P is Buffer whenever no openDrop is given (the default type argument)
+            payload = this.opts.openDrop ? await this.opts.openDrop(d.sealed, key, aad) : (open(key, decodeB64(d.sealed), aad) as P);
           } catch (e) {
             await this.ack(false);
             throw e;

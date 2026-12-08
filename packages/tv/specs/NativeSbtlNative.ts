@@ -37,12 +37,13 @@ export interface Spec extends TurboModule {
   randomBytes(n: number): string;
   cancelPow(id: number): boolean;
   solvePow(input: string, bits: number, start: number, id: number): Promise<string>;
-  gunzipText(b64: string, maxBytes: number): Promise<string>;
   sealSecret(text: string): Promise<string>;
   openSecret(sealed: string): Promise<string>;
   resetSecretKey(): Promise<void>;
   // Replace a file so a power cut leaves the old or the new one (tmp + fsync + rename + folder fsync), off the JS thread.
   writeAtomic(path: string, text: string): Promise<void>;
+  // A received drop: strict base64, AES-256-GCM open with the knock's aad, capped gunzip -> the setup's text.
+  openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   // Android's low-memory signal (onTrimMemory level; only the levels TrimLevels.kt forwards).
   readonly onTrimMemory: CodegenTypes.EventEmitter<number>;
 }

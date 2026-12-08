@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../server/app.js';
 import { APP_HEADER } from '../protocol/version.js';
 import { CHALLENGE_HEADER, LEVEL_HEADER, POW_HEADER } from '../protocol/pow.js';
+import { decodeB64, open } from '../protocol/pairing.js';
 import { Receiver, type ReceiveState } from './receive.js';
 import { Sender } from './send.js';
 import { Transport } from './transport.js';
@@ -95,6 +96,27 @@ describe('receiver: deciding asynchronously, and cancelling meanwhile', () => {
     const { receiver, run } = await knockTo(async (p) => p.toString() === 'the setup');
     await run;
     expect((receiver.state as { payload: Buffer }).payload.toString()).toBe('the setup');
+  });
+
+  it('an app can open the drop itself (the TV does it natively) and gets its own payload type', async () => {
+    const { app } = createApp({ powBits: 4, minVersion: '0.17.0' });
+    const f: Fetch = (r) => Promise.resolve(app.fetch(r));
+    let seen: { sealed: string; key: number; aad: number } | null = null;
+    const receiver = new Receiver<string>(transport(f), WORDS, () => {}, {
+      pollMs: 5,
+      openDrop: async (sealedB64, key, aad) => { seen = { sealed: sealedB64, key: key.length, aad: aad.length }; return open(key, decodeB64(sealedB64), aad).toString('utf8').toUpperCase(); },
+      accept: async (text) => text === 'THE SETUP',
+    });
+    const sender = new Sender(transport(f), WORDS, () => {}, { pollMs: 5 });
+    const run = receiver.start();
+    await until(() => receiver.state.step === 'code');
+    void sender.ring(codeOf(receiver.state));
+    await until(() => receiver.state.step === 'words' && sender.state.step === 'words');
+    receiver.confirmWords();
+    void sender.confirm(Buffer.from('the setup'));
+    await run;
+    expect(receiver.state).toEqual({ step: 'received', payload: 'THE SETUP' });
+    expect(seen).toMatchObject({ key: 32 });
   });
 
   it('a receiver runs once: starting it again throws (make a new one, so an old run can never touch a new knock)', async () => {

@@ -30,4 +30,4 @@ export const until = async (pred: () => boolean, ms = 2000) => {
 };
 export const transport = (fetch: Fetch, extra: Partial<TransportOpts> = {}) =>
   new Transport({ base: 'http://mailbox', version: '0.17.0', bits: 4, fetch, ...extra });
-export const codeOf = (s: ReceiveState) => (s as { code: string }).code;
+export const codeOf = (s: ReceiveState<unknown>) => (s as { code: string }).code;

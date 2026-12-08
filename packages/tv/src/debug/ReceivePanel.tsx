@@ -36,7 +36,7 @@ export function ReceivePanel({ onExit }: { onExit: () => void }) {
     const store = await getSettingsStore();
     session.current = startReceive({
       base, store, fetch: relayFetch, solvePow: makeNativePow(native),
-      gunzip: (p) => native.gunzipText(Buffer.from(p).toString('base64'), MAX_SETUP_BYTES),
+      openDrop: (sealed, key, aad) => native.openDrop(sealed, Buffer.from(key).toString('base64'), Buffer.from(aad).toString('base64'), MAX_SETUP_BYTES),
     }, setView);
   };
   const button = (label: string, onPress: () => void, first = false) => (

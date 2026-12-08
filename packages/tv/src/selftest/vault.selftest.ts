@@ -51,9 +51,21 @@ export const setupSuite: SelfTestSuite = { name: 'setup', tests: [
     const ms = Date.now() - t0; console.log(`SETUP knock-crypto ${ms} ms`);
     if (ms > 5000) throw new Error(`too slow: ${ms} ms`);
   } },
+  // A drop near the relay's 2 MB limit (desktop sends file playlists; the TV skips them), opened natively. Sealed here
+  // in JS (slow, test only); its content isn't gzip, so the native unpack refuses it after the costly part (base64 and
+  // AES-GCM), which is what is timed. In JS this took ~27 s of the JS thread.
+  { name: 'a 2 MB drop opens natively (timed, logged)', run: async () => {
+    const key = Buffer.from(native.randomBytes(32)); const aad = Buffer.from('sbtl-drop|x');
+    const sealedB64 = seal(key, Buffer.from(native.randomBytes(2 * 1024 * 1024 - 64)), aad).toString('base64');
+    const t0 = Date.now();
+    let error = '';
+    try { await native.openDrop(sealedB64, key.toString('base64'), aad.toString('base64'), 64 * 1024 * 1024); } catch (e) { error = (e as Error).message; }
+    console.log(`SETUP drop-2mb native ${Date.now() - t0} ms (${error})`);
+    if (/tag|mac|AEAD/i.test(error)) throw new Error(`the drop didn't open: ${error}`);
+  } },
   { name: 'random bytes differ', run: async () => { assertEq(Array.from(native.randomBytes(16)).join() === Array.from(native.randomBytes(16)).join(), false, 'random'); } },
-  { name: 'capped gunzip refuses garbage', run: async () => {
-    let refused = false; try { await native.gunzipText(Buffer.from('nope').toString('base64'), 1000); } catch { refused = true; }
-    assertEq(refused, true, 'garbage refused');
+  { name: 'a drop that does not open is refused', run: async () => {
+    let refused = false; try { await native.openDrop(Buffer.from('nope'.repeat(10)).toString('base64'), Buffer.alloc(32).toString('base64'), '', 1000); } catch { refused = true; }
+    assertEq(refused, true, 'refused');
   } },
 ] };

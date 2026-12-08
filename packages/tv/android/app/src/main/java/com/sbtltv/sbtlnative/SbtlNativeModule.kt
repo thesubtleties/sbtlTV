@@ -113,7 +113,6 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   override fun solvePow(input: String, bits: Double, start: Double, id: Double, promise: Promise) = slow(Pools.work, promise, "ERR_POW") {
     try { Pow.solveParallel(input, bits.toInt(), start.toLong(), Pools.POW_THREADS, Pools.powSearch) { powCancelled.contains(id.toInt()) || life.cancelled } } finally { powCancelled.remove(id.toInt()) }
   }
-  override fun gunzipText(b64: String, maxBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_GZIP") { Gzip.text(Base64.decode(b64, Base64.NO_WRAP), maxBytes.toInt()) }
   override fun sealSecret(text: String, promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Base64.encodeToString(SecretBox.seal(Vault.key(), text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP) }
   // ERR_SECRET_LOST only when the box can never open (no key, tag mismatch, key invalidated, damaged data): the store
   // then resets. Any other failure (the keystore not ready at boot) is ERR_SECRET and the store tries again later.
@@ -124,6 +123,12 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
       if (key == null) promise.reject("ERR_SECRET_LOST", "no key")
       else promise.resolve(String(SecretBox.open(key, Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8))
     } catch (e: Throwable) { promise.reject(if (Vault.provesLoss(e)) "ERR_SECRET_LOST" else "ERR_SECRET", e.message ?: e.javaClass.simpleName, e) }
+  }
+  // The drop as the relay sent it (base64, decoded strictly: it must re-encode to the same text, as decodeB64 checks).
+  override fun openDrop(sealedB64: String, keyB64: String, aadB64: String, maxBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_DROP") {
+    val sealed = Base64.decode(sealedB64, Base64.NO_WRAP)
+    require(Base64.encodeToString(sealed, Base64.NO_WRAP) == sealedB64) { "bad base64" }
+    Drop.open(sealed, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), maxBytes.toInt())
   }
   override fun writeAtomic(path: String, text: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.writeAtomic(path, text); null }
   override fun resetSecretKey(promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Vault.reset(); null }
