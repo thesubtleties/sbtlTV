@@ -1,3 +1,4 @@
+import type { ChannelSortOrder } from '@sbtltv/core';
 import { memo, useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ProgramLane } from './ProgramLane';
 import { isProgramCurrent } from './ProgramBlock';
@@ -10,7 +11,7 @@ import type { StoredChannel, StoredProgram } from '../db';
 interface ChannelRowProps {
   channel: StoredChannel;
   index: number;
-  sortOrder: 'alphabetical' | 'number';
+  sortOrder: ChannelSortOrder;
   channelColumnWidth: number;
   // undefined while this row's programs have not been read yet; [] when the channel has no EPG
   programs: StoredProgram[] | undefined;

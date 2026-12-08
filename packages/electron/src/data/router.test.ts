@@ -13,6 +13,14 @@ test('a read request is answered from the database', () => {
   assert.deepEqual(jobs, []);
 });
 
+test('channels may be asked for in provider order; an unknown order is refused', () => {
+  const db = new DatabaseSync(':memory:'); seedFixture(db);
+  const replies: DataReply[] = [];
+  routeRendererMessage(db, { id: 1, type: 'channels', categoryId: null, sourceIds: [], sort: 'provider' }, (r) => replies.push(r), () => {});
+  routeRendererMessage(db, { id: 2, type: 'channels', categoryId: null, sourceIds: [], sort: 'random' } as never, (r) => replies.push(r), () => {});
+  assert.deepEqual(replies.map((r) => r.ok), [true, false]);
+});
+
 test('a control request is acknowledged and queued', () => {
   const db = new DatabaseSync(':memory:'); seedFixture(db);
   const replies: DataReply[] = []; const jobs: SyncJob[] = [];

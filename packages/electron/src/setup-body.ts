@@ -105,7 +105,7 @@ const SETTING_CHECKS: Record<(typeof SETUP_SETTING_KEYS)[number], Check> = {
   movieGenresEnabled: list((v) => Number.isInteger(v)),
   seriesGenresEnabled: list((v) => Number.isInteger(v)),
   rpdbBackdropsEnabled: bool,
-  channelSortOrder: oneOf('alphabetical', 'number'),
+  channelSortOrder: oneOf('alphabetical', 'number', 'provider'),
   categorySortOrder: oneOf('alphabetical', 'provider'),
   categoryBarWidth: num(0, 4000),
   channelColumnWidth: num(0, 4000),
@@ -120,13 +120,17 @@ const SETTING_CHECKS: Record<(typeof SETUP_SETTING_KEYS)[number], Check> = {
   subtitles: record,
 };
 
+/**
+ * Only the settings that travel, each with a value this version allows. Anything else is dropped (never stored), not
+ * refused: a setup from a newer version, with a setting or value this one doesn't know, still brings everything else.
+ */
 function validateSettings(raw: unknown): Partial<AppSettings> {
   if (!isObj(raw)) fail('settings');
+  const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (!SETTING_KEYS.has(k)) fail(`settings.${k}`);
-    if (v !== undefined && !SETTING_CHECKS[k as keyof typeof SETTING_CHECKS](v)) fail(`settings.${k}`);
+    if (v !== undefined && SETTING_KEYS.has(k) && SETTING_CHECKS[k as keyof typeof SETTING_CHECKS](v)) out[k] = v;
   }
-  return raw as Partial<AppSettings>;
+  return out as Partial<AppSettings>;
 }
 
 function validateList(v: unknown, what: string): unknown[] {

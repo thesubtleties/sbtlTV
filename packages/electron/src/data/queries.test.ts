@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { createSchema, reindexGuide } from './schema.js';
 import { runQuery } from './queries.js';
+import { replaceChannels } from './writes.js';
+import { parseM3U } from '@sbtltv/local-adapter';
 import type { GuideSearchResult } from '@sbtltv/core';
 
 export function seedFixture(db: DatabaseSync): void {
@@ -48,6 +50,88 @@ test('channels in a category sort by name or by number with unnumbered last', ()
   assert.deepEqual(byName[0].category_ids, ['s1_news', 's1_sports']);
   const byNum = runQuery(db, { id: 2, type: 'channels', categoryId: null, sourceIds: [], sort: 'number' }) as { stream_id: string }[];
   assert.deepEqual(byNum.map((c) => c.stream_id), ['s1_11', 's1_10', 's2_20']);
+});
+
+// An M3U without tvg-chno whose author orders channels with header rows (as reported for 0.18.0).
+const HEADER_PLAYLIST = [
+  '#EXTM3U',
+  '#EXTINF:-1 tvg-id="" group-title="USA",### ENTERTAINMENT ###', 'http://p/1',
+  '#EXTINF:-1 tvg-id="amc.us" group-title="USA",AMC', 'http://p/2',
+  '#EXTINF:-1 tvg-id="" group-title="USA",### KIDS ###', 'http://p/3',
+  '#EXTINF:-1 tvg-id="nick.us" group-title="USA",Nickelodeon', 'http://p/4',
+  '#EXTINF:-1 tvg-id="" group-title="USA",### LOCAL NETWORKS ###', 'http://p/5',
+  '#EXTINF:-1 tvg-id="abc.us" group-title="USA",ABC', 'http://p/6',
+].join('\n');
+const namesOf = (rows: unknown) => (rows as { name: string }[]).map((c) => c.name);
+
+test('provider order keeps an M3U playlist exactly as its author wrote it', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const listed = parseM3U(HEADER_PLAYLIST, 'm1');
+  replaceChannels(db, 'm1', { categories: listed.categories, channels: listed.channels });
+  const order = ['### ENTERTAINMENT ###', 'AMC', '### KIDS ###', 'Nickelodeon', '### LOCAL NETWORKS ###', 'ABC'];
+  assert.deepEqual(namesOf(runQuery(db, { id: 1, type: 'channels', categoryId: null, sourceIds: [], sort: 'provider' })), order);
+  // Same inside the category, and after a re-sync (rows are replaced, order kept)
+  replaceChannels(db, 'm1', { categories: listed.categories, channels: listed.channels });
+  const cat = listed.categories[0].category_id;
+  assert.deepEqual(namesOf(runQuery(db, { id: 2, type: 'channels', categoryId: cat, sourceIds: [], sort: 'provider' })), order);
+});
+
+test('by number, channels without a number keep provider order instead of A to Z', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const listed = parseM3U(HEADER_PLAYLIST, 'm1');
+  replaceChannels(db, 'm1', { categories: listed.categories, channels: listed.channels });
+  assert.deepEqual(namesOf(runQuery(db, { id: 1, type: 'channels', categoryId: null, sourceIds: [], sort: 'number' })),
+    ['### ENTERTAINMENT ###', 'AMC', '### KIDS ###', 'Nickelodeon', '### LOCAL NETWORKS ###', 'ABC']);
+  // A to Z is still A to Z
+  assert.deepEqual(namesOf(runQuery(db, { id: 2, type: 'channels', categoryId: null, sourceIds: [], sort: 'alphabetical' })),
+    ['### ENTERTAINMENT ###', '### KIDS ###', '### LOCAL NETWORKS ###', 'ABC', 'AMC', 'Nickelodeon']);
+});
+
+test('by number, numbered channels come first by number, then the rest in provider order', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into channels(stream_id, source_id, name, channel_num, direct_url) values
+    ('a', 's', 'Zed', null, 'u'), ('b', 's', 'Two', 2, 'u'), ('c', 's', 'Alpha', null, 'u'), ('d', 's', 'One', 1, 'u')`);
+  assert.deepEqual(namesOf(runQuery(db, { id: 1, type: 'channels', categoryId: null, sourceIds: [], sort: 'number' })), ['One', 'Two', 'Zed', 'Alpha']);
+  assert.deepEqual(namesOf(runQuery(db, { id: 2, type: 'channels', categoryId: null, sourceIds: [], sort: 'provider' })), ['Zed', 'Two', 'Alpha', 'One']);
+});
+
+// Two sources, each listing channels in its own order; a re-sync of one must not move it within the full list.
+function twoSources(db: DatabaseSync, syncs: ('a' | 'b')[]) {
+  const lists = {
+    a: { categories: [{ category_id: 'a_c', category_name: 'A', source_id: 'a' }], channels: [
+      { stream_id: 'a_2', name: 'A Second', channel_num: undefined, direct_url: 'u', source_id: 'a', category_ids: ['a_c'] },
+      { stream_id: 'a_1', name: 'A First', channel_num: undefined, direct_url: 'u', source_id: 'a', category_ids: ['a_c'] }] },
+    b: { categories: [{ category_id: 'b_c', category_name: 'B', source_id: 'b' }], channels: [
+      { stream_id: 'b_2', name: 'B Second', channel_num: undefined, direct_url: 'u', source_id: 'b', category_ids: ['b_c'] },
+      { stream_id: 'b_1', name: 'B First', channel_num: undefined, direct_url: 'u', source_id: 'b', category_ids: ['b_c'] }] },
+  };
+  for (const s of syncs) replaceChannels(db, s, lists[s] as never);
+}
+
+test('provider order across sources follows the live source priority, whichever synced last', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  twoSources(db, ['a', 'b', 'a']);   // a re-synced last
+  const q = (sourceOrder?: string[]) => namesOf(runQuery(db, { id: 1, type: 'channels', categoryId: null, sourceIds: [], sort: 'provider', ...(sourceOrder && { sourceOrder }) }));
+  assert.deepEqual(q(['a', 'b']), ['A Second', 'A First', 'B Second', 'B First']);
+  assert.deepEqual(q(['b', 'a']), ['B Second', 'B First', 'A Second', 'A First']);
+  // Without a priority (or for a source it doesn't list) the blocks still don't move with sync order
+  assert.deepEqual(q(), ['A Second', 'A First', 'B Second', 'B First']);
+  assert.deepEqual(q(['b']), ['B Second', 'B First', 'A Second', 'A First']);
+});
+
+test('by number, channels sharing a number keep the A to Z tie-break (as before), whatever synced last', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  db.exec(`insert into channels(stream_id, source_id, name, channel_num, direct_url) values
+    ('b_1', 'b', 'Zulu One', 1, 'u'), ('a_1', 'a', 'Alpha One', 1, 'u'), ('a_x', 'a', 'Unnumbered', null, 'u')`);
+  assert.deepEqual(namesOf(runQuery(db, { id: 1, type: 'channels', categoryId: null, sourceIds: [], sort: 'number' })), ['Alpha One', 'Zulu One', 'Unnumbered']);
+});
+
+test('a playlist rebuilt for Send or Export keeps the provider order inside each group', () => {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  const listed = parseM3U(HEADER_PLAYLIST, 'm1');
+  replaceChannels(db, 'm1', { categories: listed.categories, channels: listed.channels });
+  assert.deepEqual(namesOf(runQuery(db, { id: 1, type: 'playlistRows', sourceId: 'm1' })),
+    ['### ENTERTAINMENT ###', 'AMC', '### KIDS ###', 'Nickelodeon', '### LOCAL NETWORKS ###', 'ABC']);
 });
 
 test('programsInRange joins through links and applies the lookback and overlap rules', () => {
@@ -141,9 +225,10 @@ test('sourceIds filters every table that carries a source', () => {
 test('playlistRows lists a source as one row per channel and group, for rebuilding a playlist', () => {
   const db = new DatabaseSync(':memory:'); seedFixture(db);
   const rows = runQuery(db, { id: 1, type: 'playlistRows', sourceId: 's1' }) as { name: string; group_name: string | null; direct_url: string; epg_channel_id: string | null }[];
-  assert.deepEqual(rows.map((r) => [r.group_name, r.name]), [['News', 'ABC'], ['News', 'CBS'], ['Sports', 'ABC']]);
-  assert.equal(rows[0].direct_url, 'http://x/11');
-  assert.equal(rows[0].epg_channel_id, 'abc.us');
+  // In the order the source lists them (CBS was listed first), groups by their position
+  assert.deepEqual(rows.map((r) => [r.group_name, r.name]), [['News', 'CBS'], ['News', 'ABC'], ['Sports', 'ABC']]);
+  assert.equal(rows[0].direct_url, 'http://x/10');
+  assert.equal(rows[0].epg_channel_id, 'cbs.us');
   db.exec(`insert into channels(stream_id, source_id, name, direct_url) values ('s1_99', 's1', 'Loose', 'http://x/99')`);
   const withLoose = runQuery(db, { id: 2, type: 'playlistRows', sourceId: 's1' }) as { name: string; group_name: string | null }[];
   assert.deepEqual([withLoose.at(-1)?.name, withLoose.at(-1)?.group_name], ['Loose', null]);
