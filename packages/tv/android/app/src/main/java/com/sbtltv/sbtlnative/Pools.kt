@@ -13,6 +13,8 @@ object Pools {
   const val IO_THREADS = 3
   val net: ExecutorService = named("net", NET_THREADS)
   val io: ExecutorService = named("io", IO_THREADS)
+  /** The relay's proof-of-work: can run minutes when the relay is busy, so never on io. One knock at a time. */
+  val work: ExecutorService = named("work", 1)
   private fun named(kind: String, n: Int): ExecutorService {
     val c = AtomicInteger(1)
     return Executors.newFixedThreadPool(n) { r -> Thread(r, "sbtl-native-$kind-${c.getAndIncrement()}").apply { isDaemon = true } }
