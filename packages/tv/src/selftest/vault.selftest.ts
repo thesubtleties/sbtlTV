@@ -39,8 +39,9 @@ export const setupSuite: SelfTestSuite = { name: 'setup', tests: [
   { name: 'cancelPow stops a search', run: async () => {
     const p = native.solvePow('sbtl-pow2|x|', 60, 0, 9002);
     setTimeout(() => native.cancelPow(9002), 200);
-    let stopped = false; try { await p; } catch { stopped = true; }
-    assertEq(stopped, true, 'stopped');
+    // Bounded: a cancel that doesn't work fails here instead of hanging the self-test
+    const outcome = await Promise.race([p.then(() => 'found', (e: Error) => `rejected: ${e.message}`), new Promise<string>((r) => setTimeout(() => r('still running'), 3000))]);
+    assertEq(outcome, 'rejected: stopped', 'stopped');
   } },
   // Owner (2026-12-07): ~2.5 s is accepted with a natively-driven spinner; this guards against it getting much worse.
   { name: 'knock crypto through the shim (X25519, HKDF, AES-GCM) under 5 s', run: async () => {

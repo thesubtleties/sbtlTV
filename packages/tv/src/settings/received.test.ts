@@ -38,6 +38,16 @@ describe('a received setup', () => {
     expect(s.sources()[0].url).toBe('http://other.example');
   });
 
+  it('after a crash left the login of another server, the same address sent without a password needs it', async () => {
+    const files = mem();
+    await files.writeAtomic('/d/tv-settings.json', JSON.stringify({ version: 1, sources: [{ id: 'a1', name: 'Home', type: 'xtream', enabled: true, server: 'http://tv.example:8080' }], settings: {} }));
+    await files.writeAtomic('/d/secrets.bin', JSON.stringify({ sources: { a1: { server: 'http://other.example', username: 'u', password: 'pOther' } }, apiKeys: {} }));
+    const s = await openSettingsStore({ files, vault, dir: '/d', newId: () => 'n1' });
+    const p = await applyReceived(s, body({ sources: [{ ...home, password: undefined }] }));
+    expect(p.sources[0].login).toBe('needs-password');
+    expect(s.sources()[0].password).toBeUndefined();
+  });
+
   it('skips file playlists and leaves what was not sent', async () => {
     const s = await store();
     await s.addSource({ id: 'keep', name: 'Mine', type: 'm3u', url: 'http://m.example/x' }); await s.setApiKey('tmdb', 'mine');

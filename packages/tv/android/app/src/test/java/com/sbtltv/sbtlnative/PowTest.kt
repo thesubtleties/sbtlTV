@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+// Stop tests have timeouts: a broken stop must fail CI, not hang it.
 class PowTest {
   // Vectors computed with Node (packages/mailbox/src/protocol/pow.ts rules): first nonce from 0 with >= bits leading zero bits.
   private val input = "sbtl-pow2|1.0.0|ch|/v1/knock|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855|"
@@ -41,12 +42,12 @@ class PowTest {
     } finally { pool.shutdownNow() }
   }
 
-  @Test(expected = CancellationException::class) fun parallelStopsWhenCancelled() {
+  @Test(expected = CancellationException::class, timeout = 10_000) fun parallelStopsWhenCancelled() {
     val pool = Executors.newFixedThreadPool(3)
     try { Pow.solveParallel(input, 64, 0, 3, pool) { true } } finally { pool.shutdownNow() }
   }
 
-  @Test(expected = CancellationException::class) fun solveStopsWhenCancelled() { Pow.solve(input, 64, 0) { true } }
+  @Test(expected = CancellationException::class, timeout = 10_000) fun solveStopsWhenCancelled() { Pow.solve(input, 64, 0) { true } }
 
   // The pool's threads are free again once every search part has ended: probes submitted after run promptly.
   // Each probe waits until all three are running at once, so they only finish when all three threads are free.
@@ -56,7 +57,7 @@ class PowTest {
     return try { probes.all { it.get(3, TimeUnit.SECONDS) } } catch (e: Exception) { false }
   }
 
-  @Test fun aCancelMidSearchFreesEveryThread() {
+  @Test(timeout = 10_000) fun aCancelMidSearchFreesEveryThread() {
     val pool = Executors.newFixedThreadPool(3); val runner = Executors.newSingleThreadExecutor()
     try {
       val stop = AtomicBoolean(false)
@@ -68,7 +69,7 @@ class PowTest {
     } finally { pool.shutdownNow(); runner.shutdownNow() }
   }
 
-  @Test fun onePartFailingStopsTheOthers() {
+  @Test(timeout = 10_000) fun onePartFailingStopsTheOthers() {
     val pool = Executors.newFixedThreadPool(3)
     try {
       val calls = AtomicInteger(0)
