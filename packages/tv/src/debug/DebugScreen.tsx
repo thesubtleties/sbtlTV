@@ -4,6 +4,7 @@ import { runSelfTests } from '../selftest/runner';
 import { dbSuite } from '../selftest/db.selftest';
 import { filesSuite } from '../selftest/files.selftest';
 import { netSuite } from '../selftest/net.selftest';
+import { setupSuite } from '../selftest/vault.selftest';
 import { ensureInit, runSearchProfile, runStickTest } from './run';
 import { sendToTestComputer } from './handoff';
 import { LibraryScreen, type LibraryReport } from '../library/LibraryScreen';
@@ -27,7 +28,7 @@ export function DebugScreen() {
   useEffect(() => { if (library) return; const tick = () => { setFrame((f) => (f + 1) % 1000); raf.current = requestAnimationFrame(tick); }; raf.current = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf.current); }, [library]);
   const selfTest = async () => {
     setBusy(true); setStatus('self-test...');
-    const r = await runSelfTests([dbSuite, filesSuite, netSuite]);
+    const r = await runSelfTests([dbSuite, filesSuite, netSuite, setupSuite]);
     const failed = r.filter((x) => !x.ok);
     setSelfTestOk(failed.length === 0); setBusy(false);
     setStatus(failed.length ? `self-test FAILED: ${failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ')}` : `self-test passed (${r.length})`);
