@@ -7,8 +7,10 @@ function memFiles() {
   return { m, files, writes };
 }
 // A stand-in for the Keystore box: anything not sealed by it doesn't open.
+// Like the native box: a box it can't open is lost (code ERR_SECRET_LOST); `busy` makes the next open fail for another reason.
 function fakeVault() {
-  const v = { resets: 0, seal: async (t: string) => `S:${t}`, open: async (s: string) => { if (!s.startsWith('S:')) throw new Error('ERR_SECRET'); return s.slice(2); }, reset: async () => { v.resets++; } };
+  const v = { resets: 0, busy: false, seal: async (t: string) => `S:${t}`, reset: async () => { v.resets++; },
+    open: async (s: string) => { if (v.busy) { v.busy = false; throw new Error('keystore not ready'); } if (!s.startsWith('S:')) throw Object.assign(new Error('lost'), { code: 'ERR_SECRET_LOST' }); return s.slice(2); } };
   return v;
 }
 let n = 0; const newId = () => `id${++n}`;
@@ -57,6 +59,17 @@ describe('settings store', () => {
     expect(again.sources().map((x) => x.type)).toEqual(['xtream']);
     expect(again.sources()[0].password).toBeUndefined();
     expect(f.m.get('/d/secrets.bin')!.startsWith('S:')).toBe(true);   // a fresh box under the new key
+  });
+
+  it('a Keystore error that is not a lost key keeps everything: the open fails and works on the next try', async () => {
+    const f = memFiles(); const { s } = await open(f); await s.addSource(xtream); await s.setApiKey('tmdb', 'k');
+    const box = f.m.get('/d/secrets.bin');
+    const vault = fakeVault(); vault.busy = true;
+    await expect(openSettingsStore({ files: f.files, vault, dir: '/d', newId })).rejects.toThrow('keystore not ready');
+    expect(vault.resets).toBe(0);
+    expect(f.m.get('/d/secrets.bin')).toBe(box);
+    const again = await openSettingsStore({ files: f.files, vault, dir: '/d', newId });
+    expect([again.secretsLost, again.apiKey('tmdb'), again.sources()[0].password]).toEqual([false, 'k', 'p']);
   });
 
   it('orphan secrets are pruned on open', async () => {

@@ -50,7 +50,6 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   override fun remove(path: String): Boolean { FileOps.remove(path); return true }
   override fun mkdirs(path: String): Boolean { FileOps.mkdirs(path); return true }
   override fun writeText(path: String, text: String): Boolean { FileOps.writeText(path, text); return true }
-  override fun writeTextDurable(path: String, text: String): Boolean { FileOps.writeTextDurable(path, text); return true }
   override fun readHead(path: String, bytes: Double): String = Base64.encodeToString(FileOps.readHead(path, bytes.toInt()), Base64.NO_WRAP)
   override fun uuid(): String = UUID.randomUUID().toString()
   // The same reading as the sampler (smaps_rollup, Pss + SwapPss), so a single read and a stage peak compare.
@@ -116,7 +115,17 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   }
   override fun gunzipText(b64: String, maxBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_GZIP") { Gzip.text(Base64.decode(b64, Base64.NO_WRAP), maxBytes.toInt()) }
   override fun sealSecret(text: String, promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Base64.encodeToString(SecretBox.seal(Vault.key(), text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP) }
-  override fun openSecret(sealed: String, promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { String(SecretBox.open(Vault.key(), Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8) }
+  // ERR_SECRET_LOST only when the box can never open (no key, tag mismatch, key invalidated, damaged data): the store
+  // then resets. Any other failure (the keystore not ready at boot) is ERR_SECRET and the store tries again later.
+  override fun openSecret(sealed: String, promise: Promise) = Pools.io.execute {
+    try {
+      life.check()
+      val key = Vault.existingKey()
+      if (key == null) promise.reject("ERR_SECRET_LOST", "no key")
+      else promise.resolve(String(SecretBox.open(key, Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8))
+    } catch (e: Throwable) { promise.reject(if (Vault.provesLoss(e)) "ERR_SECRET_LOST" else "ERR_SECRET", e.message ?: e.javaClass.simpleName, e) }
+  }
+  override fun writeAtomic(path: String, text: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.writeAtomic(path, text); null }
   override fun resetSecretKey(promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Vault.reset(); null }
 
   // Runs on one of the module's pools (net for network waits, io for file work); the size cap keeps its own code everywhere (TS adapters turn it into today's text).

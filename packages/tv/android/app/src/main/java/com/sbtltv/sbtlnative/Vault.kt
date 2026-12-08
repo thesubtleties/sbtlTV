@@ -22,6 +22,13 @@ object Vault {
     return g.generateKey()
   }
 
+  /** The key if there is one (opening never makes a new one: no key means what was sealed is lost). */
+  @Synchronized fun existingKey(): SecretKey? = store().getKey(ALIAS, null) as? SecretKey
+
+  /** Errors that prove a box can't be opened again (anything else, like the keystore not being ready, might pass). */
+  fun provesLoss(e: Throwable): Boolean = e is javax.crypto.AEADBadTagException || e is java.security.UnrecoverableKeyException ||
+    e is android.security.keystore.KeyPermanentlyInvalidatedException || e is IllegalArgumentException
+
   /** Forgets the key (what is sealed with it can't be opened again); the next key() makes a new one. */
   @Synchronized fun reset() { store().deleteEntry(ALIAS) }
 }

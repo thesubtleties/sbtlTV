@@ -42,11 +42,11 @@ class FileOpsTest {
     assertEquals(names.sorted(), FileOps.list(d.path))
   }
 
-  @Test fun durableWriteWritesAndReplacesWholeText() {
+  @Test fun atomicWriteReplacesTheFileAndLeavesNoTemp() {
     val d = dir(); val p = File(d, "s.json").path
-    FileOps.writeTextDurable(p, "first é")
-    assertEquals("first é", File(p).readText())
-    FileOps.writeTextDurable(p, "2")
-    assertEquals("2", File(p).readText())
+    FileOps.writeAtomic(p, "one é")
+    FileOps.writeAtomic(p, "two")
+    assertEquals("two", File(p).readText())
+    assertEquals(listOf("s.json"), d.list()!!.toList())
   }
 }

@@ -12,7 +12,8 @@ export interface Secrets { sources: Record<string, SourceSecrets>; apiKeys: Part
 export interface SourceInput { id?: string; name: string; type: 'xtream' | 'm3u' | 'epg'; url: string; username?: string; password?: string; epg_url?: string; auto_load_epg?: boolean; enabled?: boolean }
 export type SourceChange = Partial<Omit<SourceInput, 'id' | 'type'>>;
 export interface StoreFiles { read(path: string): Promise<string | null>; writeAtomic(path: string, text: string): Promise<void> }
-/** Seals text so only this device opens it (the Keystore box on the TV). */
+/** Seals text so only this device opens it (the Keystore box on the TV). `open` rejects with code ERR_SECRET_LOST
+ *  only when the box can never open again; any other rejection may pass on a later try. */
 export interface Vault { seal(text: string): Promise<string>; open(sealed: string): Promise<string>; reset(): Promise<void> }
 export interface SourceSummary { id: string; name: string; type: TvSource['type']; enabled: boolean; server: string | null; hasLogin: boolean }
 export interface StoreSnapshot { sources: TvSource[]; secrets: Secrets; settings: TvSettingValues }

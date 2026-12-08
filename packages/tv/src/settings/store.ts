@@ -8,6 +8,9 @@ import type { ApiKeyKind, Secrets, SettingsStore, SourceChange, SourceInput, Sou
 
 export type * from './types';
 
+/** The vault's code for a box that can never open again (no key, failed tag, damaged data). */
+export const LOST = 'ERR_SECRET_LOST';
+
 export class AddressNeedsPassword extends Error { constructor() { super('a new server address needs the password again'); } }
 
 const ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -43,7 +46,13 @@ export async function openSettingsStore(deps: { files: StoreFiles; vault: Vault;
   // An empty file is a damaged one (a write cut short), never "no secrets"
   if (sealed !== null) {
     try { cur.secrets = { ...empty(), ...(JSON.parse(await deps.vault.open(sealed)) as Partial<Secrets>) }; }
-    catch { secretsLost = true; cur.secrets = empty(); await deps.vault.reset(); }
+    catch (e) {
+      // Reset only on proven loss (the vault says so, or the file is damaged); anything else fails this open, and the
+      // next open tries again with everything still in place
+      const lost = sealed === '' || e instanceof SyntaxError || (e as { code?: unknown }).code === LOST;
+      if (!lost) throw e;
+      secretsLost = true; cur.secrets = empty(); await deps.vault.reset();
+    }
   }
   const ids = new Set(cur.sources.map((s) => s.id));
   for (const id of Object.keys(cur.secrets.sources)) if (!ids.has(id)) delete cur.secrets.sources[id];
