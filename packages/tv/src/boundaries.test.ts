@@ -2,7 +2,8 @@
 // - raw op-sqlite stays inside the adapter (its async calls post to whichever runtime installed it last, so only the
 //   sync-only Db interface may leave src/platform);
 // - the native network calls are made only behind the LAN guard (net.ts, the worker fetch) and in their wrapper;
-// - nothing on the data side imports Expo (workers must never load it).
+// - nothing on the data side imports Expo (workers must never load it);
+// - noble stays inside the node:crypto shim, and the relay is imported file by file (never an index or Sync).
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -24,6 +25,12 @@ describe('source boundaries', () => {
   });
   it('native network calls only behind the LAN guard (and in their wrapper)', () => {
     expect(where(/\b(native|n|SbtlNative)\.fetch(Text|ToFile)\(/)).toEqual(['native/wrap.ts', 'platform/net.ts', 'worker/globals.ts']);
+  });
+  it('noble crypto only inside the node:crypto shim', () => {
+    expect(where(/from '@noble\//)).toEqual(['shims/node-crypto-core.ts']);
+  });
+  it('the TV imports single relay files, never an index or Sync (they pull in node:zlib)', () => {
+    expect(where(/from '@sbtltv\/mailbox(\/(protocol|client)(\/(index|sync[\w-]*))?)?'/)).toEqual([]);
   });
   // Follows runtime imports (import/export ... from, require, import(), either quote; `import type` / `export type`
   // skipped) from an entry through every file it reaches.

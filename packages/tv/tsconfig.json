@@ -21,6 +21,12 @@
       ],
       "@sbtltv/local-adapter": [
         "../local-adapter/src/index.ts"
+      ],
+      "@sbtltv/mailbox/eff-wordlist": [
+        "../mailbox/src/protocol/eff-wordlist.ts"
+      ],
+      "@sbtltv/mailbox/*": [
+        "../mailbox/src/*"
       ]
     }
   }

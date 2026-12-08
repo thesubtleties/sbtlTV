@@ -6,12 +6,16 @@
     "android": "react-native run-android",
     "lint": "eslint .",
     "start": "react-native start",
-    "test": "vitest run",
+    "test": "vitest run && vitest run -c vitest.shim.config.ts",
     "patch": "patch-package --error-on-fail --error-on-warn"
   },
   "dependencies": {
     "@ammarahmed/react-native-workers": "1.0.0-alpha.5",
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
     "@op-engineering/op-sqlite": "19.0.5",
+    "buffer": "6.0.3",
     "expo": "58.1.0",
     "expo-asset": "~58.0.21",
     "react": "19.3.0",
