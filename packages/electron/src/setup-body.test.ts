@@ -90,6 +90,7 @@ test('settings values are typed and bounded, so a bad file cannot break the app 
     { appearance: 'dark' }, { subtitles: [1] },
   ];
   for (const settings of bad) assert.throws(() => validateSetupBody({ ...good(), settings }), /invalid/, JSON.stringify(settings));
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { channelSortOrder: 'provider' } }).settings, { channelSortOrder: 'provider' });
   const ok = { liveSourceOrder: ['a1'], movieGenresEnabled: [28, 12], channelSortOrder: 'number', categorySortOrder: 'provider', theme: 'light',
     categoryBarWidth: 180, guideOpacity: 0.8, epgRefreshHours: 0, vodRefreshHours: 48, guideMorphEnabled: false, appearance: { palette: 'sbtl' }, subtitles: { size: 1 } };
   assert.deepEqual(validateSetupBody({ ...good(), settings: ok }).settings, ok);

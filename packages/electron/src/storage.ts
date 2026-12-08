@@ -50,7 +50,7 @@ export interface AppSettings {
   syncMissingChannels?: 'hide' | 'gray';  // Synced favorite channels this computer doesn't have (machine setting)
   allowLanSources?: boolean;       // Allow requests to LAN IPs (SSRF protection bypass)
   debugLoggingEnabled?: boolean;   // Write verbose logs to file for debugging
-  channelSortOrder?: 'alphabetical' | 'number';  // Channel list ordering (default: alphabetical)
+  channelSortOrder?: 'alphabetical' | 'number' | 'provider';  // Channel list ordering (default: alphabetical)
   categorySortOrder?: 'alphabetical' | 'provider';  // Live category strip ordering (default: alphabetical)
   autoUpdateEnabled?: boolean;  // Auto-check for updates on launch (default true)
   betaUpdates?: boolean;        // Offer beta (pre-release) updates too (default false)
@@ -96,7 +96,7 @@ interface StoredSettings {
   syncMissingChannels?: 'hide' | 'gray';
   allowLanSources?: boolean;        // Allow requests to LAN IPs
   debugLoggingEnabled?: boolean;    // Write verbose logs to file
-  channelSortOrder?: 'alphabetical' | 'number';  // Channel list ordering
+  channelSortOrder?: 'alphabetical' | 'number' | 'provider';  // Channel list ordering
   categorySortOrder?: 'alphabetical' | 'provider';  // Live category strip ordering
   autoUpdateEnabled?: boolean;  // Auto-check for updates on launch
   betaUpdates?: boolean;        // Offer beta (pre-release) updates too

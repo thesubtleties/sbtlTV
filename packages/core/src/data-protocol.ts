@@ -39,12 +39,14 @@ export interface EpisodeRow extends Episode { series_id: string }
 export interface VodCategoryRow { category_id: string; source_id: string; name: string; type: 'movie' | 'series' }
 
 /** One channel in one group, as a playlist line (setup export of a file-based M3U). */
+/** How the guide orders channels: A to Z, by the provider's numbers (unnumbered after, in provider order), or as the provider lists them. */
+export type ChannelSortOrder = 'alphabetical' | 'number' | 'provider';
 export interface PlaylistRow { name: string; stream_icon: string | null; epg_channel_id: string | null; channel_num: number | null; direct_url: string; group_name: string | null }
 
 // ---- Requests (renderer -> data process) ----
 export type DataRequest =
   | { id: number; type: 'categories'; sourceIds: string[] }                       // [] = all
-  | { id: number; type: 'channels'; categoryId: string | null; sourceIds: string[]; sort: 'alphabetical' | 'number' }
+  | { id: number; type: 'channels'; categoryId: string | null; sourceIds: string[]; sort: ChannelSortOrder }
   | { id: number; type: 'channelsByIds'; streamIds: string[] }
   | { id: number; type: 'channelsByGuideIds'; guideIds: string[]; sourceIds: string[] }   // synced favorites; [] = all sources
   | { id: number; type: 'favoriteGuides'; streamIds: string[] }   // each channel's guide id for a synced favorite

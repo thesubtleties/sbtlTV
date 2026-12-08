@@ -105,7 +105,7 @@ const SETTING_CHECKS: Record<(typeof SETUP_SETTING_KEYS)[number], Check> = {
   movieGenresEnabled: list((v) => Number.isInteger(v)),
   seriesGenresEnabled: list((v) => Number.isInteger(v)),
   rpdbBackdropsEnabled: bool,
-  channelSortOrder: oneOf('alphabetical', 'number'),
+  channelSortOrder: oneOf('alphabetical', 'number', 'provider'),
   categorySortOrder: oneOf('alphabetical', 'provider'),
   categoryBarWidth: num(0, 4000),
   channelColumnWidth: num(0, 4000),

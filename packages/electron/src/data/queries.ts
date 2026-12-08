@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync, SQLInputValue } from 'node:sqlite';
-import { GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, matchesChannelName, sortChannels, type DataRequest, type GuideSearchResult, type GuideSearchRow } from '@sbtltv/core';
+import { GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, matchesChannelName, sortChannels, type ChannelSortOrder, type DataRequest, type GuideSearchResult, type GuideSearchRow } from '@sbtltv/core';
 
 // Every request compiles to a fixed statement. Lists travel as JSON text and
 // are expanded with json_each, so a 10-id and a 10,000-id request are the
@@ -34,10 +34,12 @@ const MOVIE_COLS = `stream_id, source_id, name, title, year, stream_icon, direct
 const SERIES_COLS = `series_id, source_id, name, title, year, cover, plot, "cast", genre, release_date, rating, tmdb_id, imdb_id, added, backdrop_path, popularity, match_attempted`;
 const LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
-function channelSort(sort: 'alphabetical' | 'number'): string {
-  return sort === 'number'
-    ? `order by channel_num is null, channel_num, name collate nocase`
-    : `order by name collate nocase`;
+// rowid is the provider's order: a sync deletes a source's channels and inserts them in the order the provider lists
+// them (an M3U playlist top to bottom). Channels without a number (most M3U, no tvg-chno) keep that order by number too.
+function channelSort(sort: ChannelSortOrder): string {
+  if (sort === 'number') return `order by channel_num is null, channel_num, rowid`;
+  if (sort === 'provider') return `order by rowid`;
+  return `order by name collate nocase`;
 }
 
 type ChannelWire = { stream_id: string; tv_archive: number; is_adult: number };
