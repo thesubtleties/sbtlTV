@@ -111,7 +111,7 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   override fun randomBytes(n: Double): String = ByteArray(n.toInt()).also { random.nextBytes(it) }.let { Base64.encodeToString(it, Base64.NO_WRAP) }
   override fun cancelPow(id: Double): Boolean { powCancelled.add(id.toInt()); return true }
   override fun solvePow(input: String, bits: Double, start: Double, id: Double, promise: Promise) = slow(Pools.work, promise, "ERR_POW") {
-    try { Pow.solve(input, bits.toInt(), start.toLong()) { powCancelled.contains(id.toInt()) || life.cancelled } } finally { powCancelled.remove(id.toInt()) }
+    try { Pow.solveParallel(input, bits.toInt(), start.toLong(), Pools.POW_THREADS, Pools.powSearch) { powCancelled.contains(id.toInt()) || life.cancelled } } finally { powCancelled.remove(id.toInt()) }
   }
   override fun gunzipText(b64: String, maxBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_GZIP") { Gzip.text(Base64.decode(b64, Base64.NO_WRAP), maxBytes.toInt()) }
   override fun sealSecret(text: String, promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Base64.encodeToString(SecretBox.seal(Vault.key(), text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP) }
