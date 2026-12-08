@@ -25,7 +25,7 @@ export function ReceivePanel({ onExit }: { onExit: () => void }) {
   const [note, setNote] = useState('');
   const session = useRef<ReceiveSession | null>(null);
   useEffect(() => () => { void session.current?.cancel(); }, []);
-  useEffect(() => { void getSettingsStore().then((s) => setNote(s.secretsLost ? 'Saved logins could not be opened (key reset): enter them again.' : `${s.summaries().length} sources saved`)).catch((e: Error) => setNote(`store: ${e.message}`)); }, [view]);
+  useEffect(() => { void getSettingsStore().then((s) => setNote(`${s.secretsLost ? 'Saved logins could not be opened (key reset): enter them again. ' : ''}${s.summaries().length} sources; API keys: ${(['tmdb', 'posterDb', 'subdl'] as const).filter((k) => s.apiKey(k)).join(', ') || 'none'}; settings: ${JSON.stringify(s.settings())}`)).catch((e: Error) => setNote(`store: ${e.message}`)); }, [view]);
 
   const start = async (base: string) => {
     await session.current?.cancel();
