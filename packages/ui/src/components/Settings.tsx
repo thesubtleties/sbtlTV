@@ -1,3 +1,4 @@
+import type { ChannelSortOrder } from '@sbtltv/core';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { Source } from '../types/electron';
 import { useUIStore, useSettingsLoaded } from '../stores/uiStore';
@@ -94,7 +95,7 @@ export function Settings({ onClose, initialTab, initialReceive, initialAdd, onSh
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(true);
 
   // Channel display state
-  const [channelSortOrder, setChannelSortOrder] = useState<'alphabetical' | 'number'>('alphabetical');
+  const [channelSortOrder, setChannelSortOrder] = useState<ChannelSortOrder>('alphabetical');
   const [categorySortOrder, setCategorySortOrder] = useState<'alphabetical' | 'provider'>('alphabetical');
 
   // Guide appearance state
