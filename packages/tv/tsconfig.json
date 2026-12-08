@@ -6,7 +6,8 @@
   ],
   "exclude": [
     "node_modules",
-    "android"
+    "android",
+    "**/*.relaytest.ts"
   ],
   "compilerOptions": {
     "paths": {

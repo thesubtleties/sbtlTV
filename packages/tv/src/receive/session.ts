@@ -1,0 +1,59 @@
+// Receiving a desktop "Send a setup" (spec 2026-12-06 section 6): code, three words, preview, accept. Nothing is stored
+// before accept, and the giver hears "received" only for a valid setup (the shared validator). One Receiver per session.
+import { validateSetupBody, type SetupBody } from '@sbtltv/core';
+import { Receiver, type ReceiveState } from '@sbtltv/mailbox/client/receive';
+import { Transport, type Fetch, type PowSolver } from '@sbtltv/mailbox/client/transport';
+import { EFF_WORDS } from '@sbtltv/mailbox/eff-wordlist';
+import { TV_VERSION } from '../app-version';
+import { applyReceived, planReceived, previewLines } from '../settings/received';
+import type { SettingsStore } from '../settings/types';
+
+export const LIVE_RELAY = 'https://relay.sbtltv.com';
+/** Debug: a relay on the test computer, reached through `adb reverse tcp:8787 tcp:8787`. */
+export const LOCAL_RELAY = 'http://127.0.0.1:8787';
+/** As desktop's MAX_RECEIVED_BYTES: what a received setup may unpack to. */
+export const MAX_SETUP_BYTES = 64 * 1024 * 1024;
+
+export type SessionView =
+  | { step: 'starting' } | { step: 'code'; code: string } | { step: 'words'; words: [string, string, string] }
+  | { step: 'preview'; lines: string[] } | { step: 'applied' } | { step: 'failed'; reason: string };
+export interface ReceiveDeps {
+  base: string; store: SettingsStore; fetch: Fetch;
+  /** The proof-of-work search (native on the TV); the shared JS one when not given. */
+  solvePow?: PowSolver;
+  gunzip: (payload: Uint8Array) => Promise<string>;
+  pollMs?: number;
+}
+export interface ReceiveSession { confirmWords(): void; accept(): Promise<void>; cancel(): Promise<void> }
+
+async function decode(gunzip: ReceiveDeps['gunzip'], payload: Uint8Array): Promise<SetupBody | null> {
+  try {
+    const v: unknown = JSON.parse(await gunzip(payload));
+    // A Sync join comes the same way; the TV has no Sync yet (PR C), so it can't be read here
+    if (v && typeof v === 'object' && (v as Record<string, unknown>).sbtlSync === 1) return null;
+    return validateSetupBody(v);
+  } catch { return null; }
+}
+
+export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void): ReceiveSession {
+  let body: SetupBody | null = null;
+  const transport = new Transport({ base: deps.base, version: TV_VERSION, app: 'tv', fetch: deps.fetch, ...(deps.solvePow && { solvePow: deps.solvePow }) });
+  const r = new Receiver(transport, EFF_WORDS, (s: ReceiveState) => {
+    if (s.step === 'starting') onView({ step: 'starting' });
+    else if (s.step === 'code') onView({ step: 'code', code: `${s.code.slice(0, 4)}-${s.code.slice(4)}` });
+    else if (s.step === 'words') onView({ step: 'words', words: s.words });
+    else if (s.step === 'failed') { body = null; onView({ step: 'failed', reason: s.reason }); }
+    else if (s.step === 'received' && body) onView({ step: 'preview', lines: previewLines(planReceived(body, deps.store.snapshot())) });
+  }, { pollMs: deps.pollMs, accept: async (payload) => (body = await decode(deps.gunzip, payload)) !== null });
+  void r.start();
+  return {
+    confirmWords: () => r.confirmWords(),
+    async accept() {
+      if (!body) return;
+      const b = body; body = null;
+      await applyReceived(deps.store, b);
+      onView({ step: 'applied' });
+    },
+    async cancel() { body = null; await r.cancel(); },
+  };
+}

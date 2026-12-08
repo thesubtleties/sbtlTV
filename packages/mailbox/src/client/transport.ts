@@ -4,7 +4,9 @@ import { CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, POW_BITS_HEADER, POW_
 import { APP_HEADER, VERSION_HEADER, type AppKind } from '../protocol/version.js';
 import { MAX_DROP_BYTES, type ErrorCode } from '../protocol/messages.js';
 
-export type Fetch = (req: Request) => Promise<Response>;
+// Typed from the constructors, so the request built here and the reply read here are the same kind in every app
+// (React Native's types and Node's both declare these globals in the TV's typecheck).
+export type Fetch = (req: InstanceType<typeof Request>) => Promise<InstanceType<typeof Response>>;
 export interface TransportOpts {
   base: string; version: string; fetch: Fetch; now?: () => number;
   /** A sync group's access token, sent as Authorization: Bearer on every request */

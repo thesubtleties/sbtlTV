@@ -1,0 +1,78 @@
+// The TV's receive session against the real relay app and the real desktop Sender (Node's crypto on both sides here;
+// the TV shim's parity with Node is src/shims/node-crypto.shimtest.ts).
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { createApp } from '@sbtltv/mailbox/server/app';
+import { Sender, type SendState } from '@sbtltv/mailbox/client/send';
+import { Transport } from '@sbtltv/mailbox/client/transport';
+import { EFF_WORDS } from '@sbtltv/mailbox/eff-wordlist';
+import { openSettingsStore, type StoreFiles } from '../settings/store';
+import { startReceive, type SessionView } from './session';
+
+const mem = (): StoreFiles => { const m = new Map<string, string>(); return { read: async (p) => m.get(p) ?? null, writeAtomic: async (p, t) => { m.set(p, t); } }; };
+const until = async (f: () => boolean, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 5)); } };
+const unzip = async (p: Uint8Array) => gunzipSync(p, { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
+
+async function rig(payload: Buffer) {
+  const { app } = createApp({ powBits: 2, minVersion: '0.17.0', minTvVersion: '1.0.0' });
+  const fetch = (r: Request) => Promise.resolve(app.fetch(r));
+  const store = await openSettingsStore({ files: mem(), vault: { seal: async (t) => t, open: async (t) => t, reset: async () => {} }, dir: '/d', newId: () => 'n' });
+  const views: SessionView[] = [];
+  const session = startReceive({ base: 'http://relay', store, fetch, gunzip: unzip, pollMs: 5 }, (v) => views.push(v));
+  await until(() => views.some((v) => v.step === 'code'));
+  const code = (views.find((v) => v.step === 'code') as { code: string }).code;
+  const sent: SendState[] = [];
+  const sender = new Sender(new Transport({ base: 'http://relay', version: '0.18.0', bits: 2, fetch }), EFF_WORDS, (s) => sent.push(s), { pollMs: 5 });
+  void sender.ring(code);
+  await until(() => views.some((v) => v.step === 'words') && sender.state.step === 'words');
+  const tvWords = (views.find((v) => v.step === 'words') as { words: string[] }).words;
+  expect(tvWords).toEqual((sender.state as { words: string[] }).words);
+  session.confirmWords();
+  void sender.confirm(payload);
+  return { session, views, store, sender };
+}
+const setup = { app: '0.18.0', exportedAt: 'x', platform: 'linux', includes: ['sources', 'logins'],
+  sources: [{ id: 'a1', name: 'Home', type: 'xtream', url: 'http://tv.example', username: 'u', password: 'p', enabled: true }] };
+
+describe('receiving a desktop setup on the TV', () => {
+  it('code shown as XXXX-XXXX, same words, preview, and nothing stored until accept', async () => {
+    const { session, views, store, sender } = await rig(gzipSync(Buffer.from(JSON.stringify(setup))));
+    expect((views.find((v) => v.step === 'code') as { code: string }).code).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+    await until(() => views.some((v) => v.step === 'preview'));
+    expect((views.find((v) => v.step === 'preview') as { lines: string[] }).lines).toEqual(['Adds Home (Xtream, tv.example) with its login']);
+    expect(store.summaries()).toEqual([]);
+    await until(() => sender.state.step === 'received');
+    await session.accept();
+    expect(store.sources()[0]).toMatchObject({ id: 'a1', password: 'p' });
+    expect(views.at(-1)).toEqual({ step: 'applied' });
+  });
+
+  it('unusable payloads (a Sync join, not gzip, bad JSON, not a setup) are refused, change nothing, and the giver hears unreadable', async () => {
+    for (const bad of [gzipSync(Buffer.from(JSON.stringify({ sbtlSync: 1, key: 'k', computers: [] }))), Buffer.from('nope'), gzipSync(Buffer.from('{')), gzipSync(Buffer.from('{"app":1}'))]) {
+      const { views, store, sender } = await rig(bad);
+      await until(() => views.some((v) => v.step === 'failed'));
+      expect(store.summaries()).toEqual([]);
+      await until(() => sender.state.step === 'failed');
+      expect(sender.state).toEqual({ step: 'failed', reason: 'unreadable' });
+    }
+  });
+
+  it('cancel before accept stores nothing', async () => {
+    const { session, views, store } = await rig(gzipSync(Buffer.from(JSON.stringify(setup))));
+    await until(() => views.some((v) => v.step === 'preview'));
+    await session.cancel();
+    await session.accept();
+    expect(store.summaries()).toEqual([]);
+  });
+
+  it('the TV says which app it is', async () => {
+    const seen: string[] = [];
+    const { app } = createApp({ powBits: 2, minVersion: '0.17.0', minTvVersion: '9.0.0' });
+    const store = await openSettingsStore({ files: mem(), vault: { seal: async (t) => t, open: async (t) => t, reset: async () => {} }, dir: '/d', newId: () => 'n' });
+    const views: SessionView[] = [];
+    startReceive({ base: 'http://relay', store, fetch: (r) => { seen.push(r.headers.get('x-sbtltv-app') ?? ''); return Promise.resolve(app.fetch(r)); }, gunzip: unzip, pollMs: 5 }, (v) => views.push(v));
+    await until(() => views.some((v) => v.step === 'failed'));
+    expect(views.at(-1)).toEqual({ step: 'failed', reason: 'update' });   // the TV floor (9.0.0) applies, not desktop's
+    expect(seen.every((h) => h === 'tv')).toBe(true);
+  });
+});
