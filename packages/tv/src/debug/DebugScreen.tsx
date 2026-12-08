@@ -33,6 +33,13 @@ export function DebugScreen() {
     setSelfTestOk(failed.length === 0); setBusy(false);
     setStatus(failed.length ? `self-test FAILED: ${failed.map((f) => `${f.suite}/${f.name}: ${f.error}`).join('; ')}` : `self-test passed (${r.length})`);
   };
+  // Just the setup checks (Keystore, proof-of-work, relay crypto): quick, without the network suite's downloads.
+  const setupSelfTest = async () => {
+    setBusy(true); setStatus('setup self-test...');
+    const r = await runSelfTests([setupSuite]);
+    const failed = r.filter((x) => !x.ok); setBusy(false);
+    setStatus(failed.length ? `setup self-test FAILED: ${failed.map((f) => `${f.name}: ${f.error}`).join('; ')}` : `setup self-test passed (${r.length})`);
+  };
   // One supervised data worker for the screen (started on first use; the client restarts it if it dies).
   const clientRef = useRef<DataClient | null>(null);
   const client = () => (clientRef.current ??= startDataClient());
@@ -101,7 +108,7 @@ export function DebugScreen() {
     <View style={{ flex: 1, backgroundColor: '#000', padding: 40 }}>
       <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 20 }}>sbtlTV stick test</Text>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}{button('Worker self-test', () => viaWorker('selftest', 2), true)}{button('Worker cancel test', () => viaWorker('cancel-test', 1), true)}{button('Kill sync worker', () => { client().control({ type: 'debug-kill', lane: 'sync' }); console.log('WORKERTEST kill sent'); setStatus('kill sent to the sync worker'); }, true, false, true)}</View>
-      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}{button('Library', () => void openLibrary(), true)}{button('Receive a setup', () => setReceiving(true), true)}</View>
+      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}{button('Library', () => void openLibrary(), true)}{button('Receive a setup', () => setReceiving(true), true)}{button('Setup self-test', () => void setupSelfTest(), true)}</View>
       <Text style={{ color: '#fff', fontSize: 18 }}>{status}</Text>
       <Text style={{ color: '#666', fontSize: 14, marginTop: 20 }}>frame {frame}</Text>
     </View>

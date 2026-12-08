@@ -25,7 +25,8 @@ function fromDer(o: unknown, prefix: Buffer): Bytes {
   const key = (o as { key?: unknown }).key;
   if (!(key instanceof Uint8Array)) throw new Error('unsupported key input');
   const b = Buffer.from(key);
-  if (b.length !== prefix.length + 32 || !b.subarray(0, prefix.length).equals(prefix)) throw new Error('bad key');
+  // Buffer.compare, not subarray().equals: under Hermes subarray gives a plain Uint8Array (no typed-array species)
+  if (b.length !== prefix.length + 32 || Buffer.compare(b.subarray(0, prefix.length), prefix) !== 0) throw new Error('bad key');
   return b.subarray(prefix.length);
 }
 

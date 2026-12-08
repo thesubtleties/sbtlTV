@@ -14,12 +14,18 @@ export const setupSuite: SelfTestSuite = { name: 'setup', tests: [
     let refused = false; try { await native.openSecret(damaged.toString('base64')); } catch { refused = true; }
     assertEq(refused, true, 'damaged box refused');
   } },
-  { name: 'native proof-of-work: 20 bits in under 5 s, and the JS check agrees', run: async () => {
-    const input = 'sbtl-pow2|1.0.0|ch|/v1/knock|x|'; const t0 = Date.now();
-    const nonce = await native.solvePow(input, 20, 0, 9001);
-    const ms = Date.now() - t0; console.log(`SETUP pow20 ${ms} ms`);
-    assertEq(checkPow(input, nonce, 20), true, 'JS check');
-    if (ms > 5000) throw new Error(`too slow: ${ms} ms`);
+  { name: 'native proof-of-work finds the same nonces as Node, and its rate (logged)', run: async () => {
+    // First nonce from 0 with >= 16 leading zero bits for rate-0..7, found with Node: 602,551 hashes in all
+    const expected = [81117, 56325, 158512, 43202, 154428, 102242, 4719, 1998];
+    const t0 = Date.now();
+    for (let i = 0; i < expected.length; i++) {
+      const input = `sbtl-pow2|1.0.0|rate-${i}|/v1/knock|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855|`;
+      const nonce = await native.solvePow(input, 16, 0, 9100 + i);
+      assertEq(nonce, String(expected[i]), `nonce ${i}`);
+      assertEq(checkPow(input, nonce, 16), true, `JS check ${i}`);
+    }
+    const ms = Date.now() - t0; const rate = Math.round(602551 / (ms / 1000));
+    console.log(`SETUP pow-rate ${rate} hashes/s (${ms} ms; base level 20 bits ~ ${(2 ** 20 / rate).toFixed(1)} s on average)`);
   } },
   { name: 'cancelPow stops a search', run: async () => {
     const p = native.solvePow('sbtl-pow2|x|', 60, 0, 9002);

@@ -58,6 +58,20 @@ describe('the TV crypto shim matches Node', () => {
     expect([checkPow(input, '843', 12), checkPow(input, '842', 12)]).toEqual([true, false]);
   });
 
+  it('works where subarray gives a plain Uint8Array (Hermes has no typed-array species, so Buffer#subarray is not a Buffer)', () => {
+    const orig = Buffer.prototype.subarray;
+    Buffer.prototype.subarray = function (this: Buffer, start?: number, end?: number) {
+      return new Uint8Array(this.buffer, this.byteOffset, this.length).subarray(start, end);
+    } as typeof orig;
+    try {
+      const recv = newReceiverSecret(); const giver = newKeyPair();
+      const k = dropKey(recv.keys, giver.publicRaw, recv.commitment);
+      expect(k).toHaveLength(32);
+      expect(open(k, seal(k, Buffer.from('x'), Buffer.from('a')), Buffer.from('a')).toString()).toBe('x');
+      expect(keyPairFromPrivate(exportPrivate(giver)).publicRaw.equals(giver.publicRaw)).toBe(true);
+    } finally { Buffer.prototype.subarray = orig; }
+  });
+
   it('an all-zero shared secret is refused, as Node refuses it', () => {
     expect(() => dropKey(newKeyPair(), Buffer.alloc(32), Buffer.alloc(32))).toThrow();
   });
