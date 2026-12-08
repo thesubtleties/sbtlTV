@@ -4,20 +4,32 @@ import { createApp } from '../server/app.js';
 import { APP_HEADER } from '../protocol/version.js';
 import { CHALLENGE_HEADER, LEVEL_HEADER, POW_HEADER } from '../protocol/pow.js';
 import { Receiver, type ReceiveState } from './receive.js';
-import { Sender, type SendState } from './send.js';
+import { Sender } from './send.js';
 import { Transport } from './transport.js';
+import { WORDS, codeOf, transport, until, type Fetch } from '../../test/support.js';
 
-type Fetch = (r: Request) => Promise<Response>;
-const WORDS = Array.from({ length: 7776 }, (_, i) => `w${i}`);
-const until = async (pred: () => boolean, ms = 5000) => {
-  const t0 = Date.now();
-  while (!pred()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 5)); }
-};
 function fakeRelay(seen: Headers[]): Fetch {
   return async (req) => {
     seen.push(req.headers);
     return new Response('{"ok":true}', { status: 200, headers: { [CHALLENGE_HEADER]: 'ch', [LEVEL_HEADER]: '8', 'content-type': 'application/json' } });
   };
+}
+
+/** A real knock against the relay up to the drop: the receiver has confirmed the words and the giver has sent. */
+async function knockTo(accept: (p: Buffer) => boolean | Promise<boolean>, wrap: (f: Fetch) => Fetch = (f) => f) {
+  const { app } = createApp({ powBits: 4, minVersion: '0.17.0' });
+  const urls: string[] = [];
+  const f = wrap((r) => { urls.push(new URL(r.url).pathname); return Promise.resolve(app.fetch(r)); });
+  const rx: ReceiveState[] = [];
+  const receiver = new Receiver(transport(f), WORDS, (s) => rx.push(s), { pollMs: 5, accept });
+  const sender = new Sender(transport(f), WORDS, () => {}, { pollMs: 5 });
+  const run = receiver.start();
+  await until(() => receiver.state.step === 'code');
+  void sender.ring(codeOf(receiver.state));
+  await until(() => receiver.state.step === 'words' && sender.state.step === 'words');
+  receiver.confirmWords();
+  void sender.confirm(Buffer.from('the setup'));
+  return { receiver, sender, rx, run, urls };
 }
 
 describe('transport options for the TV', () => {
@@ -67,59 +79,47 @@ describe('transport options for the TV', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it('a receiver may decide asynchronously; an async "not usable" fails the knock and never shows received', async () => {
-    const { app } = createApp({ powBits: 4, minVersion: '0.17.0' });
-    const f: Fetch = (r) => Promise.resolve(app.fetch(r));
-    const t = () => new Transport({ base: 'http://mailbox', version: '0.17.0', bits: 4, fetch: f });
-    const rx: ReceiveState[] = []; const tx: SendState[] = [];
-    const receiver = new Receiver(t(), WORDS, (s) => rx.push(s), { pollMs: 5, accept: async () => { await new Promise((x) => setTimeout(x, 5)); return false; } });
-    const sender = new Sender(t(), WORDS, (s) => tx.push(s), { pollMs: 5 });
-    void receiver.start();
-    await until(() => receiver.state.step === 'code');
-    void sender.ring((receiver.state as { code: string }).code);
-    await until(() => receiver.state.step === 'words' && sender.state.step === 'words');
-    receiver.confirmWords();
-    void sender.confirm(Buffer.from('the setup'));
-    await until(() => receiver.state.step === 'failed');
+});
+
+describe('receiver: deciding asynchronously, and cancelling meanwhile', () => {
+  it('an async "not usable" fails the knock and never shows received; the giver hears unreadable', async () => {
+    const { receiver, sender, rx, run } = await knockTo(async () => { await new Promise((x) => setTimeout(x, 5)); return false; });
+    await run;
+    expect(receiver.state).toEqual({ step: 'failed', reason: 'broken' });
     expect(rx.map((s) => s.step)).not.toContain('received');
     await until(() => sender.state.step === 'failed');
     expect(sender.state).toEqual({ step: 'failed', reason: 'unreadable' });
   });
 
-  it('a receiver accepting asynchronously gets the payload', async () => {
-    const { app } = createApp({ powBits: 4, minVersion: '0.17.0' });
-    const f: Fetch = (r) => Promise.resolve(app.fetch(r));
-    const t = () => new Transport({ base: 'http://mailbox', version: '0.17.0', bits: 4, fetch: f });
-    const receiver = new Receiver(t(), WORDS, () => {}, { pollMs: 5, accept: async (p) => p.toString() === 'the setup' });
-    const sender = new Sender(t(), WORDS, () => {}, { pollMs: 5 });
-    void receiver.start();
-    await until(() => receiver.state.step === 'code');
-    void sender.ring((receiver.state as { code: string }).code);
-    await until(() => receiver.state.step === 'words' && sender.state.step === 'words');
-    receiver.confirmWords();
-    void sender.confirm(Buffer.from('the setup'));
-    await until(() => receiver.state.step === 'received');
+  it('an async yes gets the payload', async () => {
+    const { receiver, run } = await knockTo(async (p) => p.toString() === 'the setup');
+    await run;
     expect((receiver.state as { payload: Buffer }).payload.toString()).toBe('the setup');
   });
 
-  it('cancelled while an async accept is still deciding: stays cancelled, never received', async () => {
-    const { app } = createApp({ powBits: 4, minVersion: '0.17.0' });
-    const f: Fetch = (r) => Promise.resolve(app.fetch(r));
-    const t = () => new Transport({ base: 'http://mailbox', version: '0.17.0', bits: 4, fetch: f });
-    let deciding = false; let decide: (ok: boolean) => void = () => {};
-    const rx: ReceiveState[] = [];
-    const receiver = new Receiver(t(), WORDS, (s) => rx.push(s), { pollMs: 5, accept: () => new Promise<boolean>((res) => { deciding = true; decide = res; }) });
-    const sender = new Sender(t(), WORDS, () => {}, { pollMs: 5 });
-    void receiver.start();
-    await until(() => receiver.state.step === 'code');
-    void sender.ring((receiver.state as { code: string }).code);
-    await until(() => receiver.state.step === 'words' && sender.state.step === 'words');
-    receiver.confirmWords();
-    void sender.confirm(Buffer.from('the setup'));
+  it('cancelled while the app is still deciding: stays cancelled, and no receipt is sent', async () => {
+    let decide: (ok: boolean) => void = () => {}; let deciding = false;
+    const { receiver, rx, run, urls } = await knockTo(() => new Promise<boolean>((res) => { deciding = true; decide = res; }));
     await until(() => deciding);
     await receiver.cancel();
     decide(true);
-    await new Promise((r) => setTimeout(r, 50));
+    await run;
+    expect(receiver.state).toEqual({ step: 'failed', reason: 'cancelled' });
+    expect(rx.map((s) => s.step)).not.toContain('received');
+    expect(urls.some((u) => u.endsWith('/receipt'))).toBe(false);
+  });
+
+  it('cancelled while the receipt is on its way: stays cancelled', async () => {
+    let release: () => void = () => {}; let held = false;
+    const holdReceipt = (f: Fetch): Fetch => async (r) => {
+      if (r.url.endsWith('/receipt')) { held = true; await new Promise<void>((res) => { release = res; }); }
+      return f(r);
+    };
+    const { receiver, rx, run } = await knockTo(async () => true, holdReceipt);
+    await until(() => held);
+    await receiver.cancel();
+    release();
+    await run;
     expect(receiver.state).toEqual({ step: 'failed', reason: 'cancelled' });
     expect(rx.map((s) => s.step)).not.toContain('received');
   });

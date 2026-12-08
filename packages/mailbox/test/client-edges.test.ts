@@ -1,18 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/server/app';
 import { KNOCK_TTL_MS } from '../src/protocol';
-import { Receiver, Sender, Transport, type ReceiveState } from '../src/client';
+import { Receiver, Sender, type ReceiveState } from '../src/client';
+import { WORDS, codeOf, transport, until, type Fetch } from './support';
 
-const WORDS = Array.from({ length: 7776 }, (_, i) => `w${i}`);
-const until = async (pred: () => boolean, ms = 5000) => {
-  const t0 = Date.now();
-  while (!pred()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 5)); }
-};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-type Fetch = (r: Request) => Promise<Response>;
-const transport = (fetch: Fetch, extra: Partial<ConstructorParameters<typeof Transport>[0]> = {}) =>
-  new Transport({ base: 'http://mailbox', version: '0.17.0', bits: 4, fetch, ...extra });
-const codeOf = (s: ReceiveState) => (s as { code: string }).code;
 const path = (r: Request) => new URL(r.url).pathname;
 
 describe('transport: a refused proof is redone once', () => {
