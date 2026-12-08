@@ -144,6 +144,23 @@ describe('settings store', () => {
     expect(s.summaries()).toEqual([]);
   });
 
+  it('small rules: unknown source, key removal and length, guide address, unreadable plain file, a throwing listener', async () => {
+    const f = memFiles(); const { s } = await open(f);
+    await expect(s.removeSource('nope')).rejects.toThrow();
+    await s.setApiKey('tmdb', 'k'); await s.setApiKey('tmdb', null); expect(s.apiKey('tmdb')).toBeUndefined();
+    await s.setApiKey('tmdb', 'k'); await s.setApiKey('tmdb', ''); expect(s.apiKey('tmdb')).toBeUndefined();
+    await expect(s.setApiKey('tmdb', 'x'.repeat(501))).rejects.toThrow();
+    await expect(s.addSource({ ...xtream, epg_url: 'ftp://g' })).rejects.toThrow('invalid: epg_url');
+    const m3u = await s.addSource({ name: 'L', type: 'm3u', url: 'http://m.example/a' });
+    await s.updateSource(m3u, { url: 'http://m.example/b' });   // M3U addresses carry their own login: no password rule
+    expect(s.sources().find((x) => x.id === m3u)!.url).toBe('http://m.example/b');
+    let second = 0; s.onChange(() => { throw new Error('boom'); }); s.onChange(() => second++);
+    await s.setSettings({ theme: 'dark' }); expect(second).toBe(1);
+    f.m.set('/d/tv-settings.json', '{not json');
+    const again = await openSettingsStore({ files: f.files, vault: fakeVault(), dir: '/d', newId });
+    expect(again.summaries()).toEqual([]);
+  });
+
   it('tells listeners after each change', async () => {
     const { s } = await open(); let calls = 0; s.onChange(() => calls++);
     const id = await s.addSource(xtream); await s.removeSource(id);

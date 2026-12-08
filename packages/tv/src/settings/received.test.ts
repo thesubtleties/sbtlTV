@@ -48,6 +48,12 @@ describe('a received setup', () => {
     expect(s.sources()[0].password).toBeUndefined();
   });
 
+  it('an M3U with its own guide address keeps it', async () => {
+    const s = await store();
+    await applyReceived(s, body({ sources: [{ id: 'm1', name: 'L', type: 'm3u', url: 'http://m.example/x', epg_url: 'http://e.example/x.xml', enabled: true }] }));
+    expect(s.sources()[0]).toMatchObject({ url: 'http://m.example/x', epg_url: 'http://e.example/x.xml' });
+  });
+
   it('skips file playlists and leaves what was not sent', async () => {
     const s = await store();
     await s.addSource({ id: 'keep', name: 'Mine', type: 'm3u', url: 'http://m.example/x' }); await s.setApiKey('tmdb', 'mine');

@@ -32,6 +32,7 @@ function fromDer(o: unknown, prefix: Buffer): Bytes {
 
 /** AES-256-GCM in Node's cipher shape; the protocol always concatenates update() + final(), so it seals at final(). */
 function aead(mode: 'enc' | 'dec', key: Bytes, iv: Bytes) {
+  if (key.length !== 32) throw new RangeError('Invalid key length');   // aes-256 only, as Node
   const parts: Bytes[] = [];
   let aad: Bytes = new Uint8Array(0);
   let tag: Bytes | null = null;

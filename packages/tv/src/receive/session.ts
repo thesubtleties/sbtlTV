@@ -9,8 +9,6 @@ import { applyReceived, planReceived, previewLines } from '../settings/received'
 import type { SettingsStore } from '../settings/types';
 
 export const LIVE_RELAY = 'https://relay.sbtltv.com';
-/** Debug: a relay on the test computer, reached through `adb reverse tcp:8787 tcp:8787`. */
-export const LOCAL_RELAY = 'http://127.0.0.1:8787';
 /** As desktop's MAX_RECEIVED_BYTES: what a received setup may unpack to. */
 export const MAX_SETUP_BYTES = 64 * 1024 * 1024;
 

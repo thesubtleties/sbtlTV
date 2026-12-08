@@ -32,6 +32,9 @@ describe('source boundaries', () => {
   it('the TV imports single relay files, never an index or Sync (they pull in node:zlib)', () => {
     expect(where(/from '@sbtltv\/mailbox(\/(protocol|client)(\/(index|sync[\w-]*))?)?'/)).toEqual([]);
   });
+  it('the local test relay and the key reset live in debug code only', () => {
+    expect(where(/127\.0\.0\.1:8787|Reset secrets key/).every((p) => p.startsWith('debug/'))).toBe(true);
+  });
   // Follows runtime imports (import/export ... from, require, import(), either quote; `import type` / `export type`
   // skipped) from an entry through every file it reaches.
   function reach(entry: string): Set<string> {

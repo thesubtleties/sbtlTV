@@ -7,7 +7,10 @@ import { native } from '../native/sbtl-native';
 import { getSettingsStore } from '../settings/rn-store';
 import { makeNativePow } from '../receive/pow';
 import { relayFetch } from '../receive/relay-fetch';
-import { LIVE_RELAY, LOCAL_RELAY, MAX_SETUP_BYTES, startReceive, type ReceiveSession, type SessionView } from '../receive/session';
+import { LIVE_RELAY, MAX_SETUP_BYTES, startReceive, type ReceiveSession, type SessionView } from '../receive/session';
+
+/** A relay on the test computer, reached through `adb reverse tcp:8787 tcp:8787`. */
+const LOCAL_RELAY = 'http://127.0.0.1:8787';
 
 const viewText = (v: SessionView): string => {
   switch (v.step) {

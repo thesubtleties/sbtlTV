@@ -72,6 +72,17 @@ describe('the TV crypto shim matches Node', () => {
     } finally { Buffer.prototype.subarray = orig; }
   });
 
+  it('AES-256-GCM takes only a 32-byte key, as Node', () => {
+    const key16 = Buffer.alloc(16, 1);
+    expect(() => seal(key16, Buffer.from('x'), Buffer.from('a'))).toThrow();
+    expect(() => real.createCipheriv('aes-256-gcm', key16, Buffer.alloc(12))).toThrow();
+  });
+  it('key DER must carry the right prefix (a public key is not a private one)', () => {
+    const k = newKeyPair();
+    const spki = Buffer.concat([SPKI, k.publicRaw]);
+    expect(() => keyPairFromPrivate(spki)).toThrow();
+  });
+
   it('an all-zero shared secret is refused, as Node refuses it', () => {
     expect(() => dropKey(newKeyPair(), Buffer.alloc(32), Buffer.alloc(32))).toThrow();
   });

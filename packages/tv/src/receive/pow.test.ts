@@ -38,4 +38,10 @@ describe('native proof-of-work', () => {
     void pow('a', 1, new AbortController().signal); void pow('b', 1, new AbortController().signal);
     expect(new Set(f.calls.map((c) => c.id)).size).toBe(2);
   });
+  it('an abort after the search finished cancels nothing', async () => {
+    const f = fakeNative(); const pow = makeNativePow(f.n, () => 0);
+    const ac = new AbortController(); const p = pow('in', 20, ac.signal);
+    f.finish('1'); await p; ac.abort();
+    expect(f.cancelled).toEqual([]);
+  });
 });
