@@ -6,7 +6,8 @@ export type ApiKeyKind = 'tmdb' | 'posterDb' | 'subdl';
 export type TvSettingValues = Partial<Pick<SetupSettingValues, TvSettingKey>>;
 /** What the plain file holds about a source: nothing secret (an Xtream server address is not; M3U/EPG addresses are). */
 export interface TvSource { id: string; name: string; type: 'xtream' | 'm3u' | 'epg'; enabled: boolean; auto_load_epg?: boolean; server?: string }
-export interface SourceSecrets { url?: string; username?: string; password?: string; epg_url?: string }
+/** An Xtream login keeps the server it was given for (`server`): it is only ever used with that address. */
+export interface SourceSecrets { url?: string; username?: string; password?: string; epg_url?: string; server?: string }
 export interface Secrets { sources: Record<string, SourceSecrets>; apiKeys: Partial<Record<ApiKeyKind, string>> }
 export interface SourceInput { id?: string; name: string; type: 'xtream' | 'm3u' | 'epg'; url: string; username?: string; password?: string; epg_url?: string; auto_load_epg?: boolean; enabled?: boolean }
 export type SourceChange = Partial<Omit<SourceInput, 'id' | 'type'>>;

@@ -50,6 +50,7 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   override fun remove(path: String): Boolean { FileOps.remove(path); return true }
   override fun mkdirs(path: String): Boolean { FileOps.mkdirs(path); return true }
   override fun writeText(path: String, text: String): Boolean { FileOps.writeText(path, text); return true }
+  override fun writeTextDurable(path: String, text: String): Boolean { FileOps.writeTextDurable(path, text); return true }
   override fun readHead(path: String, bytes: Double): String = Base64.encodeToString(FileOps.readHead(path, bytes.toInt()), Base64.NO_WRAP)
   override fun uuid(): String = UUID.randomUUID().toString()
   // The same reading as the sampler (smaps_rollup, Pss + SwapPss), so a single read and a stage peak compare.

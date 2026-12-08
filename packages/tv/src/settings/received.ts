@@ -26,10 +26,11 @@ function build(body: SetupBody, cur: StoreSnapshot): { plan: ReceivedPlan; next:
     let login: SourcePlan['login'] = 'none';
     if (s.type === 'xtream') {
       // A kept password only for the same server: never one stored for a different address
-      const sameServer = old?.type === 'xtream' && old.server === s.url;
-      const password = s.password ?? (sameServer ? next.secrets.sources[s.id]?.password : undefined);
+      const oldSec = next.secrets.sources[s.id];
+      const sameServer = old?.type === 'xtream' && old.server === s.url && oldSec?.server === s.url;
+      const password = s.password ?? (sameServer ? oldSec?.password : undefined);
       login = s.password ? 'included' : password ? 'kept' : 'needs-password';
-      next.secrets.sources[s.id] = { ...(s.username !== undefined && { username: s.username }), ...(password !== undefined && { password }), ...(s.epg_url && { epg_url: s.epg_url }) };
+      next.secrets.sources[s.id] = { server: s.url, ...(s.username !== undefined && { username: s.username }), ...(password !== undefined && { password }), ...(s.epg_url && { epg_url: s.epg_url }) };
     } else {
       next.secrets.sources[s.id] = { url: s.url, ...(s.epg_url && { epg_url: s.epg_url }) };
     }

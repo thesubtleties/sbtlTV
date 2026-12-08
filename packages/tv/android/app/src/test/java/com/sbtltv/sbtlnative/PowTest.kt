@@ -2,10 +2,14 @@ package com.sbtltv.sbtlnative
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class PowTest {
   // Vectors computed with Node (packages/mailbox/src/protocol/pow.ts rules): first nonce from 0 with >= bits leading zero bits.
@@ -43,4 +47,34 @@ class PowTest {
   }
 
   @Test(expected = CancellationException::class) fun solveStopsWhenCancelled() { Pow.solve(input, 64, 0) { true } }
+
+  // The pool's threads are free again once every search part has ended: probes submitted after run promptly.
+  // Each probe waits until all three are running at once, so they only finish when all three threads are free.
+  private fun poolIsFree(pool: java.util.concurrent.ExecutorService): Boolean {
+    val together = java.util.concurrent.CountDownLatch(3)
+    val probes = (1..3).map { pool.submit(java.util.concurrent.Callable { together.countDown(); together.await(2, TimeUnit.SECONDS) }) }
+    return try { probes.all { it.get(3, TimeUnit.SECONDS) } } catch (e: Exception) { false }
+  }
+
+  @Test fun aCancelMidSearchFreesEveryThread() {
+    val pool = Executors.newFixedThreadPool(3); val runner = Executors.newSingleThreadExecutor()
+    try {
+      val stop = AtomicBoolean(false)
+      val search = runner.submit<String> { Pow.solveParallel(input, 64, 0, 3, pool) { stop.get() } }
+      Thread.sleep(150)   // well into the search
+      stop.set(true)
+      assertThrows(Exception::class.java) { search.get(2, TimeUnit.SECONDS) }
+      assertTrue("search threads still running", poolIsFree(pool))
+    } finally { pool.shutdownNow(); runner.shutdownNow() }
+  }
+
+  @Test fun onePartFailingStopsTheOthers() {
+    val pool = Executors.newFixedThreadPool(3)
+    try {
+      val calls = AtomicInteger(0)
+      // The first check (one thread) fails; the others would otherwise search 64 bits for ever
+      assertThrows(Exception::class.java) { Pow.solveParallel(input, 64, 0, 3, pool) { if (calls.incrementAndGet() == 1) throw IllegalStateException("broken") else false } }
+      assertTrue("search threads still running", poolIsFree(pool))
+    } finally { pool.shutdownNow() }
+  }
 }

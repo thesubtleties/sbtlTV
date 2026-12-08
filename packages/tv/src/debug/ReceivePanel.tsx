@@ -17,6 +17,7 @@ const viewText = (v: SessionView): string => {
     case 'preview': return 'Received. Apply this?';
     case 'applied': return 'Applied.';
     case 'failed': return `Ended: ${v.reason}`;
+    case 'apply-failed': return `Couldn't save it (${v.reason}). Try Accept again.`;
   }
 };
 
@@ -49,7 +50,7 @@ export function ReceivePanel({ onExit }: { onExit: () => void }) {
         {button('Local relay', () => void start(LOCAL_RELAY), true)}
         {button('Live relay', () => void start(LIVE_RELAY))}
         {view?.step === 'words' && s && button('Same words', () => s.confirmWords())}
-        {view?.step === 'preview' && s && button('Accept', () => void s.accept())}
+        {(view?.step === 'preview' || view?.step === 'apply-failed') && s && button('Accept', () => void s.accept())}
         {s && view?.step !== 'applied' && view?.step !== 'failed' && button('Cancel', () => void s.cancel())}
         {button('Reset secrets key', () => void native.resetSecretKey().then(() => setNote('Key reset: relaunch the app to see the lost-logins path')))}
         {button('Back', onExit)}

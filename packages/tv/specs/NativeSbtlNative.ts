@@ -14,6 +14,7 @@ export interface Spec extends TurboModule {
   remove(path: string): boolean;
   mkdirs(path: string): boolean;
   writeText(path: string, text: string): boolean;
+  writeTextDurable(path: string, text: string): boolean;   // fsync before returning (settings and secrets)
   readHead(path: string, bytes: number): string;
   uuid(): string;
   memoryInfo(): { pssKb: number; rssKb: number; freeDiskBytes: number };

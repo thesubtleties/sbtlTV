@@ -72,6 +72,47 @@ describe('settings store', () => {
     expect(f.writes).toEqual(['/d/secrets.bin', '/d/tv-settings.json']);
   });
 
+  it('a crash after the secrets but before the plain file never sends a new password to the old server', async () => {
+    const f = memFiles(); const { s } = await open(f); const id = await s.addSource(xtream);
+    const before = f.m.get('/d/tv-settings.json')!;
+    await s.updateSource(id, { url: 'http://new.example', password: 'pNew' });
+    f.m.set('/d/tv-settings.json', before);   // the plain file's write never landed
+    const again = await openSettingsStore({ files: f.files, vault: fakeVault(), dir: '/d', newId });
+    expect(again.sources()[0].url).toBe('http://tv.example:8080');
+    expect(again.sources()[0].password).toBeUndefined();
+    expect(again.summaries()[0].hasLogin).toBe(false);
+  });
+
+  it('an empty secrets file counts as lost, not as "no secrets"', async () => {
+    const f = memFiles(); const { s } = await open(f); await s.addSource(xtream);
+    f.m.set('/d/secrets.bin', '');
+    const again = await openSettingsStore({ files: f.files, vault: fakeVault(), dir: '/d', newId });
+    expect(again.secretsLost).toBe(true);
+  });
+
+  it('overlapping changes are saved in order: what is on disk is what is in memory', async () => {
+    const f = memFiles(); let slow = true;
+    const vault: Vault = { ...fakeVault(), seal: async (t: string) => { if (slow) { slow = false; await new Promise((r) => setTimeout(r, 30)); } return `S:${t}`; } };
+    const { s } = await open(f, vault);
+    await Promise.all([s.addSource({ ...xtream, id: 'a1' }), s.addSource({ ...xtream, id: 'b2', name: 'Two' })]);
+    const again = await openSettingsStore({ files: f.files, vault: fakeVault(), dir: '/d', newId });
+    expect(again.summaries().map((x) => x.id).sort()).toEqual(['a1', 'b2']);
+    expect(again.sources().map((x) => x.password)).toEqual(['p', 'p']);
+  });
+
+  it('a failed save changes nothing: memory stays as it was and nobody is told', async () => {
+    const f = memFiles(); let fail = false;
+    const vault: Vault = { ...fakeVault(), seal: async (t: string) => { if (fail) throw new Error('keystore busy'); return `S:${t}`; } };
+    const { s } = await open(f, vault); await s.addSource({ ...xtream, id: 'a1' });
+    let told = 0; s.onChange(() => told++);
+    fail = true;
+    await expect(s.replaceAll({ sources: [], secrets: { sources: {}, apiKeys: {} }, settings: {} })).rejects.toThrow('keystore busy');
+    await expect(s.setApiKey('tmdb', 'k')).rejects.toThrow();
+    expect(s.summaries().map((x) => x.id)).toEqual(['a1']);
+    expect(s.apiKey('tmdb')).toBeUndefined();
+    expect(told).toBe(0);
+  });
+
   it('refuses bad input and settings a TV does not keep', async () => {
     const { s } = await open();
     await expect(s.addSource({ ...xtream, url: 'ftp://x' })).rejects.toThrow();

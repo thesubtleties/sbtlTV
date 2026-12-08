@@ -41,4 +41,12 @@ class FileOpsTest {
     names.forEach { File(d, it).writeText("") }
     assertEquals(names.sorted(), FileOps.list(d.path))
   }
+
+  @Test fun durableWriteWritesAndReplacesWholeText() {
+    val d = dir(); val p = File(d, "s.json").path
+    FileOps.writeTextDurable(p, "first é")
+    assertEquals("first é", File(p).readText())
+    FileOps.writeTextDurable(p, "2")
+    assertEquals("2", File(p).readText())
+  }
 }

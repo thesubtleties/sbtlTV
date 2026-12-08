@@ -16,7 +16,9 @@ export const MAX_SETUP_BYTES = 64 * 1024 * 1024;
 
 export type SessionView =
   | { step: 'starting' } | { step: 'code'; code: string } | { step: 'words'; words: [string, string, string] }
-  | { step: 'preview'; lines: string[] } | { step: 'applied' } | { step: 'failed'; reason: string };
+  | { step: 'preview'; lines: string[] } | { step: 'applied' } | { step: 'failed'; reason: string }
+  /** Saving it didn't work: the setup is kept, so accept can be tried again. */
+  | { step: 'apply-failed'; reason: string };
 export interface ReceiveDeps {
   base: string; store: SettingsStore; fetch: Fetch;
   /** The proof-of-work search (native on the TV); the shared JS one when not given. */
@@ -48,10 +50,13 @@ export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void
   void r.start();
   return {
     confirmWords: () => r.confirmWords(),
+    // Never throws: a failed save is a view, and the setup stays for another try
     async accept() {
-      if (!body) return;
-      const b = body; body = null;
-      await applyReceived(deps.store, b);
+      const b = body;
+      if (!b) return;
+      try { await applyReceived(deps.store, b); }
+      catch (e) { if (body === b) onView({ step: 'apply-failed', reason: e instanceof Error ? e.message : String(e) }); return; }
+      if (body === b) body = null;
       onView({ step: 'applied' });
     },
     async cancel() { body = null; await r.cancel(); },

@@ -8,7 +8,7 @@ export interface TextFetch { status: number; statusText: string; location: strin
 export interface SbtlNative {
   dirs(): { document: string; cache: string };
   exists(p: string): boolean; list(dir: string): string[]; size(p: string): number; remove(p: string): void;
-  mkdirs(p: string): void; writeText(p: string, text: string): void; readHead(p: string, bytes: number): Uint8Array;
+  mkdirs(p: string): void; writeText(p: string, text: string): void; writeTextDurable(p: string, text: string): void; readHead(p: string, bytes: number): Uint8Array;
   uuid(): string; memoryInfo(): { pssKb: number; rssKb: number; freeDiskBytes: number };
   memoryStageBegin(stage: string): void; memoryStageEnd(): MemoryStage; keepScreenOn(on: boolean): boolean; captureKeys(on: boolean): void;
   removeAsync(p: string): Promise<void>; rename(from: string, to: string): Promise<void>;
@@ -34,7 +34,7 @@ function fromBase64(s: string): Uint8Array {
 export function wrapNative(n: Spec): SbtlNative {
   return {
     dirs: () => n.dirs(), exists: (p) => n.exists(p), list: (d) => n.list(d), size: (p) => n.size(p), remove: (p) => { n.remove(p); },
-    mkdirs: (p) => { n.mkdirs(p); }, writeText: (p, t) => { n.writeText(p, t); }, readHead: (p, b) => fromBase64(n.readHead(p, b)),
+    mkdirs: (p) => { n.mkdirs(p); }, writeText: (p, t) => { n.writeText(p, t); }, writeTextDurable: (p, t) => { n.writeTextDurable(p, t); }, readHead: (p, b) => fromBase64(n.readHead(p, b)),
     uuid: () => n.uuid(), memoryInfo: () => n.memoryInfo(),
     memoryStageBegin: (s) => { n.memoryStageBegin(s); }, memoryStageEnd: () => {
       const r = n.memoryStageEnd(); const v = (x: number) => (x < 0 ? null : x);

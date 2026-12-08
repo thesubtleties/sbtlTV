@@ -16,6 +16,10 @@ object FileOps {
   fun removeStrict(p: String) { val f = File(p); if (!f.exists()) throw FileNotFoundException(p); if (!f.delete()) throw IOException("could not remove") }
   fun mkdirs(p: String) { val d = File(p); if (!d.isDirectory && !d.mkdirs() && !d.isDirectory) throw IOException("could not create folder") }
   fun writeText(p: String, text: String) = File(p).writeText(text, Charsets.UTF_8)
+  /** Written and flushed to the storage (fsync) before it returns: what a rename then puts in place survives a power cut. */
+  fun writeTextDurable(p: String, text: String) {
+    java.io.FileOutputStream(p).use { out -> out.write(text.toByteArray(Charsets.UTF_8)); out.fd.sync() }
+  }
   fun readHead(p: String, bytes: Int): ByteArray {
     File(p).inputStream().use { s ->
       val b = ByteArray(bytes.coerceAtLeast(0)); var n = 0

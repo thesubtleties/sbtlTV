@@ -13,10 +13,11 @@ const mem = (): StoreFiles => { const m = new Map<string, string>(); return { re
 const until = async (f: () => boolean, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 5)); } };
 const unzip = async (p: Uint8Array) => gunzipSync(p, { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
 
-async function rig(payload: Buffer) {
+async function rig(payload: Buffer, failSeals = 0) {
   const { app } = createApp({ powBits: 2, minVersion: '0.17.0', minTvVersion: '1.0.0' });
   const fetch = (r: Request) => Promise.resolve(app.fetch(r));
-  const store = await openSettingsStore({ files: mem(), vault: { seal: async (t) => t, open: async (t) => t, reset: async () => {} }, dir: '/d', newId: () => 'n' });
+  let fails = failSeals;
+  const store = await openSettingsStore({ files: mem(), vault: { seal: async (t) => { if (fails > 0) { fails--; throw new Error('keystore busy'); } return t; }, open: async (t) => t, reset: async () => {} }, dir: '/d', newId: () => 'n' });
   const views: SessionView[] = [];
   const session = startReceive({ base: 'http://relay', store, fetch, gunzip: unzip, pollMs: 5 }, (v) => views.push(v));
   await until(() => views.some((v) => v.step === 'code'));
@@ -63,6 +64,17 @@ describe('receiving a desktop setup on the TV', () => {
     await session.cancel();
     await session.accept();
     expect(store.summaries()).toEqual([]);
+  });
+
+  it('a failed save on accept keeps the setup to try again, and says so', async () => {
+    const { session, views, store } = await rig(gzipSync(Buffer.from(JSON.stringify(setup))), 1);
+    await until(() => views.some((v) => v.step === 'preview'));
+    await session.accept();
+    expect(views.at(-1)).toEqual({ step: 'apply-failed', reason: 'keystore busy' });
+    expect(store.summaries()).toEqual([]);
+    await session.accept();
+    expect(views.at(-1)).toEqual({ step: 'applied' });
+    expect(store.sources()[0]).toMatchObject({ id: 'a1', password: 'p' });
   });
 
   it('the TV says which app it is', async () => {

@@ -49,13 +49,20 @@ object Pow {
    */
   fun solveParallel(input: String, bits: Int, start: Long, threads: Int, pool: ExecutorService, cancelled: () -> Boolean): String {
     val found = AtomicReference<String?>(null)
+    // Set when any part ends without a nonce (stopped or failed): the others stop too, so none outlives this call
+    val stop = java.util.concurrent.atomic.AtomicBoolean(false)
     val parts = (0 until threads).map { k ->
       pool.submit(Callable {
-        try { solve(input, bits, start + k, threads) { cancelled() || found.get() != null }.also { found.compareAndSet(null, it) } }
-        catch (e: CancellationException) { null }
+        try { solve(input, bits, start + k, threads) { stop.get() || found.get() != null || cancelled() }.also { found.compareAndSet(null, it) } }
+        catch (e: Throwable) { stop.set(true); throw e }
       })
     }
-    for (p in parts) p.get()
-    return found.get() ?: throw CancellationException("stopped")
+    // Every part has ended before this returns; the first failure (other than a stop) is what the caller hears
+    var failure: Throwable? = null
+    for (p in parts) {
+      try { p.get() } catch (e: java.util.concurrent.ExecutionException) { val c = e.cause ?: e; if (failure == null && c !is CancellationException) failure = c }
+    }
+    found.get()?.let { return it }
+    throw failure ?: CancellationException("stopped")
   }
 }

@@ -10,8 +10,9 @@ const files: StoreFiles = {
     for await (const c of native.readText(p, 65536)) t += c;
     return t;
   },
-  // Written beside, then renamed over (a POSIX rename replaces the old file in one step)
-  async writeAtomic(p, text) { const tmp = `${p}.tmp`; native.writeText(tmp, text); await native.rename(tmp, p); },
+  // Written beside and synced to storage, then renamed over (a POSIX rename replaces the old file in one step): a power
+  // cut leaves the old file or the new one, never a cut-short one
+  async writeAtomic(p, text) { const tmp = `${p}.tmp`; native.writeTextDurable(tmp, text); await native.rename(tmp, p); },
 };
 const vault: Vault = { seal: (t) => native.sealSecret(t), open: (s) => native.openSecret(s), reset: () => native.resetSecretKey() };
 
