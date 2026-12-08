@@ -77,6 +77,9 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+// The TV app numbers its own releases; packages/tv/package.json is the one place (the relay reads it too).
+def tvPackage = new groovy.json.JsonSlurper().parse(file("../../package.json"))
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -88,7 +91,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
-        versionName "1.0"
+        versionName tvPackage.version
     }
     signingConfigs {
         debug {

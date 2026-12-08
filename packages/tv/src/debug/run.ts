@@ -4,6 +4,7 @@ import type { SyncJob } from '@sbtltv/data';
 import { native as SbtlNative } from '../native/sbtl-native';
 import type { DataClient } from '../client/data-client';
 import type { TvControlReply } from '../worker/protocol';
+import { TV_VERSION } from '../app-version';
 import { readTestLogins, sendToTestComputer } from './handoff';
 import { mbFromKb, startFrameGaps, startMeasure, type Measured } from './measure';
 import { finishLineTargets, leftTheFront, prebuiltOutcome, type AppStateChange, type Prebuilt, type StageFacts } from './targets';
@@ -42,7 +43,7 @@ export function ensureInit(client: DataClient): Promise<Source[]> {
     p = (async () => {
       const sources = await readTestLogins();
       const ready = nextControl(client, (r): r is Extract<TvControlReply, { type: 'ready' }> => r.type === 'ready', 60_000);
-      client.control({ type: 'init', sources, settings, appVersion: '0.0.1' });
+      client.control({ type: 'init', sources, settings, appVersion: TV_VERSION });
       await ready;
       return sources;
     })();
