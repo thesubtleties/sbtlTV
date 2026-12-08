@@ -51,6 +51,6 @@ describe('a received setup', () => {
     const s = await store(); const b = body({ sources: [home], apiKeys: { tmdb: 't' }, settings: { theme: 'light' }, lists: { watchlist: [1] } });
     const planned = planReceived(b, s.snapshot());
     expect(await applyReceived(s, b)).toEqual(planned);
-    expect(previewLines(planned)).toEqual(['Adds Home (Xtream, tv.example) with its login', 'API keys: TMDB', 'Settings: 1 changed', 'Not on TV yet: watchlist (1)']);
+    expect(previewLines(planned)).toEqual(['Adds Home (Xtream, tv.example) with its login', 'API keys: TMDB', 'Settings: 1 received', 'Not on TV yet: watchlist (1)']);
   });
 });

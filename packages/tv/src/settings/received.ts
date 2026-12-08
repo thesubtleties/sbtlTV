@@ -70,7 +70,7 @@ export function previewLines(p: ReceivedPlan): string[] {
     out.push(`${s.action === 'add' ? 'Adds' : 'Replaces'} ${s.name} (${TYPE[s.type]}${s.host ? `, ${s.host}` : ''})${login}`);
   }
   if (p.apiKeys.length) out.push(`API keys: ${p.apiKeys.join(', ')}`);
-  if (p.settings.length) out.push(`Settings: ${p.settings.length} changed`);
+  if (p.settings.length) out.push(`Settings: ${p.settings.length} received`);
   if (p.layoutIgnored) out.push("Desktop layout settings aren't used on TV");
   const l = p.lists;
   const lists = [l.favorites && `favorites (${l.favorites})`, l.watchlist && `watchlist (${l.watchlist})`, l.progress && `watch progress (${l.progress})`].filter(Boolean);
