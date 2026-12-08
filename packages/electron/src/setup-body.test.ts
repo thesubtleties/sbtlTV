@@ -20,10 +20,10 @@ test('a well-formed body passes and keeps only what it declared', () => {
   assert.equal(body.apiKeys?.tmdb, 'k');
 });
 
-test('unknown fields, unknown settings and secrets in settings are rejected', () => {
+test('unknown fields are rejected; machine settings and secrets in settings are dropped, never stored', () => {
   assert.throws(() => validateSetupBody({ ...good(), extra: 1 }), /invalid/);
-  assert.throws(() => validateSetupBody({ ...good(), settings: { linuxPlayerMode: 'compatibility' } }), /invalid/);
-  assert.throws(() => validateSetupBody({ ...good(), settings: { tmdbApiKey: 'x' } }), /invalid/);
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { linuxPlayerMode: 'compatibility' } }).settings, {});
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { tmdbApiKey: 'x' } }).settings, {});
   assert.throws(() => validateSetupBody({ ...good(), sources: [{ ...good().sources[0], admin: true }] }), /invalid/);
 });
 
@@ -56,10 +56,10 @@ test('an import keeps machine settings and internal markers, nothing it replaces
   assert.deepEqual(keptOnImport(stored), { linuxPlayerMode: 'compatibility', debugLoggingEnabled: true, betaUpdates: true, sportsDefaultSettled: true, rewindLiveBytes: 5, firstRun: 'offer-sync', lastSeenVersion: '0.16.0', syncMissingChannels: 'gray' });
 });
 
-test('the first-run and What\'s new markers never travel: not exported, and a setup carrying them is refused', () => {
+test('the first-run and What\'s new markers never travel: not exported, and dropped from a setup carrying them', () => {
   assert.deepEqual(settingsForExport({ channelSortOrder: 'number', firstRun: 'done', lastSeenVersion: '0.17.0' } as never), { channelSortOrder: 'number' });
-  assert.throws(() => validateSetupBody({ ...good(), settings: { firstRun: 'done' } }), /invalid: settings.firstRun/);
-  assert.throws(() => validateSetupBody({ ...good(), settings: { lastSeenVersion: '99.0.0' } }), /invalid: settings.lastSeenVersion/);
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { firstRun: 'done', theme: 'light' } }).settings, { theme: 'light' });
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { lastSeenVersion: '99.0.0' } }).settings, {});
 });
 
 test('the preview says what is inside without secrets', () => {
@@ -76,7 +76,7 @@ test('the preview says what is inside without secrets', () => {
 });
 
 test('a setup file cannot turn on LAN sources (that guard is this computer\'s choice)', () => {
-  assert.throws(() => validateSetupBody({ ...good(), settings: { allowLanSources: true } }), /invalid/);
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { allowLanSources: true, guideOpacity: 0.9 } }).settings, { guideOpacity: 0.9 });
   assert.deepEqual(settingsForExport({ allowLanSources: true, guideOpacity: 0.9 } as never), { guideOpacity: 0.9 });
   assert.deepEqual(keptOnImport({ allowLanSources: true, guideOpacity: 0.9 }), { allowLanSources: true });
 });
@@ -89,11 +89,22 @@ test('settings values are typed and bounded, so a bad file cannot break the app 
     { epgRefreshHours: -1 }, { vodRefreshHours: 1e9 }, { guideMorphEnabled: 'yes' }, { lastSourceId: 5 },
     { appearance: 'dark' }, { subtitles: [1] },
   ];
-  for (const settings of bad) assert.throws(() => validateSetupBody({ ...good(), settings }), /invalid/, JSON.stringify(settings));
+  // Each bad value is dropped (never stored); the rest of the setup still imports
+  for (const settings of bad) {
+    const kept = (settings as { theme?: unknown }).theme === undefined ? { theme: 'light' } : {};
+    assert.deepEqual(validateSetupBody({ ...good(), settings: { theme: 'light', ...settings } }).settings, kept, JSON.stringify(settings));
+  }
+  assert.throws(() => validateSetupBody({ ...good(), settings: 'all' }), /invalid: settings/);
   assert.deepEqual(validateSetupBody({ ...good(), settings: { channelSortOrder: 'provider' } }).settings, { channelSortOrder: 'provider' });
   const ok = { liveSourceOrder: ['a1'], movieGenresEnabled: [28, 12], channelSortOrder: 'number', categorySortOrder: 'provider', theme: 'light',
     categoryBarWidth: 180, guideOpacity: 0.8, epgRefreshHours: 0, vodRefreshHours: 48, guideMorphEnabled: false, appearance: { palette: 'sbtl' }, subtitles: { size: 1 } };
   assert.deepEqual(validateSetupBody({ ...good(), settings: ok }).settings, ok);
+});
+
+test('a setting value a newer version added (or a setting this one lacks) drops only that setting, not the setup', () => {
+  const fromNewer = validateSetupBody({ ...good(), settings: { channelSortOrder: 'by-mood', someNewSetting: true, theme: 'light' } });
+  assert.deepEqual(fromNewer.settings, { theme: 'light' });
+  assert.equal(fromNewer.sources?.length, good().sources.length);
 });
 
 test('an export the validator refuses says which source and what, not "invalid file"', () => {
@@ -123,7 +134,7 @@ test('R8: the rest of the settings are typed and capped too', () => {
     { rpdbBackdropsEnabled: 'yes' }, { sportsMatchupEnabled: 1 }, { autoplayNextEpisode: 'no' },
     { liveSourceOrder: Array(1001).fill('a') }, { lastSourceId: 'x'.repeat(201) }, { appearance: { palette: 'x'.repeat(10_000) } },
   ];
-  for (const settings of bad) assert.throws(() => validateSetupBody({ ...good(), settings }), /invalid/, JSON.stringify(settings).slice(0, 60));
+  for (const settings of bad) assert.deepEqual(validateSetupBody({ ...good(), settings }).settings, {}, JSON.stringify(settings).slice(0, 60));
 });
 
 test('R8: the preview counts every part it shows', () => {
@@ -177,7 +188,8 @@ test('the SubDL key travels under apiKeys only, typed and capped like the others
 
 test('the guide search setting travels with a setup and is checked', () => {
   assert.deepEqual(settingsForExport({ guideSearchHideAdult: true } as never), { guideSearchHideAdult: true });
-  assert.throws(() => validateSetupBody({ ...good(), settings: { guideSearchHideAdult: 'yes' } }), /invalid/);
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { guideSearchHideAdult: 'yes' } }).settings, {});
+  assert.deepEqual(validateSetupBody({ ...good(), settings: { guideSearchHideAdult: true } }).settings, { guideSearchHideAdult: true });
 });
 
 test('selectedListsEnabled stays on this machine (0.15.0 rejects unknown setting keys on import)', () => {

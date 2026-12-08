@@ -134,7 +134,7 @@ export function EpgTab({
           help={channelSortOrder === 'number'
             ? "Your provider's channel numbers (Xtream num or M3U tvg-chno). Channels without one follow, in your provider's order."
             : channelSortOrder === 'provider'
-              ? "Your provider's own order: an M3U playlist top to bottom."
+              ? "Your provider's own order, as they list it."
               : 'Alphabetical, A to Z.'}
         >
           <Segmented

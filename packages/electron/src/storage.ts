@@ -9,7 +9,7 @@ import os from 'node:os';
 import { isKeyringSealed } from './secret-fallback.js';
 import { keptOnImport, type SetupSource } from './setup-body.js';
 import type { KeyProtector } from './setup-file.js';
-import { normalizeFirstRun, normalizeSeenVersion } from './settings-markers.js';
+import { normalizeChannelSortOrder, normalizeFirstRun, normalizeSeenVersion } from './settings-markers.js';
 
 // Store schema - passwords and API keys stored encrypted
 interface StoreSchema {
@@ -270,7 +270,7 @@ export function getSettings(): AppSettings {
   result.syncMissingChannels = stored.syncMissingChannels === 'gray' ? 'gray' : 'hide';
   result.allowLanSources = stored.allowLanSources ?? false;
   result.debugLoggingEnabled = stored.debugLoggingEnabled ?? false;
-  result.channelSortOrder = stored.channelSortOrder ?? 'alphabetical';
+  result.channelSortOrder = normalizeChannelSortOrder(stored.channelSortOrder);
   result.categorySortOrder = stored.categorySortOrder ?? 'alphabetical';
   result.autoUpdateEnabled = stored.autoUpdateEnabled ?? true;
   result.betaUpdates = stored.betaUpdates ?? false;
