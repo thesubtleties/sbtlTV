@@ -7,7 +7,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import {
   APP_HEADER, CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, MAX_BOX_BYTES, MAX_DROP_BYTES, POW_BITS_HEADER, POW_HEADER, TIME_HEADER, VERSION_HEADER,
-  appFloor, checkPow, normaliseCode, powBitsFor, powInput, versionAtLeast, type ErrorCode,
+  appKindOf, checkPow, normaliseCode, powBitsFor, powInput, versionAtLeast, type AppKind, type ErrorCode,
 } from '../protocol/index.js';
 import { KnockStore } from './store.js';
 import { Downloads, SeenProofs } from './limits.js';
@@ -148,9 +148,10 @@ export function createApp(opts: MailboxOptions = {}) {
   app.use('/v1/*', (c, next) => (DROP_ROUTE.test(c.req.path) ? large : BOX_ROUTE.test(c.req.path) && c.req.method === 'PUT' ? box : small)(c, next));
 
   app.use('/v1/*', async (c, next) => {
-    const floor = appFloor(c.req.header(APP_HEADER), { desktop: cfg().minVersion, tv: cfg().minTvVersion });
-    if (floor === null) return err(c, 400, 'bad-request');
-    if (!versionAtLeast(c.req.header(VERSION_HEADER) ?? '', floor)) return err(c, 426, 'update');
+    const kind = appKindOf(c.req.header(APP_HEADER));
+    if (kind === null) return err(c, 400, 'bad-request');
+    const floors = { desktop: cfg().minVersion, tv: cfg().minTvVersion } satisfies Record<AppKind, string>;
+    if (!versionAtLeast(c.req.header(VERSION_HEADER) ?? '', floors[kind])) return err(c, 426, 'update');
     await next();
   });
 

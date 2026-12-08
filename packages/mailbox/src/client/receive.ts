@@ -17,7 +17,8 @@ export class Receiver {
   state: ReceiveState = { step: 'starting' };
   private id: string | null = null;
   private stopped = false;
-  private wordsConfirmed = false;   // the person said the words match; only then is the drop opened
+  private wordsConfirmed = false;
+  private started = false;   // one knock per Receiver: an old run can never touch a newer knock   // the person said the words match; only then is the drop opened
   /**
    * opts.accept: whether a received payload is usable (the app checks it's a valid setup). The giver
    * hears "received" only when it is, and "couldn't be read" when it isn't.
@@ -46,6 +47,8 @@ export class Receiver {
   }
 
   async start(): Promise<void> {
+    if (this.started) throw new Error('a Receiver runs once; make a new one');
+    this.started = true;
     this.stopped = false;
     this.wordsConfirmed = false;
     this.set({ step: 'starting' });

@@ -97,6 +97,12 @@ describe('receiver: deciding asynchronously, and cancelling meanwhile', () => {
     expect((receiver.state as { payload: Buffer }).payload.toString()).toBe('the setup');
   });
 
+  it('a receiver runs once: starting it again throws (make a new one, so an old run can never touch a new knock)', async () => {
+    const { receiver, run } = await knockTo(async () => true);
+    await run;
+    await expect(receiver.start()).rejects.toThrow('a Receiver runs once');
+  });
+
   it('cancelled while the app is still deciding: stays cancelled, and no receipt is sent', async () => {
     let decide: (ok: boolean) => void = () => {}; let deciding = false;
     const { receiver, rx, run, urls } = await knockTo(() => new Promise<boolean>((res) => { deciding = true; decide = res; }));
