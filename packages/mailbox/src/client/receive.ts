@@ -1,5 +1,7 @@
 /** The receiving side of a knock: shows a code, reveals its key once rung, opens the drop, says whether it opened. */
-import { decodeB64, dropAad, dropKey, knockWords, newReceiverSecret, open, type CreateKnockRes, type DropRes, type ReceiverPoll } from '../protocol/index.js';
+// File by file, never the protocol index: it pulls in sync (and node:zlib), which the TV app can't load.
+import { decodeB64, dropAad, dropKey, knockWords, newReceiverSecret, open } from '../protocol/pairing.js';
+import type { CreateKnockRes, DropRes, ReceiverPoll } from '../protocol/messages.js';
 import { MailboxError, tolerantPoll, type Transport } from './transport.js';
 
 export type ReceiveState =
@@ -15,12 +17,13 @@ export class Receiver {
   state: ReceiveState = { step: 'starting' };
   private id: string | null = null;
   private stopped = false;
-  private wordsConfirmed = false;   // the person said the words match; only then is the drop opened
+  private wordsConfirmed = false;
+  private started = false;   // one knock per Receiver: an old run can never touch a newer knock   // the person said the words match; only then is the drop opened
   /**
    * opts.accept: whether a received payload is usable (the app checks it's a valid setup). The giver
    * hears "received" only when it is, and "couldn't be read" when it isn't.
    */
-  constructor(private t: Transport, private wordlist: readonly string[], private onChange: (s: ReceiveState) => void, private opts: { pollMs?: number; accept?: (payload: Buffer) => boolean } = {}) {}
+  constructor(private t: Transport, private wordlist: readonly string[], private onChange: (s: ReceiveState) => void, private opts: { pollMs?: number; accept?: (payload: Buffer) => boolean | Promise<boolean> } = {}) {}
 
   private set(s: ReceiveState) { this.state = s; this.onChange(s); }
   private fail(e: unknown) {
@@ -33,6 +36,9 @@ export class Receiver {
     this.set({ step: 'failed', reason });
   }
 
+  /** Cancelled or failed meanwhile (a method, so TypeScript doesn't narrow the state across awaits). */
+  private ended(): boolean { return this.state.step === 'failed'; }
+
   /** The person saw the same words as the giver. Until then a drop is left unfetched. */
   confirmWords(): void { if (this.state.step === 'words') this.wordsConfirmed = true; }
 
@@ -41,6 +47,8 @@ export class Receiver {
   }
 
   async start(): Promise<void> {
+    if (this.started) throw new Error('a Receiver runs once; make a new one');
+    this.started = true;
     this.stopped = false;
     this.wordsConfirmed = false;
     this.set({ step: 'starting' });
@@ -81,8 +89,11 @@ export class Receiver {
             throw e;
           }
           let usable = false;
-          try { usable = this.opts.accept ? this.opts.accept(payload) : true; } catch { usable = false; }
+          try { usable = this.opts.accept ? await this.opts.accept(payload) : true; } catch { usable = false; }
+          // Cancelled while the app was deciding (an async accept) or sending the receipt: it stays cancelled
+          if (this.ended()) return;
           await this.ack(usable);
+          if (this.ended()) return;
           this.stopped = true;
           if (!usable) return this.set({ step: 'failed', reason: 'broken' });
           return this.set({ step: 'received', payload });

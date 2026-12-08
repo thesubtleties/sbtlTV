@@ -6,7 +6,8 @@
   "exports": {
     "./protocol": "./src/protocol/index.ts",
     "./client": "./src/client/index.ts",
-    "./server": "./src/server/app.ts"
+    "./server": "./src/server/app.ts",
+    "./eff-wordlist": "./src/protocol/eff-wordlist.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
