@@ -12,9 +12,9 @@ export interface SetupSource {
   playlist?: string;
 }
 export interface UserLists { favorites?: unknown[]; watchlist?: unknown[]; progress?: unknown[]; lastCategory?: string }
-export interface SetupBody {
+export interface SetupBody<S = SetupSettings> {
   app: string; exportedAt: string; platform: string; includes: SetupPart[];
-  sources?: SetupSource[]; settings?: SetupSettings; apiKeys?: { tmdb?: string; posterDb?: string; subdl?: string }; lists?: UserLists;
+  sources?: SetupSource[]; settings?: S; apiKeys?: { tmdb?: string; posterDb?: string; subdl?: string }; lists?: UserLists;
 }
 export interface SetupPreview {
   app: string; exportedAt: string; platform: string;
@@ -26,26 +26,21 @@ export interface SetupPreview {
 }
 
 /**
- * Settings that are about the person, not the computer: these travel. Not
- * allowLanSources: it lowers the guard on what sources may reach, and a file from
- * someone else must not be able to turn that on.
+ * Settings that are about the person, not the computer: these travel, with the values the checks below allow. Not
+ * allowLanSources: it lowers the guard on what sources may reach, and a file from someone else must not be able to
+ * turn that on. appearance and subtitles are only size-checked here; the app normalises them before use.
  */
-export const SETUP_SETTING_KEYS = [
-  'theme', 'lastSourceId', 'vodRefreshHours', 'epgRefreshHours', 'movieGenresEnabled', 'seriesGenresEnabled',
-  'rpdbBackdropsEnabled', 'channelSortOrder', 'categorySortOrder', 'categoryBarWidth',
-  'channelColumnWidth', 'guideOpacity', 'liveSourceOrder', 'vodSourceOrder', 'sportsMatchupEnabled',
-  'guideMorphEnabled', 'guideSearchHideAdult', 'autoplayNextEpisode', 'appearance', 'subtitles',
-] as const;   // desktop checks at compile time that each is one of its settings
-export type SetupSettingKey = (typeof SETUP_SETTING_KEYS)[number];
-export type SetupSettings = Partial<Record<SetupSettingKey, unknown>>;
-const SETTING_KEYS = new Set<string>(SETUP_SETTING_KEYS);
-
-/** Desktop layout: meaningless on a TV, dropped from a setup the TV receives. */
-export const DESKTOP_ONLY_SETTING_KEYS = ['categoryBarWidth', 'channelColumnWidth', 'guideOpacity', 'guideMorphEnabled'] as const satisfies readonly SetupSettingKey[];
-export type TvSettingKey = Exclude<SetupSettingKey, (typeof DESKTOP_ONLY_SETTING_KEYS)[number]>;
-/** Everything else that travels is about the person, and the TV keeps it. */
-export const TV_SETTING_KEYS: readonly TvSettingKey[] = SETUP_SETTING_KEYS.filter(
-  (k): k is TvSettingKey => !(DESKTOP_ONLY_SETTING_KEYS as readonly string[]).includes(k));
+export interface SetupSettingValues {
+  theme: 'dark' | 'light'; lastSourceId: string; vodRefreshHours: number; epgRefreshHours: number;
+  movieGenresEnabled: number[]; seriesGenresEnabled: number[]; rpdbBackdropsEnabled: boolean;
+  channelSortOrder: 'alphabetical' | 'number'; categorySortOrder: 'alphabetical' | 'provider';
+  categoryBarWidth: number; channelColumnWidth: number; guideOpacity: number;
+  liveSourceOrder: string[]; vodSourceOrder: string[]; sportsMatchupEnabled: boolean; guideMorphEnabled: boolean;
+  guideSearchHideAdult: boolean; autoplayNextEpisode: boolean;
+  appearance: Record<string, unknown>; subtitles: Record<string, unknown>;
+}
+export type SetupSettingKey = keyof SetupSettingValues;
+export type SetupSettings = Partial<SetupSettingValues>;
 
 const MAX_SOURCES = 200;
 const MAX_PLAYLIST = 64 * 1024 * 1024;
@@ -103,36 +98,47 @@ const num = (min: number, max: number): Check => (v) => typeof v === 'number' &&
 const shortText: Check = (v) => typeof v === 'string' && v.length <= 200;
 const list = (item: Check): Check => (v) => Array.isArray(v) && v.length <= 1000 && v.every(item);
 const record: Check = (v) => isObj(v) && JSON.stringify(v).length <= 10_000;  // normalised by getSettings
-const SETTING_CHECKS: Record<SetupSettingKey, Check> = {
-  theme: oneOf('dark', 'light'),
-  lastSourceId: shortText,
-  vodRefreshHours: num(0, 24 * 365),
-  epgRefreshHours: num(0, 24 * 365),
-  movieGenresEnabled: list((v) => Number.isInteger(v)),
-  seriesGenresEnabled: list((v) => Number.isInteger(v)),
-  rpdbBackdropsEnabled: bool,
-  channelSortOrder: oneOf('alphabetical', 'number'),
-  categorySortOrder: oneOf('alphabetical', 'provider'),
-  categoryBarWidth: num(0, 4000),
-  channelColumnWidth: num(0, 4000),
-  guideOpacity: num(0, 1),
-  liveSourceOrder: list(shortText),
-  vodSourceOrder: list(shortText),
-  sportsMatchupEnabled: bool,
-  guideMorphEnabled: bool,
-  guideSearchHideAdult: bool,
-  autoplayNextEpisode: bool,
-  appearance: record,
-  subtitles: record,
-};
+/**
+ * Every setting that travels: its check, and whether a TV keeps it (false = desktop layout, meaningless on a TV).
+ * A new setting needs both decisions here.
+ */
+const SETTINGS = {
+  theme: { check: oneOf('dark', 'light'), tv: true },
+  lastSourceId: { check: shortText, tv: true },
+  vodRefreshHours: { check: num(0, 24 * 365), tv: true },
+  epgRefreshHours: { check: num(0, 24 * 365), tv: true },
+  movieGenresEnabled: { check: list((v) => Number.isInteger(v)), tv: true },
+  seriesGenresEnabled: { check: list((v) => Number.isInteger(v)), tv: true },
+  rpdbBackdropsEnabled: { check: bool, tv: true },
+  channelSortOrder: { check: oneOf('alphabetical', 'number'), tv: true },
+  categorySortOrder: { check: oneOf('alphabetical', 'provider'), tv: true },
+  categoryBarWidth: { check: num(0, 4000), tv: false },
+  channelColumnWidth: { check: num(0, 4000), tv: false },
+  guideOpacity: { check: num(0, 1), tv: false },
+  liveSourceOrder: { check: list(shortText), tv: true },
+  vodSourceOrder: { check: list(shortText), tv: true },
+  sportsMatchupEnabled: { check: bool, tv: true },
+  guideMorphEnabled: { check: bool, tv: false },
+  guideSearchHideAdult: { check: bool, tv: true },
+  autoplayNextEpisode: { check: bool, tv: true },
+  appearance: { check: record, tv: true },
+  subtitles: { check: record, tv: true },
+} as const satisfies Record<SetupSettingKey, { check: Check; tv: boolean }>;
+
+export const SETUP_SETTING_KEYS = Object.keys(SETTINGS) as readonly SetupSettingKey[];
+export const isSetupSettingKey = (k: string): k is SetupSettingKey => Object.prototype.hasOwnProperty.call(SETTINGS, k);
+export type TvSettingKey = { [K in SetupSettingKey]: (typeof SETTINGS)[K]['tv'] extends true ? K : never }[SetupSettingKey];
+export const isTvSettingKey = (k: string): k is TvSettingKey => isSetupSettingKey(k) && SETTINGS[k].tv;
+export const TV_SETTING_KEYS: readonly TvSettingKey[] = SETUP_SETTING_KEYS.filter(isTvSettingKey);
+export const DESKTOP_ONLY_SETTING_KEYS: readonly Exclude<SetupSettingKey, TvSettingKey>[] = SETUP_SETTING_KEYS.filter((k): k is Exclude<SetupSettingKey, TvSettingKey> => !SETTINGS[k].tv);
 
 function validateSettings(raw: unknown): SetupSettings {
   if (!isObj(raw)) fail('settings');
   for (const [k, v] of Object.entries(raw)) {
-    if (!SETTING_KEYS.has(k)) fail(`settings.${k}`);
-    if (v !== undefined && !SETTING_CHECKS[k as keyof typeof SETTING_CHECKS](v)) fail(`settings.${k}`);
+    if (!isSetupSettingKey(k)) fail(`settings.${k}`);
+    if (v !== undefined && !SETTINGS[k].check(v)) fail(`settings.${k}`);
   }
-  return raw as SetupSettings;
+  return raw as SetupSettings;   // each value passed its key's check above
 }
 
 function validateList(v: unknown, what: string): unknown[] {
@@ -174,16 +180,15 @@ export function validateSetupBody(raw: unknown): SetupBody {
   return body;
 }
 
-
 /** Where a source connects, for the preview: the hostname only (no port, path, query or login). */
-export function hostOf(url: string): string | null {
+export function previewHost(url: string): string | null {
   try { return new URL(url).hostname || null; } catch { return null; }
 }
 
-export function describeSetup(body: SetupBody): SetupPreview {
+export function describeSetup(body: SetupBody<object>): SetupPreview {
   return {
     app: body.app, exportedAt: body.exportedAt, platform: body.platform,
-    sources: (body.sources ?? []).map((s) => ({ name: s.name, type: s.type, withLogin: !!s.password, fromFile: s.url.startsWith('imported:'), host: hostOf(s.url) })),
+    sources: (body.sources ?? []).map((s) => ({ name: s.name, type: s.type, withLogin: !!s.password, fromFile: s.url.startsWith('imported:'), host: previewHost(s.url) })),
     settings: body.settings !== undefined,
     apiKeys: [body.apiKeys?.tmdb && 'TMDB', body.apiKeys?.posterDb && 'RatingPosterDB', body.apiKeys?.subdl && 'SubDL'].filter((k): k is string => !!k),
     favorites: body.lists?.favorites?.length ?? 0,

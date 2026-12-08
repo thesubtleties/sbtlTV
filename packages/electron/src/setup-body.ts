@@ -3,15 +3,17 @@
  * exporting, building and importing with this computer's AppSettings. Pure (type-only imports).
  */
 import type { AppSettings } from './storage.js';
-import { SETUP_SETTING_KEYS, validateSetupBody as validateShared, type SetupBody as SharedBody, type SetupPart, type SetupSource, type UserLists } from '@sbtltv/core';
+import { SETUP_SETTING_KEYS, isSetupSettingKey, validateSetupBody as validateShared, type SetupBody as SharedBody, type SetupPart, type SetupSettingKey, type SetupSettingValues, type SetupSource, type UserLists } from '@sbtltv/core';
 export { SETUP_SETTING_KEYS, describeSetup, type SetupPart, type SetupPreview, type SetupSource, type UserLists } from '@sbtltv/core';
 
 /** A setup as desktop reads it: the shared body, its settings typed as this app's settings. */
-export type SetupBody = Omit<SharedBody, 'settings'> & { settings?: Partial<AppSettings> };
+export type SetupBody = SharedBody<Partial<AppSettings>>;
+// Compile time: every checked value fits the desktop setting of the same name (appearance and subtitles are only
+// size-checked; getSettings normalises them), so the cast below hides no mismatch.
+type Loose = 'appearance' | 'subtitles';
+type Mismatch = { [K in Exclude<SetupSettingKey, Loose>]: SetupSettingValues[K] extends NonNullable<AppSettings[K]> ? never : K }[Exclude<SetupSettingKey, Loose>];
+const settingsAgree: [Mismatch] extends [never] ? true : Mismatch = true; void settingsAgree;
 export const validateSetupBody = (raw: unknown): SetupBody => validateShared(raw) as SetupBody;
-// Compile time: every setting that travels is a desktop setting.
-const TRAVELLING: readonly (keyof AppSettings)[] = SETUP_SETTING_KEYS;
-const SETTING_KEYS = new Set<string>(TRAVELLING);
 const SECRET_STORED_KEYS = new Set(['encryptedTmdbApiKey', 'encryptedPosterDbApiKey', 'encryptedSubdlApiKey']);
 
 export function settingsForExport(s: AppSettings): Partial<AppSettings> {
@@ -23,10 +25,9 @@ export function settingsForExport(s: AppSettings): Partial<AppSettings> {
 /** Stored settings an import leaves alone: everything that does not travel and is not a secret. */
 export function keptOnImport<T extends Record<string, unknown>>(stored: T): Partial<T> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(stored)) if (!SETTING_KEYS.has(k) && !SECRET_STORED_KEYS.has(k)) out[k] = v;
+  for (const [k, v] of Object.entries(stored)) if (!isSetupSettingKey(k) && !SECRET_STORED_KEYS.has(k)) out[k] = v;
   return out as Partial<T>;
 }
-
 
 const LIST_NAMES: Record<string, string> = { favorites: 'favorites', watchlist: 'watchlist', progress: 'watch progress' };
 
