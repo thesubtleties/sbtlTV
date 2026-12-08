@@ -39,6 +39,34 @@ describe('transport options for the TV', () => {
     expect(seen.at(-1)!.get(POW_HEADER)).toBe('ch.42');
   });
 
+  it('stop() aborts the solver through its signal, and the request ends as cancelled', async () => {
+    const seen: Headers[] = []; let signal: AbortSignal | null = null;
+    const t = new Transport({ base: 'http://r', version: '1.0.0', fetch: fakeRelay(seen), app: 'tv',
+      solvePow: (_i, _b, s) => { signal = s; return new Promise((_, reject) => s.addEventListener('abort', () => reject(new Error('aborted')))); } });
+    const sent = t.post('/v1/knock', {}, true);
+    await until(() => signal !== null);
+    t.stop();
+    await expect(sent).rejects.toMatchObject({ code: 'cancelled' });
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it('a solver that fails on its own is not reported as cancelled', async () => {
+    const t = new Transport({ base: 'http://r', version: '1.0.0', fetch: fakeRelay([]), app: 'tv', solvePow: async () => { throw new Error('native pool gone'); } });
+    const e = await t.post('/v1/knock', {}, true).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect((e as { code?: string }).code).not.toBe('cancelled');
+  });
+
+  it('a solver that ignores the stop still sends nothing afterwards', async () => {
+    const seen: Headers[] = []; let finish: ((n: string) => void) | null = null;
+    const t = new Transport({ base: 'http://r', version: '1.0.0', fetch: fakeRelay(seen), app: 'tv', solvePow: () => new Promise((res) => { finish = res; }) });
+    const sent = t.post('/v1/knock', {}, true);
+    await until(() => finish !== null);   // solving (after the hello)
+    t.stop(); finish!('7');
+    await expect(sent).rejects.toMatchObject({ code: 'cancelled' });
+    expect(seen).toHaveLength(1);
+  });
+
   it('a receiver may decide asynchronously; an async "not usable" fails the knock and never shows received', async () => {
     const { app } = createApp({ powBits: 4, minVersion: '0.17.0' });
     const f: Fetch = (r) => Promise.resolve(app.fetch(r));

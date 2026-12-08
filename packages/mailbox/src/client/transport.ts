@@ -18,8 +18,12 @@ export interface TransportOpts {
   /** Which app this is; unset = desktop (no header, as every desktop build so far) */
   app?: AppKind;
   /** The proof-of-work search (the TV does it natively); default solvePowAsync */
-  solvePow?: (input: string, bits: number, stopped: () => boolean) => Promise<string>;
+  solvePow?: PowSolver;
 }
+
+/** Finds a nonce for `input` at `bits`; stops (rejects) when `signal` aborts. */
+export type PowSolver = (input: string, bits: number, signal: AbortSignal) => Promise<string>;
+const jsSolver: PowSolver = (input, bits, signal) => solvePowAsync(input, bits, undefined, undefined, () => signal.aborted);
 
 export class MailboxError extends Error {
   constructor(readonly code: ErrorCode | 'offline' | 'cancelled') { super(code); }
@@ -45,12 +49,13 @@ export class Transport {
   /** The relay's current level, from its last reply; null until it has said */
   private level: number | null = null;
   private stopped = false;
+  private readonly stopping = new AbortController();
   constructor(private o: TransportOpts) {}
 
   private clock(): number { return (this.o.now ?? Date.now)(); }
 
   /** Stops any proof-of-work in progress (it throws) and makes later requests fail as cancelled. */
-  stop(): void { this.stopped = true; }
+  stop(): void { this.stopped = true; this.stopping.abort(); }
 
   /** The level and a challenge before the first proof (or when the challenge is getting old). */
   private async hello(): Promise<void> {
@@ -74,11 +79,14 @@ export class Transport {
       const challenge = this.challenge.value;
       let nonce: string;
       try {
-        const solve = this.o.solvePow ?? ((input: string, b: number, stopped: () => boolean) => solvePowAsync(input, b, undefined, undefined, stopped));
-        nonce = await solve(powInput(path, text, challenge, this.o.version), need, () => this.stopped);
-      } catch {
-        throw new MailboxError('cancelled');
+        nonce = await (this.o.solvePow ?? jsSolver)(powInput(path, text, challenge, this.o.version), need, this.stopping.signal);
+      } catch (e) {
+        // Stopped: cancelled. Anything else is the solver failing, which the app reports as broken
+        if (this.stopped) throw new MailboxError('cancelled');
+        throw e;
       }
+      // A solver that finished anyway after a stop: nothing more goes out
+      if (this.stopped) throw new MailboxError('cancelled');
       headers[POW_HEADER] = `${challenge}.${nonce}`;
     }
     let res: Response;
