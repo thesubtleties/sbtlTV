@@ -12,7 +12,7 @@ describe('knockLine', () => {
     expect(knockLine('send', { step: 'words', words: ['a', 'b', 'c'] }).text).toBe("Same words on their screen? Then it's really them.");
     expect(knockLine('send', { step: 'sent' }).text).toBe('Sent. Waiting for it to arrive.');
     expect(knockLine('send', { step: 'ringing' }).text).toBe('Connecting…');
-    expect(knockLine('send', { step: 'failed', reason: 'unreadable' }).text).toBe("It didn't arrive in one piece. Start again.");
+    expect(knockLine('send', { step: 'failed', reason: 'unreadable' }).text).toBe("Their sbtlTV couldn't open it. If it's older than yours, they need to update first.");
     expect(knockLine('send', { step: 'failed', reason: 'busy' }).text).toBe('The sbtlTV relay is busy. Try again in a few minutes.');
     expect(knockLine('send', { step: 'received' })).toEqual({ text: 'They have it. Nothing is left on the sbtlTV relay.', tone: 'ok', canRetry: false });
     expect(knockLine('send', { step: 'failed', reason: 'not-found' }).text).toBe("That code isn't valid or ran out. Check it, or ask for a new one.");
