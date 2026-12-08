@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import { AddressNeedsPassword, openSettingsStore, type StoreFiles, type Vault } from './store';
+
+function memFiles() {
+  const m = new Map<string, string>(); const writes: string[] = [];
+  const files: StoreFiles = { read: async (p) => m.get(p) ?? null, writeAtomic: async (p, t) => { writes.push(p); m.set(p, t); } };
+  return { m, files, writes };
+}
+// A stand-in for the Keystore box: anything not sealed by it doesn't open.
+function fakeVault() {
+  const v = { resets: 0, seal: async (t: string) => `S:${t}`, open: async (s: string) => { if (!s.startsWith('S:')) throw new Error('ERR_SECRET'); return s.slice(2); }, reset: async () => { v.resets++; } };
+  return v;
+}
+let n = 0; const newId = () => `id${++n}`;
+const open = async (f = memFiles(), vault: Vault = fakeVault()) => ({ s: await openSettingsStore({ files: f.files, vault, dir: '/d', newId }), f, vault });
+const xtream = { name: 'Home', type: 'xtream' as const, url: 'http://tv.example:8080', username: 'u', password: 'p' };
+
+describe('settings store', () => {
+  it('keeps logins and provider addresses out of the plain file; the data worker gets complete sources', async () => {
+    const { s, f } = await open();
+    const id = await s.addSource(xtream);
+    await s.addSource({ name: 'List', type: 'm3u', url: 'http://m.example/get.php?username=a&password=b' });
+    const plain = f.m.get('/d/tv-settings.json')!;
+    expect(plain).not.toMatch(/"u"|"p"|username=a|m\.example/);
+    expect(s.sources().find((x) => x.id === id)).toMatchObject({ url: 'http://tv.example:8080', username: 'u', password: 'p', enabled: true });
+    expect(s.sources().find((x) => x.type === 'm3u')!.url).toBe('http://m.example/get.php?username=a&password=b');
+  });
+
+  it('survives a reopen', async () => {
+    const { s, f, vault } = await open();
+    await s.addSource(xtream); await s.setApiKey('tmdb', 'k1'); await s.setSettings({ theme: 'dark' });
+    const again = await openSettingsStore({ files: f.files, vault, dir: '/d', newId });
+    expect(again.sources()).toHaveLength(1);
+    expect(again.apiKey('tmdb')).toBe('k1');
+    expect(again.settings()).toEqual({ theme: 'dark' });
+  });
+
+  it('a new Xtream server address needs the password again', async () => {
+    const { s } = await open(); const id = await s.addSource(xtream);
+    await expect(s.updateSource(id, { url: 'http://other.example' })).rejects.toBeInstanceOf(AddressNeedsPassword);
+    expect(s.sources()[0].url).toBe('http://tv.example:8080');
+    await s.updateSource(id, { url: 'http://new.example', password: 'p2' });
+    expect(s.sources()[0]).toMatchObject({ url: 'http://new.example', password: 'p2' });
+    await s.updateSource(id, { name: 'Renamed' });
+    expect(s.summaries()[0].name).toBe('Renamed');
+  });
+
+  it('secrets lost: settings kept, the key reset, no crash; M3U without its address is not sent', async () => {
+    const f = memFiles(); const { s } = await open(f);
+    await s.addSource(xtream); await s.addSource({ name: 'L', type: 'm3u', url: 'http://m.example/x' }); await s.setSettings({ theme: 'light' });
+    f.m.set('/d/secrets.bin', 'garbage');
+    const vault = fakeVault(); const again = await openSettingsStore({ files: f.files, vault, dir: '/d', newId });
+    expect(again.secretsLost).toBe(true);
+    expect(vault.resets).toBe(1);
+    expect(again.settings()).toEqual({ theme: 'light' });
+    expect(again.summaries().map((x) => x.hasLogin)).toEqual([false, false]);
+    expect(again.sources().map((x) => x.type)).toEqual(['xtream']);
+    expect(again.sources()[0].password).toBeUndefined();
+    expect(f.m.get('/d/secrets.bin')!.startsWith('S:')).toBe(true);   // a fresh box under the new key
+  });
+
+  it('orphan secrets are pruned on open', async () => {
+    const f = memFiles(); const { s } = await open(f); await s.addSource(xtream);
+    const id = s.summaries()[0].id;
+    f.m.set('/d/secrets.bin', 'S:' + JSON.stringify({ sources: { ghost: { password: 'x' }, [id]: { username: 'u', password: 'p' } }, apiKeys: {} }));
+    const again = await openSettingsStore({ files: f.files, vault: fakeVault(), dir: '/d', newId });
+    expect(Object.keys(again.snapshot().secrets.sources)).toEqual([id]);
+  });
+
+  it('writes the secrets before the plain file', async () => {
+    const { s, f } = await open(); f.writes.length = 0; await s.addSource(xtream);
+    expect(f.writes).toEqual(['/d/secrets.bin', '/d/tv-settings.json']);
+  });
+
+  it('refuses bad input and settings a TV does not keep', async () => {
+    const { s } = await open();
+    await expect(s.addSource({ ...xtream, url: 'ftp://x' })).rejects.toThrow();
+    await expect(s.addSource({ ...xtream, password: '' })).rejects.toThrow();
+    await expect(s.addSource({ ...xtream, name: '' })).rejects.toThrow();
+    await expect(s.setSettings({ theme: 'purple' } as never)).rejects.toThrow();
+    await expect(s.setSettings({ guideOpacity: 0.5 } as never)).rejects.toThrow('invalid: settings.guideOpacity');
+    expect(s.summaries()).toEqual([]);
+  });
+
+  it('tells listeners after each change', async () => {
+    const { s } = await open(); let calls = 0; s.onChange(() => calls++);
+    const id = await s.addSource(xtream); await s.removeSource(id);
+    expect(calls).toBe(2);
+  });
+});
