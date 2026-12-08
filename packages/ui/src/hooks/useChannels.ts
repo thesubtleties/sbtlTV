@@ -30,10 +30,12 @@ export function useCategoriesForSource(sourceId: string | null): StoredCategory[
 // sortOrder: 'alphabetical' (default), 'number' (the provider's channel numbers) or 'provider' (the provider's own order)
 export function useChannels(categoryId: string | null, sortOrder: ChannelSortOrder = 'alphabetical'): StoredChannel[] {
   const enabledIds = useEnabledSourceIds();
+  // The live source priority (as categories use it) keeps each source in its place in provider order
+  const sourceOrder = useLiveSourceOrder();
   const { data } = useDataQuery(
-    { type: 'channels', categoryId, sourceIds: enabledIds, sort: sortOrder },
+    { type: 'channels', categoryId, sourceIds: enabledIds, sort: sortOrder, sourceOrder },
     ['channels', 'categories'],
-    [categoryId, sortOrder, enabledIds.join(',')],
+    [categoryId, sortOrder, enabledIds.join(','), sourceOrder.join(',')],
   );
   return data ?? [];
 }

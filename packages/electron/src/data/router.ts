@@ -66,7 +66,7 @@ export function validateRequest(req: DataRequest): DataRequest {
   const r = req as DataRequest & Record<string, unknown>;
   switch (r.type) {
     case 'categories': case 'channelCount': case 'vodCounts': list(r.sourceIds, 'sourceIds', 'string'); break;
-    case 'channels': list(r.sourceIds, 'sourceIds', 'string'); if (r.categoryId !== null) text(r.categoryId, 'categoryId'); if (r.sort !== 'alphabetical' && r.sort !== 'number' && r.sort !== 'provider') bad('sort'); break;
+    case 'channels': list(r.sourceIds, 'sourceIds', 'string'); if (r.categoryId !== null) text(r.categoryId, 'categoryId'); if (r.sort !== 'alphabetical' && r.sort !== 'number' && r.sort !== 'provider') bad('sort'); if (r.sourceOrder !== undefined) list(r.sourceOrder, 'sourceOrder', 'string'); break;
     case 'channelsByIds': list(r.streamIds, 'streamIds', 'string'); break;
     case 'channelsByGuideIds': list(r.guideIds, 'guideIds', 'string'); list(r.sourceIds, 'sourceIds', 'string'); break;
     case 'favoriteGuides': list(r.streamIds, 'streamIds', 'string'); break;
