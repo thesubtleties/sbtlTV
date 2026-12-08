@@ -20,3 +20,4 @@ export * from './source-login';
 
 // Sync records: TMDB-keyed, newest wins (pure; built in the renderer, merged in main)
 export * from './sync-records';
+export * from './setup-body';

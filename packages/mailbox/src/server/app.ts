@@ -6,8 +6,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import {
-  CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, MAX_BOX_BYTES, MAX_DROP_BYTES, POW_BITS_HEADER, POW_HEADER, TIME_HEADER, VERSION_HEADER,
-  checkPow, normaliseCode, powBitsFor, powInput, versionAtLeast, type ErrorCode,
+  APP_HEADER, CHALLENGE_HEADER, CHALLENGE_TTL_MS, LEVEL_HEADER, MAX_BOX_BYTES, MAX_DROP_BYTES, POW_BITS_HEADER, POW_HEADER, TIME_HEADER, VERSION_HEADER,
+  appKindOf, checkPow, normaliseCode, powBitsFor, powInput, versionAtLeast, type AppKind, type ErrorCode,
 } from '../protocol/index.js';
 import { KnockStore } from './store.js';
 import { Downloads, SeenProofs } from './limits.js';
@@ -40,7 +40,7 @@ export interface MailboxOptions {
   /** The live knobs (settings.ts LiveSettings in production), read on every request */
   settings?: () => Settings;
   // Fixed overrides (tests), used when no `settings` is given
-  powBits?: number; minVersion?: string; maxStoredBytes?: number;
+  powBits?: number; minVersion?: string; minTvVersion?: string; maxStoredBytes?: number;
   largeDropBytesPerHour?: number; paused?: boolean; largeDropsPaused?: boolean;
   syncPaused?: boolean; newGroupsPaused?: boolean; busyPerMinute?: number; listInflightBytes?: number;
   smallListInflightBytes?: number; listHoldMs?: number; smallListHoldMs?: number;
@@ -62,6 +62,7 @@ export function createApp(opts: MailboxOptions = {}) {
   const fixed: Settings = {
     ...DEFAULTS,
     minVersion: opts.minVersion ?? '0.0.0',
+    minTvVersion: opts.minTvVersion ?? '0.0.0',
     ...(opts.powBits !== undefined && { powBits: opts.powBits }),
     ...(opts.maxStoredBytes !== undefined && { dropMemoryMb: opts.maxStoredBytes / (1024 * 1024) }),
     ...(opts.largeDropBytesPerHour !== undefined && { largeDropMbPerHour: opts.largeDropBytesPerHour / (1024 * 1024) }),
@@ -147,7 +148,10 @@ export function createApp(opts: MailboxOptions = {}) {
   app.use('/v1/*', (c, next) => (DROP_ROUTE.test(c.req.path) ? large : BOX_ROUTE.test(c.req.path) && c.req.method === 'PUT' ? box : small)(c, next));
 
   app.use('/v1/*', async (c, next) => {
-    if (!versionAtLeast(c.req.header(VERSION_HEADER) ?? '', cfg().minVersion)) return err(c, 426, 'update');
+    const kind = appKindOf(c.req.header(APP_HEADER));
+    if (kind === null) return err(c, 400, 'bad-request');
+    const floors = { desktop: cfg().minVersion, tv: cfg().minTvVersion } satisfies Record<AppKind, string>;
+    if (!versionAtLeast(c.req.header(VERSION_HEADER) ?? '', floors[kind])) return err(c, 426, 'update');
     await next();
   });
 
