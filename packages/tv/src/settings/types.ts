@@ -30,8 +30,9 @@ export interface SettingsStore {
   removeSource(id: string): Promise<void>;
   setApiKey(kind: ApiKeyKind, value: string | null): Promise<void>;
   setSettings(values: TvSettingValues): Promise<void>;
-  /** Everything at once (a received setup); one write, one change event. */
-  replaceAll(next: StoreSnapshot): Promise<void>;
+  /** A change to everything at once (a received setup), run in the save queue on the current state; one write, one
+   *  change event. Returns what `change` returns. */
+  update<T>(change: (draft: StoreSnapshot) => T): Promise<T>;
   snapshot(): StoreSnapshot;
   onChange(fn: () => void): () => void;
 }

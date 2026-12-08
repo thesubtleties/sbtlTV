@@ -47,6 +47,14 @@ describe('a received setup', () => {
     expect(s.apiKey('tmdb')).toBe('mine');
   });
 
+  it('a change saved while the setup is applied is kept (apply runs in the save queue)', async () => {
+    let slow = true;
+    const files = mem();
+    const s = await openSettingsStore({ files, vault: { seal: async (t) => { if (slow) { slow = false; await new Promise((r) => setTimeout(r, 30)); } return t; }, open: async (t) => t, reset: async () => {} }, dir: '/d', newId: () => 'n1' });
+    await Promise.all([s.addSource({ id: 'mine', name: 'Mine', type: 'm3u', url: 'http://m.example/x' }), applyReceived(s, body({ sources: [home] }))]);
+    expect(s.summaries().map((x) => x.id).sort()).toEqual(['a1', 'mine']);
+  });
+
   it('the preview is what apply does', async () => {
     const s = await store(); const b = body({ sources: [home], apiKeys: { tmdb: 't' }, settings: { theme: 'light' }, lists: { watchlist: [1] } });
     const planned = planReceived(b, s.snapshot());

@@ -126,7 +126,7 @@ export async function openSettingsStore(deps: { files: StoreFiles; vault: Vault;
       return commit((n) => { if (v === null || v === '') delete n.secrets.apiKeys[k]; else n.secrets.apiKeys[k] = v; });
     },
     async setSettings(values) { checkSettings(values); await commit((n) => { n.settings = { ...n.settings, ...values }; }); },
-    replaceAll(next: StoreSnapshot) { return commit((n) => { n.sources = next.sources; n.secrets = next.secrets; n.settings = next.settings; }); },
+    update<T>(change: (draft: StoreSnapshot) => T) { let out!: T; return commit((n) => { out = change(n); }).then(() => out); },
     snapshot: (): StoreSnapshot => copy(cur),
     onChange(fn) { listeners.add(fn); return () => { listeners.delete(fn); }; },
   };

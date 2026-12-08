@@ -1,7 +1,7 @@
 // What a desktop "Send a setup" does on the TV (spec 2026-12-06 section 6). One plan drives both the preview and the
 // apply, so what the person accepts is exactly what happens. Same merge rule as desktop: only what was sent changes.
-import { DESKTOP_ONLY_SETTING_KEYS, TV_SETTING_KEYS, previewHost, type SetupBody, type TvSettingKey } from '@sbtltv/core';
-import type { ApiKeyKind, SettingsStore, StoreSnapshot, TvSettingValues, TvSource } from './types';
+import { DESKTOP_ONLY_SETTING_KEYS, TV_SETTING_KEYS, previewHost, type SetupBody, type SetupSettingValues, type TvSettingKey } from '@sbtltv/core';
+import type { ApiKeyKind, SettingsStore, StoreSnapshot, TvSource } from './types';
 
 export interface SourcePlan {
   name: string; type: 'xtream' | 'm3u' | 'epg'; host: string | null;
@@ -16,8 +16,8 @@ export interface ReceivedPlan {
 const KEY_NAMES: Record<ApiKeyKind, string> = { tmdb: 'TMDB', posterDb: 'RatingPosterDB', subdl: 'SubDL' };
 const KEY_KINDS = Object.keys(KEY_NAMES) as ApiKeyKind[];
 
-function build(body: SetupBody, cur: StoreSnapshot): { plan: ReceivedPlan; next: StoreSnapshot } {
-  const next = JSON.parse(JSON.stringify(cur)) as StoreSnapshot;
+/** Applies `body` to `next` (a draft the caller owns) and says what it did. */
+function build(body: SetupBody, next: StoreSnapshot): ReceivedPlan {
   const sources: SourcePlan[] = [];
   for (const s of body.sources ?? []) {
     if (s.url.startsWith('imported:')) { sources.push({ name: s.name, type: s.type, host: null, action: 'skip', login: 'none', reason: 'from-file' }); continue; }
@@ -42,24 +42,20 @@ function build(body: SetupBody, cur: StoreSnapshot): { plan: ReceivedPlan; next:
   for (const k of KEY_KINDS) { const v = body.apiKeys?.[k]; if (v) { next.secrets.apiKeys[k] = v; apiKeys.push(KEY_NAMES[k]); } }
   const got = body.settings ?? {};
   const settings = TV_SETTING_KEYS.filter((k) => got[k] !== undefined);
-  next.settings = { ...next.settings, ...Object.fromEntries(settings.map((k) => [k, got[k]])) } as TvSettingValues;
+  const put = <K extends TvSettingKey>(k: K, v: SetupSettingValues[K]) => { next.settings[k] = v; };
+  for (const k of settings) put(k, got[k]!);
   return {
-    plan: {
       sources, apiKeys, settings,
       layoutIgnored: DESKTOP_ONLY_SETTING_KEYS.some((k) => got[k] !== undefined),
       lists: { favorites: body.lists?.favorites?.length ?? 0, watchlist: body.lists?.watchlist?.length ?? 0, progress: body.lists?.progress?.length ?? 0 },
-    },
-    next,
   };
 }
 
-export const planReceived = (body: SetupBody, current: StoreSnapshot): ReceivedPlan => build(body, current).plan;
+/** What applying would do (a snapshot is the store's copy, so planning never touches the store). */
+export const planReceived = (body: SetupBody, current: StoreSnapshot): ReceivedPlan => build(body, current);
 
-export async function applyReceived(store: SettingsStore, body: SetupBody): Promise<ReceivedPlan> {
-  const { plan, next } = build(body, store.snapshot());
-  await store.replaceAll(next);
-  return plan;
-}
+/** Applies it in the store's save queue, on the state current at that moment. */
+export const applyReceived = (store: SettingsStore, body: SetupBody): Promise<ReceivedPlan> => store.update((draft) => build(body, draft));
 
 const TYPE: Record<SourcePlan['type'], string> = { xtream: 'Xtream', m3u: 'M3U', epg: 'Guide' };
 export function previewLines(p: ReceivedPlan): string[] {

@@ -114,7 +114,7 @@ describe('settings store', () => {
     const { s } = await open(f, vault); await s.addSource({ ...xtream, id: 'a1' });
     let told = 0; s.onChange(() => told++);
     fail = true;
-    await expect(s.replaceAll({ sources: [], secrets: { sources: {}, apiKeys: {} }, settings: {} })).rejects.toThrow('keystore busy');
+    await expect(s.update((d) => { d.sources = []; d.secrets = { sources: {}, apiKeys: {} }; })).rejects.toThrow('keystore busy');
     await expect(s.setApiKey('tmdb', 'k')).rejects.toThrow();
     expect(s.summaries().map((x) => x.id)).toEqual(['a1']);
     expect(s.apiKey('tmdb')).toBeUndefined();
