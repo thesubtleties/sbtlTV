@@ -41,4 +41,12 @@ class FileOpsTest {
     names.forEach { File(d, it).writeText("") }
     assertEquals(names.sorted(), FileOps.list(d.path))
   }
+
+  @Test fun atomicWriteReplacesTheFileAndLeavesNoTemp() {
+    val d = dir(); val p = File(d, "s.json").path
+    FileOps.writeAtomic(p, "one é")
+    FileOps.writeAtomic(p, "two")
+    assertEquals("two", File(p).readText())
+    assertEquals(listOf("s.json"), d.list()!!.toList())
+  }
 }

@@ -32,6 +32,18 @@ export interface Spec extends TurboModule {
   fetchText(url: string, maxBytes: number): Promise<{ status: number; statusText: string; location: string; text: string }>;
   gunzipFile(src: string, dest: string, maxBytes: number): Promise<void>;
   sha256File(path: string): Promise<string>;
+  // Setup and relay: SecureRandom bytes (base64), the relay's proof-of-work (own thread; cancelPow(id) stops it),
+  // a received setup's gzip (capped), and the Keystore box for the TV's secrets (base64 iv+ciphertext+tag).
+  randomBytes(n: number): string;
+  cancelPow(id: number): boolean;
+  solvePow(input: string, bits: number, start: number, id: number): Promise<string>;
+  sealSecret(text: string): Promise<string>;
+  openSecret(sealed: string): Promise<string>;
+  resetSecretKey(): Promise<void>;
+  // Replace a file so a power cut leaves the old or the new one (tmp + fsync + rename + folder fsync), off the JS thread.
+  writeAtomic(path: string, text: string): Promise<void>;
+  // A received drop: strict base64, AES-256-GCM open with the knock's aad, capped gunzip -> the setup's text.
+  openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   // Android's low-memory signal (onTrimMemory level; only the levels TrimLevels.kt forwards).
   readonly onTrimMemory: CodegenTypes.EventEmitter<number>;
 }

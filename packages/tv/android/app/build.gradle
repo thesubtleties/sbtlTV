@@ -77,6 +77,9 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+// The TV app numbers its own releases; packages/tv/package.json is the one place (the relay reads it too).
+def tvPackage = new groovy.json.JsonSlurper().parse(file("../../package.json"))
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -88,7 +91,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
-        versionName "1.0"
+        versionName tvPackage.version
     }
     signingConfigs {
         debug {
@@ -141,7 +144,7 @@ tasks.matching { it.name.startsWith("createBundle") && it.name.endsWith("JsAndAs
 
 // A plain release must not carry the debug screen: it trusts a localhost handoff for test logins. Checked on the
 // built JS and worker bundles (Hermes bytecode keeps strings readable), so no build path can slip it in.
-def debugOnlyStrings = ["127.0.0.1:8765", "sbtl-test-sources", "sbtlTV stick test"]
+def debugOnlyStrings = ["127.0.0.1:8765", "127.0.0.1:8787", "sbtl-test-sources", "sbtlTV stick test", "Reset secrets key"]
 tasks.matching { it.name == "createBundleReleaseJsAndAssets" || it.name == "bundleReleaseWorkerJs" }.configureEach { t ->
     t.doLast {
         if (System.getenv("SBTL_DEBUG_SCREEN") == "1") return

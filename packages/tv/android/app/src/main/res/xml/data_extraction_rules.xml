@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: nothing of the app's own files leaves the device, neither to a cloud backup nor to a new device
+     (logins and API keys are sealed by a Keystore key that never leaves this one anyway). -->
+<data-extraction-rules>
+  <cloud-backup>
+    <exclude domain="root" path="." />
+  </cloud-backup>
+  <device-transfer>
+    <exclude domain="root" path="." />
+  </device-transfer>
+</data-extraction-rules>

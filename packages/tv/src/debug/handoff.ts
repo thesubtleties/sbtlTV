@@ -24,3 +24,6 @@ export async function readTestLogins(): Promise<Source[]> {
 export async function sendToTestComputer(name: string, text: string): Promise<void> {
   await fetch(`${HANDOFF}/upload/${encodeURIComponent(name)}`, { method: 'POST', body: text }).catch(() => undefined);
 }
+
+// The store holds the test logins (sealed) once they're moved in: their plain copy goes.
+export function forgetTestLogins(): void { native.remove(`${native.dirs().document}/sbtl-test-sources.json`); }

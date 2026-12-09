@@ -1,10 +1,13 @@
 import { AppState, Platform as RNPlatform } from 'react-native';
-import type { DataRequestBody, DataSettings, ReplyForBody, Source } from '@sbtltv/core';
+import type { DataRequestBody, ReplyForBody, Source } from '@sbtltv/core';
 import type { SyncJob } from '@sbtltv/data';
 import { native as SbtlNative } from '../native/sbtl-native';
 import type { DataClient } from '../client/data-client';
 import type { TvControlReply } from '../worker/protocol';
-import { readTestLogins, sendToTestComputer } from './handoff';
+import { TV_VERSION } from '../app-version';
+import { forgetTestLogins, readTestLogins, sendToTestComputer } from './handoff';
+import { getSettingsStore } from '../settings/rn-store';
+import { connectStore, dataSettingsFrom } from '../settings/data-settings';
 import { mbFromKb, startFrameGaps, startMeasure, type Measured } from './measure';
 import { finishLineTargets, leftTheFront, prebuiltOutcome, type AppStateChange, type Prebuilt, type StageFacts } from './targets';
 
@@ -15,7 +18,6 @@ type Counts = Extract<TvControlReply, { type: 'debug-counts' }>;
 
 const docs = () => SbtlNative.dirs().document;
 const mbFromBytes = (b: number) => Math.round((b / 1048576) * 10) / 10;
-const settings: DataSettings = { epgRefreshHours: 6, vodRefreshHours: 24, allowLanSources: false, debugLoggingEnabled: true };
 const STAGE_TIMEOUT_MS = 30 * 60_000;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // A job worker closes after 3 idle minutes (coordinator SYNC_IDLE_MS): wait past it for the data-worker-only idle.
@@ -40,11 +42,14 @@ export function ensureInit(client: DataClient): Promise<Source[]> {
   let p = started.get(client);
   if (!p) {
     p = (async () => {
-      const sources = await readTestLogins();
+      // The store holds the logins (sealed); the debug test logins move into it once, then their plain copy goes.
+      const store = await getSettingsStore();
+      if (store.summaries().length === 0) { for (const s of await readTestLogins()) await store.addSource(s); forgetTestLogins(); }
       const ready = nextControl(client, (r): r is Extract<TvControlReply, { type: 'ready' }> => r.type === 'ready', 60_000);
-      client.control({ type: 'init', sources, settings, appVersion: '0.0.1' });
+      client.control({ type: 'init', sources: store.sources(), settings: dataSettingsFrom(store.settings()), appVersion: TV_VERSION });
       await ready;
-      return sources;
+      connectStore(client, store);
+      return store.sources();
     })();
     started.set(client, p);
     p.catch(() => started.delete(client));

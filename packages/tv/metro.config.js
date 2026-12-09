@@ -4,12 +4,17 @@ const { getDefaultConfig } = require('expo/metro-config');
 const root = path.resolve(__dirname, '..');
 const shared = { '@sbtltv/core': 'core', '@sbtltv/local-adapter': 'local-adapter', '@sbtltv/data': 'data' };
 const config = getDefaultConfig(__dirname);
-config.watchFolders = [...Object.values(shared).map((p) => path.join(root, p)), path.join(root, 'electron/src')];
+config.watchFolders = [...Object.values(shared).map((p) => path.join(root, p)), path.join(root, 'electron/src'), path.join(root, 'mailbox')];
 config.resolver.nodeModulesPaths = [path.join(__dirname, 'node_modules')];
 const { appScreenFile } = require('./screen');
 config.resolver.resolveRequest = (context, name, platform) => {
   // The debug screen only when the bundle is built with SBTL_DEBUG_SCREEN=1 (screen.js).
   if (name === './src/app-screen' && context.originModulePath === path.join(__dirname, 'App.tsx')) return { type: 'sourceFile', filePath: path.join(__dirname, appScreenFile(process.env)) };
+  // The relay protocol's node:crypto is the TV shim (noble + native random bytes); nothing else on the TV uses node:crypto.
+  if (name === 'node:crypto') return { type: 'sourceFile', filePath: path.join(__dirname, 'src/shims/node-crypto.ts') };
+  // @sbtltv/mailbox/<path> -> packages/mailbox/src/<path>.ts (the TV imports single files, never the indexes).
+  if (name === '@sbtltv/mailbox/eff-wordlist') return { type: 'sourceFile', filePath: path.join(root, 'mailbox/src/protocol/eff-wordlist.ts') };
+  if (name.startsWith('@sbtltv/mailbox/')) return { type: 'sourceFile', filePath: path.join(root, 'mailbox/src', `${name.slice('@sbtltv/mailbox/'.length)}.ts`) };
   if (shared[name]) return { type: 'sourceFile', filePath: path.join(root, shared[name], 'src/index.ts') };
   // The shared packages import their own files as './x.js' (TypeScript ESM style): those are .ts on disk.
   if (name.startsWith('.') && name.endsWith('.js')) {

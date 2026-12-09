@@ -12,6 +12,8 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
 import java.io.File
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 
@@ -101,6 +103,35 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   }
   override fun gunzipFile(src: String, dest: String, maxBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_GZIP") { Transfers.gunzipFile(src, dest, maxBytes.toLong(), life); null }
   override fun sha256File(path: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { Transfers.sha256File(path, life) }
+
+  // Setup and relay (spec 2026-12-06): random bytes for the relay crypto, the proof-of-work, a received setup's gzip,
+  // and the Keystore box for the TV's secrets.
+  private val random = SecureRandom()
+  private val powCancelled = ConcurrentHashMap.newKeySet<Int>()
+  override fun randomBytes(n: Double): String = ByteArray(n.toInt()).also { random.nextBytes(it) }.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+  override fun cancelPow(id: Double): Boolean { powCancelled.add(id.toInt()); return true }
+  override fun solvePow(input: String, bits: Double, start: Double, id: Double, promise: Promise) = slow(Pools.work, promise, "ERR_POW") {
+    try { Pow.solveParallel(input, bits.toInt(), start.toLong(), Pools.POW_THREADS, Pools.powSearch) { powCancelled.contains(id.toInt()) || life.cancelled } } finally { powCancelled.remove(id.toInt()) }
+  }
+  override fun sealSecret(text: String, promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Base64.encodeToString(SecretBox.seal(Vault.key(), text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP) }
+  // ERR_SECRET_LOST only when the box can never open (no key, tag mismatch, key invalidated, damaged data): the store
+  // then resets. Any other failure (the keystore not ready at boot) is ERR_SECRET and the store tries again later.
+  override fun openSecret(sealed: String, promise: Promise) = Pools.io.execute {
+    try {
+      life.check()
+      val key = Vault.existingKey()
+      if (key == null) promise.reject("ERR_SECRET_LOST", "no key")
+      else promise.resolve(String(SecretBox.open(key, Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8))
+    } catch (e: Throwable) { promise.reject(if (Vault.provesLoss(e)) "ERR_SECRET_LOST" else "ERR_SECRET", e.message ?: e.javaClass.simpleName, e) }
+  }
+  // The drop as the relay sent it (base64, decoded strictly: it must re-encode to the same text, as decodeB64 checks).
+  override fun openDrop(sealedB64: String, keyB64: String, aadB64: String, maxBytes: Double, promise: Promise) = slow(Pools.io, promise, "ERR_DROP") {
+    val sealed = Base64.decode(sealedB64, Base64.NO_WRAP)
+    require(Base64.encodeToString(sealed, Base64.NO_WRAP) == sealedB64) { "bad base64" }
+    Drop.open(sealed, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), maxBytes.toInt())
+  }
+  override fun writeAtomic(path: String, text: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.writeAtomic(path, text); null }
+  override fun resetSecretKey(promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Vault.reset(); null }
 
   // Runs on one of the module's pools (net for network waits, io for file work); the size cap keeps its own code everywhere (TS adapters turn it into today's text).
   private fun slow(pool: ExecutorService, promise: Promise, code: String, work: () -> Any?) {

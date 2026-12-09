@@ -16,6 +16,11 @@ export interface SbtlNative {
   fetchToFile(url: string, dest: string, maxBytes: number, decoded: boolean): Promise<FetchResult>;
   fetchText(url: string, maxBytes: number): Promise<TextFetch>;
   gunzipFile(src: string, dest: string, maxBytes: number): Promise<void>; sha256File(p: string): Promise<string>;
+  randomBytes(n: number): Uint8Array; cancelPow(id: number): void;
+  solvePow(input: string, bits: number, start: number, id: number): Promise<string>;
+  sealSecret(text: string): Promise<string>; openSecret(sealed: string): Promise<string>; resetSecretKey(): Promise<void>;
+  writeAtomic(p: string, text: string): Promise<void>;
+  openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   onTrimMemory(fn: (level: number) => void): () => void;
 }
 
@@ -47,5 +52,9 @@ export function wrapNative(n: Spec): SbtlNative {
     fetchText: async (u, m) => { const r = await n.fetchText(u, m); return { ...r, location: r.location || null }; },
     gunzipFile: (s, d, m) => n.gunzipFile(s, d, m), sha256File: (p) => n.sha256File(p),
     onTrimMemory: (fn) => { const sub = n.onTrimMemory(fn); return () => sub.remove(); },
+    randomBytes: (k) => fromBase64(n.randomBytes(k)), cancelPow: (id) => { n.cancelPow(id); },
+    solvePow: (i, b, s, id) => n.solvePow(i, b, s, id),
+    sealSecret: (t) => n.sealSecret(t), openSecret: (s) => n.openSecret(s), resetSecretKey: () => n.resetSecretKey(),
+    writeAtomic: (p, t) => n.writeAtomic(p, t), openDrop: (s, k, a, m) => n.openDrop(s, k, a, m),
   };
 }
