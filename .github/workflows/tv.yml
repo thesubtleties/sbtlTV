@@ -11,6 +11,7 @@ on:
       - 'packages/data/**'
       - 'packages/core/**'
       - 'packages/local-adapter/**'
+      - 'packages/mailbox/**'
       - 'packages/electron/src/log-redact.ts'
       - '.github/workflows/tv.yml'
   pull_request:
@@ -20,6 +21,7 @@ on:
       - 'packages/data/**'
       - 'packages/core/**'
       - 'packages/local-adapter/**'
+      - 'packages/mailbox/**'
       - 'packages/electron/src/log-redact.ts'
       - '.github/workflows/tv.yml'
   workflow_dispatch:
@@ -44,8 +46,13 @@ jobs:
         with: { node-version: 24, cache: npm, cache-dependency-path: packages/tv/package-lock.json }
       - id: install
         run: npm ci --ignore-scripts && npm run patch
+      # The receive tests run the real relay app (packages/mailbox): its own dependencies, from the workspace lockfile.
+      - name: Relay package dependencies
+        working-directory: .
+        run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts --filter @sbtltv/mailbox
       - run: npx tsc --noEmit
-      - run: npx vitest run
+      # npm test = the unit tests and the crypto shim's parity tests against Node (vitest.shim.config.ts)
+      - run: npm test
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
