@@ -83,3 +83,11 @@ describe('applyRecords: a newer local row wins (lens 7)', () => {
     expect(await db.watchProgress.get('episode_1399_S1_E3')).toBeTruthy();
   });
 });
+
+describe('applyRecords: a local episode row without its season fields (old imported data)', () => {
+  it('an older record still leaves a newer local row alone', async () => {
+    await db.watchProgress.put({ id: 'episode_1399_S1_E3', type: 'episode', tmdb_id: 1399, position: 2500, duration: 3000, progress: 83, completed: false, updated_at: new Date(9_000) });
+    await applyRecords([{ k: 'pe', series: 1399, s: 1, e: 3, name: 'GoT', pos: 10, dur: 3000, done: false, at: 5_000 }], lookupNone);
+    expect((await db.watchProgress.get('episode_1399_S1_E3'))?.position).toBe(2500);
+  });
+});

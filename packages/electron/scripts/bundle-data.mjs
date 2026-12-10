@@ -59,11 +59,11 @@ if (existsSync('src/mailbox/mailbox-ipc.ts')) {
   });
 }
 
-// Main-process files that re-export shared workspace code (the setup format from @sbtltv/core, the word
-// list from @sbtltv/mailbox): tsc emits them with bare imports Node can't load at runtime, so each is
+// Main-process files that use shared workspace code (the setup format from @sbtltv/core, the word list and the
+// drop payloads from @sbtltv/mailbox): tsc emits them with bare imports Node can't load at runtime, so each is
 // rebuilt self-contained over tsc's output. Their imports of this package's own modules stay imports.
 await build({
-  entryPoints: ['src/setup-body.ts', 'src/eff-wordlist.ts'],
+  entryPoints: ['src/setup-body.ts', 'src/eff-wordlist.ts', 'src/setup-send.ts'],
   outdir: 'dist',
   allowOverwrite: true,
   bundle: true,
@@ -82,7 +82,7 @@ await build({
 // Guard: main loads these straight from dist, and the packaged app has no .ts files (electron-builder drops them), so
 // a bare workspace import would only break the packaged app: dev and tests can still load the .ts through the
 // symlinks. Each must be self-contained (no @sbtltv import) and carry no settings store of its own.
-for (const file of ['dist/setup-body.js', 'dist/eff-wordlist.js']) {
+for (const file of ['dist/setup-body.js', 'dist/eff-wordlist.js', 'dist/setup-send.js']) {
   const { readFileSync } = await import('node:fs');
   const out = readFileSync(file, 'utf8');
   if (/\b(?:from|import)\s*\(?\s*["']@sbtltv\//.test(out)) {

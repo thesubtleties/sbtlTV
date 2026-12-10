@@ -6,7 +6,7 @@
 import { app, ipcMain, safeStorage, type WebContents } from 'electron';
 import path from 'node:path';
 import { SYNCED_SETTING_KEYS, validateRecord, type SyncRecord, type SyncedSettingKey } from '@sbtltv/core';
-import { SyncEngine, SyncStore, type Sealer } from '@sbtltv/mailbox/client';
+import { SyncEngine, SyncStore, nodeSyncFiles, type Sealer } from '@sbtltv/mailbox/client';
 import { relayTransport } from './relay-transport.js';
 
 const sealer: Sealer = {
@@ -28,7 +28,7 @@ export function registerSync(deps: {
 }) {
   const send = (channel: string, data?: unknown) => { const w = deps.renderer(); if (w && !w.isDestroyed()) w.send(channel, data); };
   const engine = new SyncEngine({
-    store: new SyncStore(path.join(app.getPath('userData'), 'sync-state.json'), sealer),
+    store: new SyncStore(nodeSyncFiles(path.join(app.getPath('userData'), 'sync-state.json')), sealer),
     transport: (auth) => relayTransport({ auth }),
     defaultName: platformName(),
     log: deps.log,

@@ -1,54 +1,24 @@
-import { randomBytes, randomInt } from 'node:crypto';
 /**
  * The body for Send to a device: the picked parts of this computer's setup (only the picked
  * sources), plus providers and keys typed in just for this send (never saved here). Pure.
  */
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
+import { packSetupText, parseJoin, type JoinPayload } from '@sbtltv/mailbox/drop';
 import { validateSetupBody, type SetupBody, type SetupPart, type SetupSource } from './setup-body.js';
+
+export { fitsInDrop, packJoin, type JoinPayload } from '@sbtltv/mailbox/drop';
 
 /** A received setup may unpack to at most this (the sealed drop is at most 2 MB; this stops a zip bomb). */
 export const MAX_RECEIVED_BYTES = 64 * 1024 * 1024;
 
-/** The mailbox's drop limit (@sbtltv/mailbox MAX_DROP_BYTES, 2 MB sealed) minus what sealing adds (nonce 12 + tag 16). */
-const DROP_LIMIT_BYTES = 2 * 1024 * 1024;
-const SEAL_OVERHEAD = 28;
-
-/** Checked before ringing, so nobody reads out a code and matches words for a send that can't go. */
-export function fitsInDrop(packed: Buffer): boolean {
-  return packed.length + SEAL_OVERHEAD <= DROP_LIMIT_BYTES;
-}
-
 export function packSetup(body: SetupBody): Buffer {
-  return gzipSync(Buffer.from(JSON.stringify(body)));
-}
-
-/** A join to someone's sync, carried by the knock instead of a setup: their group key and computer names. */
-export interface JoinPayload { key: string; computers: { id: string; name: string }[] }
-
-/**
- * Padded with 1.5-6 KB of random filler (it doesn't compress): sealed, a join is then the size of a
- * small setup, so the relay can't tell "Add a computer" from "Send a setup" by size.
- */
-export function packJoin(j: JoinPayload): Buffer {
-  const pad = randomBytes(1500 + randomInt(0, 3000)).toString('base64');
-  return gzipSync(Buffer.from(JSON.stringify({ sbtlSync: 1, key: j.key, computers: j.computers, pad })));
-}
-
-function validateJoin(o: Record<string, unknown>): JoinPayload {
-  const key = o.key;
-  if (typeof key !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(key) || Buffer.from(key, 'base64').length !== 32) throw new Error('invalid: join key');
-  if (!Array.isArray(o.computers) || o.computers.length < 1 || o.computers.length > 10) throw new Error('invalid: join computers');
-  const computers = o.computers.map((c: unknown) => {
-    const x = c as Record<string, unknown> | null;
-    if (!x || typeof x.id !== 'string' || !/^[0-9a-f]{32}$/.test(x.id) || typeof x.name !== 'string' || !x.name || x.name.length > 60) throw new Error('invalid: join computer');
-    return { id: x.id, name: x.name };
-  });
-  return { key, computers };
+  return packSetupText(JSON.stringify(body));
 }
 
 export function unpackDrop(payload: Buffer): { kind: 'setup'; body: SetupBody } | { kind: 'join'; join: JoinPayload } {
   const v: unknown = JSON.parse(gunzipSync(payload, { maxOutputLength: MAX_RECEIVED_BYTES }).toString('utf8'));
-  if (v && typeof v === 'object' && (v as Record<string, unknown>).sbtlSync === 1) return { kind: 'join', join: validateJoin(v as Record<string, unknown>) };
+  const join = parseJoin(v);
+  if (join) return { kind: 'join', join };
   return { kind: 'setup', body: validateSetupBody(v) };
 }
 

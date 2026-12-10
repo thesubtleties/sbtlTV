@@ -9,6 +9,7 @@ import { createApp } from '../server/app.js';
 import { Transport } from './transport.js';
 import { SyncClient } from './sync.js';
 import { SyncStore } from './sync-store.js';
+import { nodeSyncFiles } from './sync-store-node.js';
 import { SyncEngine, uniqueName, type SyncView } from './sync-engine.js';
 import { fakeSealer } from './sync-test-helpers.js';
 
@@ -26,7 +27,7 @@ function world() {
     const holder = { current: {} as Record<string, unknown> };
     // The page writes what it's handed and confirms it (as App.tsx does after applyRecords)
     const e: SyncEngine = new SyncEngine({
-      store: new SyncStore(join(dirPath, 'sync-state.json'), fakeSealer(sealerOn)),
+      store: new SyncStore(nodeSyncFiles(join(dirPath, 'sync-state.json')), fakeSealer(sealerOn)),
       transport: (auth) => new Transport({ base: 'http://x', version: '0.17.0', bits: 4, auth, fetch: send }),
       defaultName: name, log: (l) => { got.logs.push(l); }, timers: false, now: () => t,
       onApply: (r) => { got.applied.push(...r); queueMicrotask(() => e.confirm(r)); }, onSettings: (v) => { got.settings.push(v); },
@@ -418,7 +419,7 @@ describe('SyncEngine', () => {
     let on = false;
     const late = { ...fakeSealer(), available: () => on };
     const again = new SyncEngine({
-      store: new SyncStore(join(a.dirPath, 'sync-state.json'), late),
+      store: new SyncStore(nodeSyncFiles(join(a.dirPath, 'sync-state.json')), late),
       transport: (auth) => new Transport({ base: 'http://x', version: '0.17.0', bits: 4, auth, fetch: async (r) => w.relay().app.fetch(r) }),
       defaultName: 'x', log: () => {}, timers: false, now: w.now,
       onApply: () => {}, onSettings: () => {}, onSnapshotNeeded: () => {}, onChange: () => {},
@@ -549,7 +550,7 @@ describe('SyncEngine', () => {
     const w = world(); const { a } = await pair(w);
     const handed: SyncRecord[] = [];
     const b2 = new SyncEngine({
-      store: new SyncStore(join(mkdtempSync(join(tmpdir(), 'eng-')), 'sync-state.json'), fakeSealer()),
+      store: new SyncStore(nodeSyncFiles(join(mkdtempSync(join(tmpdir(), 'eng-')), 'sync-state.json')), fakeSealer()),
       transport: (auth) => new Transport({ base: 'http://x', version: '0.17.0', bits: 4, auth, fetch: async (r) => w.relay().app.fetch(r) }),
       defaultName: 'B', log: () => {}, timers: false, now: w.now,
       onApply: (r) => { handed.push(...r); },   // never confirms: no page listening
@@ -655,7 +656,7 @@ describe('SyncEngine (lens 7)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const live = new SyncEngine({
-        store: new SyncStore(join(a.dirPath, 'sync-state.json'), fakeSealer()),
+        store: new SyncStore(nodeSyncFiles(join(a.dirPath, 'sync-state.json')), fakeSealer()),
         transport: (auth) => new Transport({ base: 'http://x', version: '0.17.0', bits: 4, auth, fetch: w.send }),
         defaultName: 'x', log: () => {}, timers: true, now: w.now,
         onApply: () => {}, onSettings: () => {}, onSnapshotNeeded: () => {}, onChange: () => {},

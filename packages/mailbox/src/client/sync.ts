@@ -1,6 +1,8 @@
 // packages/mailbox/src/client/sync.ts
 /** Sync's side of the relay: one sealed box per computer in a group the relay can't read. */
-import { MAX_BOX_BYTES, MAX_COMPUTERS, decodeB64, type EpochRes, type ListRes, type PutBoxRes, type RekeyRes } from '../protocol/index.js';
+import { MAX_BOX_BYTES, MAX_COMPUTERS } from '../protocol/sync.js';
+import { decodeB64 } from '../protocol/pairing.js';
+import type { EpochRes, ListRes, PutBoxRes, RekeyRes } from '../protocol/messages.js';
 import { MailboxError, type Transport } from './transport.js';
 
 /** Biggest list reply: every computer's box as base64 inside JSON. */

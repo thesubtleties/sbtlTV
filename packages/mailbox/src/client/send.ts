@@ -1,5 +1,7 @@
 /** The giving side of a knock: rings a code, checks the commitment, seals and drops the payload. */
-import { checkReveal, decodeB64, dropAad, dropKey, knockWords, newKeyPair, normaliseCode, seal, MAX_DROP_BYTES, type GiverPoll, type RingRes } from '../protocol/index.js';
+import { checkReveal, decodeB64, dropAad, dropKey, knockWords, newKeyPair, seal } from '../protocol/pairing.js';
+import { normaliseCode } from '../protocol/code.js';
+import { MAX_DROP_BYTES, type GiverPoll, type RingRes } from '../protocol/messages.js';
 import { MailboxError, tolerantPoll, type Transport } from './transport.js';
 
 export type SendState =
