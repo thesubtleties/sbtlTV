@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { dropAad, dropKey, exportPrivate, keyPairFromPrivate, knockWords, newKeyPair, newReceiverSecret, open, seal } from '../../../mailbox/src/protocol/pairing';
 import { checkPow, powInput } from '../../../mailbox/src/protocol/pow';
 import { EFF_WORDS } from '../../../mailbox/src/protocol/eff-wordlist';
+import { ackProof, deriveGroup, openRekey, sealBox, sealRekey } from '../../../mailbox/src/protocol/sync';
+import { createHmac } from 'node:crypto';
+import { gunzipSync } from 'zlib';
 
 const SPKI = Buffer.from('302a300506032b656e032100', 'hex');
 function nodeDropKey(privDer: Buffer, theirPub: Buffer, salt: Buffer): Buffer {
@@ -85,5 +88,35 @@ describe('the TV crypto shim matches Node', () => {
 
   it('an all-zero shared secret is refused, as Node refuses it', () => {
     expect(() => dropKey(newKeyPair(), Buffer.alloc(32), Buffer.alloc(32))).toThrow();
+  });
+
+  it('HMAC-SHA256 matches Node, in pieces as the rekey uses it', () => {
+    const key = Buffer.alloc(32, 3), k2 = Buffer.alloc(32, 9);
+    const a = createHmac('sha256', key).update('sbtl-rekey').update(k2).digest();
+    const b = real.createHmac('sha256', key).update('sbtl-rekey').update(k2).digest();
+    expect(Buffer.compare(a, b)).toBe(0);
+  });
+
+  it("Sync's group keys match Node's", () => {
+    const K = Buffer.alloc(32, 5);
+    const hk = (info: string, n: number) => Buffer.from(real.hkdfSync('sha256', K, Buffer.alloc(0), info, n));
+    expect(deriveGroup(K)).toEqual({ encKey: hk('sbtl-sync-enc', 32), macKey: hk('sbtl-sync-rekey-mac', 32), groupId: hk('sbtl-sync-group', 16).toString('hex'), accessToken: hk('sbtl-sync-token', 32).toString('base64url') });
+  });
+
+  it('a box sealed on the TV opens with Node (gzip from node:zlib here; native on the stick)', () => {
+    const g = deriveGroup(Buffer.alloc(32, 6)); const dev = 'a'.repeat(32);
+    const sealed = sealBox(g.encKey, g.groupId, dev, Buffer.from('{"v":1}'));
+    const d = real.createDecipheriv('aes-256-gcm', g.encKey, sealed.subarray(0, 12));
+    d.setAAD(Buffer.from(`sbtl-box|${g.groupId}|${dev}|1`)); d.setAuthTag(sealed.subarray(-16));
+    const padded = Buffer.concat([d.update(sealed.subarray(12, -16)), d.final()]);
+    expect(gunzipSync(padded.subarray(4, 4 + padded.readUInt32BE(0))).toString()).toBe('{"v":1}');
+  });
+
+  it("a new group key sealed to a computer opens, and only with the old group's proof", () => {
+    const old = deriveGroup(Buffer.alloc(32, 1)); const dev = newKeyPair(); const id = 'b'.repeat(32); const newK = Buffer.alloc(32, 2);
+    const sealed = sealRekey(dev.publicRaw, old.macKey, newK, old.groupId, id);
+    expect(openRekey(dev, old.macKey, sealed, old.groupId, id).equals(newK)).toBe(true);
+    expect(() => openRekey(dev, Buffer.alloc(32, 0), sealed, old.groupId, id)).toThrow('bad rekey');
+    expect(ackProof(newK, id).length).toBe(32);
   });
 });

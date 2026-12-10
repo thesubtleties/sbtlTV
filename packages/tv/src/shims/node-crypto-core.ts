@@ -1,10 +1,11 @@
-// The part of node:crypto the relay protocol uses (packages/mailbox/src/protocol: pairing, pow, code), on noble. Metro
+// The part of node:crypto the relay protocol uses (packages/mailbox/src/protocol: pairing, pow, code, sync), on noble. Metro
 // resolves `node:crypto` to node-crypto.ts (this, with native random bytes); nothing else imports it. Parity with
 // Node is node-crypto.shimtest.ts.
 import { Buffer } from 'buffer';
 import { x25519 } from '@noble/curves/ed25519.js';
 import { gcm } from '@noble/ciphers/aes.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
+import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 const SPKI = Buffer.from('302a300506032b656e032100', 'hex');
@@ -67,6 +68,12 @@ export function makeNodeCrypto(random: (n: number) => Uint8Array) {
         update(d: string | Bytes) { h.update(bytes(d)); return o; },
         digest(enc?: 'hex') { const out = Buffer.from(h.digest()); return enc === 'hex' ? out.toString('hex') : out; },
       };
+      return o;
+    },
+    createHmac(alg: string, key: Bytes) {
+      if (alg !== 'sha256') throw new Error(`unsupported hmac ${alg}`);
+      const h = hmac.create(sha256, key);
+      const o = { update(d: string | Bytes) { h.update(bytes(d)); return o; }, digest() { return Buffer.from(h.digest()); } };
       return o;
     },
     hkdfSync(alg: string, ikm: Bytes, salt: Bytes, info: string | Bytes, len: number): ArrayBuffer {
