@@ -28,6 +28,22 @@ describe('lists store', () => {
     expect(s.entries('wl')[0].local).toBeNull();
   });
 
+  it('a batch ends exactly as the same records one at a time (random sequences, local parts included)', () => {
+    let seed = 7; const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % n; };
+    for (let round = 0; round < 200; round++) {
+      const recs = Array.from({ length: 1 + rnd(12) }, () => {
+        const at = 1 + rnd(6), removed = rnd(3) === 0, tmdb = 600 + rnd(3);
+        return rnd(2) ? wl(at, removed, 'movie', tmdb) : pm(at, rnd(100), removed, tmdb);
+      });
+      const [a, b] = [open(), open()];
+      for (const s of [a, b]) { s.local(wl(2, false, 'movie', 600)); s.setLocal('wl:movie:600', { streamId: 'x' }); s.local(pm(2, 5, false, 601)); s.setLocal('pm:601', { subDelay: 1 }); }
+      a.applyIncoming(recs);
+      for (const r of recs) b.applyIncoming([r]);
+      for (const k of ['wl', 'pm'] as const) expect(a.entries(k)).toEqual(b.entries(k));
+      expect(a.records().length).toBe(b.records().length);
+    }
+  });
+
   it('the local part survives a newer record for the same title', () => {
     const s = open(); s.local(pm(1, 10)); s.setLocal('pm:9', { streamId: 'x', subDelay: 2 });
     s.applyIncoming([pm(5, 20)]);

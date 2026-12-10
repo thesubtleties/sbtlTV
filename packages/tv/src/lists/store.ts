@@ -14,6 +14,8 @@ create index if not exists entries_kind on entries(kind, removed, at desc);
 create index if not exists entries_tmdb on entries(kind, tmdb);`;
 
 const KINDS: readonly string[] = ['wl', 'pm', 'pe', 'fav'];
+/** Rows per statement: 7 values each stays far under SQLite's variable limit */
+const CHUNK = 500;
 const tmdbOf = (r: SyncRecord) => (r.k === 'wl' || r.k === 'pm' ? r.tmdb : r.k === 'pe' ? r.series : null);
 const isRemoved = (r: SyncRecord) => 'removed' in r && r.removed === true;
 type Row = { key: string; record: string; local: string | null };
@@ -22,9 +24,6 @@ const entry = (x: Row): ListEntry => ({ key: x.key, record: JSON.parse(x.record)
 export function openListsStore(db: Db): ListsStore {
   db.exec('pragma journal_mode = wal');
   db.exec(SCHEMA);
-  const get = db.prepare('select record, local from entries where key = ?');
-  const put = db.prepare(`insert into entries (key, kind, record, at, removed, tmdb, local) values (?, ?, ?, ?, ?, ?, ?)
-    on conflict(key) do update set record = excluded.record, at = excluded.at, removed = excluded.removed, tmdb = excluded.tmdb, local = excluded.local`);
   const allRecords = db.prepare('select record from entries');
   const live = db.prepare('select record from entries where removed = 0');
   const ofKind = db.prepare('select key, record, local from entries where kind = ? and removed = 0 order by at desc, key');
@@ -34,15 +33,38 @@ export function openListsStore(db: Db): ListsStore {
   const drop = db.prepare('delete from entries where key = ?');
   const dropRemovals = db.prepare('delete from entries where removed = 1');
 
-  const write = (r: SyncRecord): boolean => {
-    if (!KINDS.includes(r.k)) throw new Error('not a list record');
-    const key = recordKey(r);
-    const row = get.get(key) as { record: string; local: string | null } | undefined;
-    if (row && !isNewer(r, JSON.parse(row.record) as SyncRecord)) return false;
-    const removed = isRemoved(r);
-    // A removal takes what only this TV knew with it (as desktop deletes the row); a newer record keeps it
-    put.run(key, r.k, JSON.stringify(r), r.at, removed ? 1 : 0, tmdbOf(r), removed ? null : row?.local ?? null);
-    return true;
+  type Held = { record: SyncRecord; local: string | null };
+  /**
+   * Records written in one transaction with few native calls (on the stick 20k single-row calls took ~4 s): the rows
+   * they touch read in chunks, Sync's rule applied in memory in order (exactly as one at a time), the changed rows
+   * written back in multi-row upserts.
+   */
+  const writeAll = (records: SyncRecord[]): boolean[] => {
+    for (const r of records) if (!KINDS.includes(r.k)) throw new Error('not a list record');
+    const keys = [...new Set(records.map(recordKey))];
+    const held = new Map<string, Held>();
+    for (let i = 0; i < keys.length; i += CHUNK) {
+      const part = keys.slice(i, i + CHUNK);
+      for (const x of db.prepare(`select key, record, local from entries where key in (${part.map(() => '?').join(',')})`).all(...part) as Row[]) {
+        held.set(x.key, { record: JSON.parse(x.record) as SyncRecord, local: x.local });
+      }
+    }
+    const changed = new Set<string>();
+    const wrote = records.map((r) => {
+      const key = recordKey(r), row = held.get(key);
+      if (row && !isNewer(r, row.record)) return false;
+      // A removal takes what only this TV knew with it (as desktop deletes the row); a newer record keeps it
+      held.set(key, { record: r, local: isRemoved(r) ? null : row?.local ?? null });
+      changed.add(key);
+      return true;
+    });
+    const rows = [...changed].map((key) => { const h = held.get(key)!; return [key, h.record.k, JSON.stringify(h.record), h.record.at, isRemoved(h.record) ? 1 : 0, tmdbOf(h.record), h.local] as const; });
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const part = rows.slice(i, i + CHUNK);
+      db.prepare(`insert into entries (key, kind, record, at, removed, tmdb, local) values ${part.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')}
+        on conflict(key) do update set record = excluded.record, at = excluded.at, removed = excluded.removed, tmdb = excluded.tmdb, local = excluded.local`).run(...part.flat());
+    }
+    return wrote;
   };
   const tx = <T>(fn: () => T): T => {
     db.exec('begin immediate');
@@ -51,8 +73,8 @@ export function openListsStore(db: Db): ListsStore {
   const recordsOf = (rows: unknown[]) => (rows as { record: string }[]).map((x) => JSON.parse(x.record) as SyncRecord);
 
   return {
-    local: (r) => tx(() => write(r)),
-    applyIncoming: (records) => { tx(() => { for (const r of records) write(r); }); return records; },
+    local: (r) => tx(() => writeAll([r])[0]),
+    applyIncoming: (records) => { if (records.length) tx(() => writeAll(records)); return records; },
     records: () => recordsOf(allRecords.all()),
     liveRecords: () => recordsOf(live.all()),
     forgetRemovals: () => Number(dropRemovals.run().changes),
