@@ -3,7 +3,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TmdbMove } from '@sbtltv/core';
 import type { ListRecord } from './types';
-import { moveEntries, startMovesRunner } from './moves';
+import { moveEntries, startMovesRunner, watchMoves } from './moves';
+import { RetryableError } from '../client/data-client';
 import { open, pe, pm, wl } from './test-records';
 
 const move = (kind: 'movie' | 'series', itemId: string, from: number, to: number, seq = 1): TmdbMove => ({ seq, kind, itemId, from, to });
@@ -102,5 +103,51 @@ describe('moves runner', () => {
     expect(() => moveEntries(s, [{ seq: 1, kind: 'movie', itemId: 'src_7', from: 603, to: 604 }], 10_000)).toThrow('disk');
     s.setLocal = real;
     expect(s.entries('wl').map((e) => [e.key, e.local])).toEqual([['wl:movie:603', { streamId: 'src_7' }]]);
+  });
+});
+
+describe('watching for moves (stick: moves waited for the next match pass when Sync started before the data worker)', () => {
+  type Ev = { kind: string; progress?: { stage: string; state: string } };
+  const fakeClient = (query: (req: { type: string }) => Promise<unknown>) => {
+    const events = new Set<(e: Ev) => void>(); const controls = new Set<(r: { type: string }) => void>();
+    return {
+      client: {
+        query: vi.fn(query),
+        subscribe: (f: (e: Ev) => void) => { events.add(f); return () => { events.delete(f); }; },
+        onControl: (f: (r: { type: string }) => void) => { controls.add(f); return () => { controls.delete(f); }; },
+      },
+      ready: () => { for (const f of [...controls]) f({ type: 'ready' }); },
+      tmdbDone: () => { for (const f of [...events]) f({ kind: 'sync', progress: { stage: 'tmdb', state: 'finished' } }); },
+    };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it('a data worker not ready yet is not an error: the moves run when it says ready', async () => {
+    let up = false;
+    const f = fakeClient(async (req) => { if (!up) throw new RetryableError('data worker is starting'); return req.type === 'tmdbMoves' ? [move('movie', 'src_7', 603, 604, 3)] : { accepted: true }; });
+    const carried: TmdbMove[][] = []; const log = vi.fn();
+    watchMoves({ client: f.client as never, carry: async (m) => { carried.push(m); }, log });
+    await settle();
+    expect(carried).toEqual([]);
+    expect(log).not.toHaveBeenCalled();
+    up = true; f.ready(); await settle();
+    expect(carried.map((m) => m.map((x) => x.seq))).toEqual([[3]]);
+  });
+
+  it('runs again after every TMDB match pass, and stops listening when closed', async () => {
+    const f = fakeClient(async (req) => (req.type === 'tmdbMoves' ? [] : { accepted: true }));
+    const off = watchMoves({ client: f.client as never, carry: async () => {}, log: vi.fn() });
+    await settle(); f.tmdbDone(); await settle();
+    expect(f.client.query).toHaveBeenCalledTimes(2);
+    off(); f.tmdbDone(); f.ready(); await settle();
+    expect(f.client.query).toHaveBeenCalledTimes(2);
+  });
+
+  it('any other failure is logged by kind only (no message text)', async () => {
+    const f = fakeClient(async () => { throw new TypeError('secret detail'); });
+    const log = vi.fn();
+    watchMoves({ client: f.client as never, carry: async () => {}, log });
+    await settle();
+    expect(log.mock.calls).toEqual([['TMDB moves not applied (TypeError)']]);
   });
 });

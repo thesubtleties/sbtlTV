@@ -5,7 +5,7 @@ import type { SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { Worker } from '@ammarahmed/react-native-workers';
 import type { DataClient } from '../client/data-client';
 import { getSettingsStore } from '../settings/rn-store';
-import { startMovesRunner } from '../lists/moves';
+import { watchMoves } from '../lists/moves';
 import { createSyncClient, type TvSyncClient } from './client';
 import type { FromSyncHost, ToSyncHost } from './host-protocol';
 
@@ -26,11 +26,8 @@ export async function startSyncClient(d: StartSyncDeps): Promise<TvSyncClient> {
     },
   });
 
-  // TMDB-id moves: at start and after every TMDB match pass (as desktop's useApplyTmdbMoves); confirmed only once carried
-  const moves = d.client && startMovesRunner({ query: d.client.query, carry: (m) => sync.moves(m) });
-  const runMoves = () => { void moves?.run().catch((e: unknown) => d.log(`TMDB moves not applied (${e instanceof Error ? e.name : 'error'})`)); };
-  runMoves();
-  const offMoves = d.client?.subscribe((ev) => { if (ev.kind === 'sync' && ev.progress.stage === 'tmdb' && ev.progress.state === 'finished') runMoves(); });
+  // TMDB-id moves: confirmed only once carried (lists/moves.ts watchMoves)
+  const offMoves = d.client && watchMoves({ client: d.client, carry: (m) => sync.moves(m), log: d.log });
 
   void sync.lifecycle(AppState.currentState === 'active' ? 'active' : 'background').catch(() => {});
   const app = AppState.addEventListener('change', (s) => { if (s === 'active' || s === 'background') void sync.lifecycle(s).catch(() => {}); });

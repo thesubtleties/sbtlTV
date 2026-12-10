@@ -2,7 +2,8 @@
 // TV saved FROM THAT ROW under the old id moves to the new id, and Sync is told, as desktop's services/tmdb-moves.ts.
 // Entries saved from another provider's copy, or that came only through Sync (no local part), stay. Applying a move
 // twice changes nothing.
-import type { DataRequestBody, ReplyForBody, TmdbMove } from '@sbtltv/core';
+import type { DataEvent, DataRequestBody, ReplyForBody, TmdbMove } from '@sbtltv/core';
+import type { DataClient } from '../client/data-client';
 import type { ListEntry, ListKind, ListRecord, ListsStore } from './types';
 
 const live = (s: ListsStore, kind: ListKind, key: string): ListEntry | undefined => s.entries(kind).find((e) => e.key === key);
@@ -77,4 +78,23 @@ export function startMovesRunner(d: { query: Query; carry(moves: TmdbMove[]): Pr
       return running;
     },
   };
+}
+
+/**
+ * Runs the moves now, when the data worker says ready, and after every TMDB match pass (as desktop's useApplyTmdbMoves).
+ * Sync can start before the data worker is ready (app launch): that refusal is retryable and not logged, the 'ready'
+ * run picks the moves up. Other failures are logged by kind only. Returns the stop.
+ */
+export function watchMoves(d: { client: Pick<DataClient, 'query' | 'subscribe' | 'onControl'>; carry(moves: TmdbMove[]): Promise<void>; log(m: string): void }): () => void {
+  const runner = startMovesRunner({ query: d.client.query, carry: d.carry });
+  const run = () => {
+    void runner.run().catch((e: unknown) => {
+      if ((e as { retryable?: boolean } | null)?.retryable) return;
+      d.log(`TMDB moves not applied (${e instanceof Error ? e.name : 'error'})`);
+    });
+  };
+  const offReady = d.client.onControl((r) => { if (r.type === 'ready') run(); });
+  const offEvents = d.client.subscribe((ev: DataEvent) => { if (ev.kind === 'sync' && ev.progress.stage === 'tmdb' && ev.progress.state === 'finished') run(); });
+  run();
+  return () => { offReady(); offEvents(); };
 }
