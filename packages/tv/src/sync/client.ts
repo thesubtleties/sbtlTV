@@ -1,7 +1,7 @@
-// The UI side of Sync's worker (owner 2026-12-10): starts the worker on first use (relay, then this TV's synced
-// settings), sends requests and answers them by tag, passes on views, list changes and settings. In the background Sync
-// stops, then the worker closes; back in front a new one starts. A worker that dies fails what was waiting, and the next
-// use starts another.
+// The UI side of Sync's worker (owner 2026-12-10): starts the worker on first use (relay, this TV's synced settings, and
+// Sync itself when the app is in front), sends requests and answers them by tag, passes on views, list changes and
+// settings. In the background Sync stops, then the worker ends; something given to it there (a last change) is still
+// written and sent, then it ends again. A worker that ends, for any reason, fails what was waiting on it.
 import type { SyncRecord, TmdbMove } from '@sbtltv/core';
 import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
@@ -35,54 +35,85 @@ export interface TvSyncClient {
 const synced = (s: TvSettingValues): TvSyncedSettings => ({
   ...(s.theme !== undefined && { theme: s.theme }), ...(s.autoplayNextEpisode !== undefined && { autoplayNextEpisode: s.autoplayNextEpisode }),
 });
-type Body<M> = M extends { tag: number } ? Omit<M, 'tag'> : never;
+type Untagged<M> = M extends { tag: number } ? Omit<M, 'tag'> : never;
 
 export function createSyncClient(d: SyncClientDeps): TvSyncClient {
-  let link: SyncLink | null = null;
+  type Waiter = { resolve(v: unknown): void; reject(e: Error): void };
+  /** One worker: its link, what waits on it, how much work it was given (lifecycle steps aside), its stop in flight. */
+  type Gen = { link: SyncLink; waiting: Map<number, Waiter>; work: number; stopping: Promise<void> | null };
+  let current: Gen | null = null;
+  /** Where the app wants Sync: in front it runs; in the background a worker only finishes what it was given. */
+  let front = true;
+  let closed = false;
   let last: SyncView | null = null;
   let tag = 0;
-  const waiting = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
 
-  const onMessage = (m: FromSyncHost) => {
+  const end = (g: Gen) => {
+    if (current === g) current = null;
+    g.link.terminate();
+    for (const w of g.waiting.values()) w.reject(new Error('Sync worker stopped'));
+    g.waiting.clear();
+  };
+  const onMessage = (g: Gen) => (m: FromSyncHost) => {
     if (m.t === 'view') { last = m.view; d.onView(m.view); }
     else if (m.t === 'log') d.log(m.line);
     else if (m.t === 'listsChanged') d.onListsChanged();
     else if (m.t === 'applySettings') d.settings.setSettings(m.values).catch(() => d.log('Sync: applying settings failed'));
     else if (m.t === 'reply') {
-      const w = waiting.get(m.tag);
+      const w = g.waiting.get(m.tag);
       if (!w) return;
-      waiting.delete(m.tag);
+      g.waiting.delete(m.tag);
       if (m.ok) w.resolve(m.value);
       else w.reject(m.keyring ? new KeyringUnavailable() : new Error(m.error));
     }
   };
-  const ensure = (): SyncLink => {
-    if (link) return link;
-    const mine: SyncLink = d.spawn(onMessage, (why) => {
-      if (link !== mine) return;
-      link = null;
-      d.log(`Sync worker stopped (${why})`);
-      for (const w of waiting.values()) w.reject(new Error('Sync worker stopped'));
-      waiting.clear();
-    });
-    link = mine;
-    mine.post({ t: 'start', base: d.base });
-    mine.post({ t: 'settings', values: synced(d.settings.settings()) });
-    return mine;
-  };
-  const send = (m: ToSyncHost) => ensure().post(m);
-  const ask = <T>(m: Body<ToSyncHost>): Promise<T> => new Promise<T>((resolve, reject) => {
-    const l = ensure();
+  const post = (g: Gen, m: ToSyncHost) => { if (m.t !== 'lifecycle') g.work++; g.link.post(m); };
+  const askOn = <T>(g: Gen, m: Untagged<ToSyncHost>): Promise<T> => new Promise<T>((resolve, reject) => {
     const t = ++tag;
-    waiting.set(t, { resolve: resolve as (v: unknown) => void, reject });
-    l.post({ ...m, tag: t } as ToSyncHost);
+    g.waiting.set(t, { resolve: resolve as (v: unknown) => void, reject });
+    post(g, { ...m, tag: t } as ToSyncHost);
   });
-  const offSettings = d.settings.onChange(() => { link?.post({ t: 'settings', values: synced(d.settings.settings()) }); });
+  const ensure = (): Gen => {
+    if (closed) throw new Error('Sync client closed');
+    if (current) return current;
+    const g: Gen = { link: null as unknown as SyncLink, waiting: new Map(), work: 0, stopping: null };
+    // An error from the worker ends it (a worker that kept running beside a new one would be a second engine)
+    g.link = d.spawn(onMessage(g), () => { if (current === g) d.log('Sync worker stopped'); end(g); });
+    current = g;
+    post(g, { t: 'start', base: d.base });
+    post(g, { t: 'settings', values: synced(d.settings.settings()) });
+    if (front) askOn<void>(g, { t: 'lifecycle', state: 'active' }).catch(() => {});
+    return g;
+  };
+  /**
+   * In the background: Sync stops (its changes go out, its file is written), then the worker ends, unless the app came
+   * back meanwhile or the worker was given more since; then it is asked again.
+   */
+  const stop = (g: Gen): Promise<void> => (g.stopping ??= (async () => {
+    try {
+      for (;;) {
+        const at = g.work;
+        try { await askOn<void>(g, { t: 'lifecycle', state: 'background' }); } catch { return; }
+        if (front || current !== g) return;
+        if (g.work === at) { end(g); return; }
+      }
+    } finally { g.stopping = null; }
+  })());
+  const after = (g: Gen) => { if (!front) void stop(g); };
+  const send = (m: ToSyncHost) => { if (closed) return; const g = ensure(); post(g, m); after(g); };
+  const ask = <T>(m: Untagged<ToSyncHost>): Promise<T> => {
+    let g: Gen;
+    try { g = ensure(); } catch (e) { return Promise.reject(e); }
+    const p = askOn<T>(g, m);
+    after(g);
+    return p;
+  };
+  const offSettings = d.settings.onChange(() => { if (current) post(current, { t: 'settings', values: synced(d.settings.settings()) }); });
 
   return {
     view: () => last,
     change: (record) => send({ t: 'change', record }),
-    nudge: () => send({ t: 'nudge' }),
+    nudge: () => { if (front) send({ t: 'nudge' }); },
     pull: () => ask<void>({ t: 'pull' }),
     activateJoin: (join) => ask<void>({ t: 'join', join }),
     joinPayload: () => ask<JoinPayload>({ t: 'joinPayload' }),
@@ -91,12 +122,16 @@ export function createSyncClient(d: SyncClientDeps): TvSyncClient {
     leave: () => ask<void>({ t: 'leave' }),
     moves: (moves) => ask<void>({ t: 'moves', moves }),
     async lifecycle(state) {
-      if (state === 'active') { await ask<void>({ t: 'lifecycle', state }); return; }
-      if (!link) return;
-      const l = link;
-      try { await ask<void>({ t: 'lifecycle', state }); } catch { /* stopping anyway */ }
-      if (link === l) { link = null; l.terminate(); }
+      if (closed) return;
+      if (state === 'active') {
+        front = true;
+        if (!current) { ensure(); return; }   // a new worker starts Sync itself
+        await askOn<void>(current, { t: 'lifecycle', state: 'active' });
+        return;
+      }
+      front = false;
+      if (current) await stop(current);
     },
-    close() { offSettings(); link?.terminate(); link = null; },
+    close() { closed = true; offSettings(); if (current) end(current); },
   };
 }

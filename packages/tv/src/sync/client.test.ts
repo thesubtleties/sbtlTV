@@ -24,7 +24,7 @@ describe('Sync client (UI side)', () => {
   it('starts the worker on first use with the relay and the settings, then answers requests by tag', async () => {
     const r = rig();
     await r.c.pull();
-    expect(r.links[0].got.map((m) => m.t)).toEqual(['start', 'settings', 'pull']);
+    expect(r.links[0].got.map((m) => m.t)).toEqual(['start', 'settings', 'lifecycle', 'pull']);   // in front: Sync starts with the worker
     expect(r.links[0].got[0]).toEqual({ t: 'start', base: 'http://relay' });
     expect(r.links[0].got[1]).toEqual({ t: 'settings', values: { theme: 'dark' } });
   });
@@ -43,7 +43,7 @@ describe('Sync client (UI side)', () => {
     await expect(p).rejects.toThrow('Sync worker stopped');
     r.c.nudge();
     expect(r.links).toHaveLength(2);
-    expect(r.links[1].got.map((m) => m.t)).toEqual(['start', 'settings', 'nudge']);
+    expect(r.links[1].got.map((m) => m.t)).toEqual(['start', 'settings', 'lifecycle', 'nudge']);
   });
 
   it('background: Sync stops, then the worker closes; front: a new one starts and Sync starts', async () => {
@@ -66,5 +66,95 @@ describe('Sync client (UI side)', () => {
     expect(r.store.setSettings).toHaveBeenCalledWith({ theme: 'light' });
     r.store.values = { theme: 'light' }; r.store.fns.forEach((f) => f());
     expect(r.links[0].got.at(-1)).toEqual({ t: 'settings', values: { theme: 'light' } });
+  });
+
+  it('background then straight back to front: the worker stays, Sync stops then starts again (review F1)', async () => {
+    const r = rig(() => null);
+    const a1 = r.c.lifecycle('active');
+    const l = r.links[0];
+    const reply = (t: string) => { const m = [...l.got].reverse().find((x) => x.t === t && 'tag' in x) as { tag: number }; l.send({ t: 'reply', tag: m.tag, ok: true }); };
+    reply('lifecycle'); await a1;
+    const bg = r.c.lifecycle('background');
+    const fg = r.c.lifecycle('active');
+    const tags = l.got.filter((m) => m.t === 'lifecycle').map((m) => (m as { tag: number; state: string }));
+    l.send({ t: 'reply', tag: tags[1].tag, ok: true }); await bg;
+    l.send({ t: 'reply', tag: tags[2].tag, ok: true }); await fg;
+    expect([r.links.length, l.terminated, tags.map((m) => m.state)]).toEqual([1, false, ['active', 'background', 'active']]);
+  });
+
+  it('a new worker while in front is told to start Sync; one that reports an error is stopped (review F1)', async () => {
+    const r = rig();
+    await r.c.lifecycle('active');
+    r.links[0].exit('uncaught');
+    expect(r.links[0].terminated).toBe(true);
+    r.c.nudge();
+    expect(r.links[1].got.map((m) => (m.t === 'lifecycle' ? `lifecycle ${m.state}` : m.t))).toEqual(['start', 'settings', 'lifecycle active', 'nudge']);
+    expect(r.logs.at(-1)).toBe('Sync worker stopped');   // fixed text, never the error's own words
+  });
+
+  it('what was waiting on a worker that is stopped fails, so nothing hangs (the moves runner, review F1)', async () => {
+    const r = rig((m) => (m.t === 'lifecycle' ? { t: 'reply', tag: m.tag, ok: true } : null));
+    await r.c.lifecycle('active');
+    const moves = r.c.moves([]);
+    await r.c.lifecycle('background');
+    expect(r.links[0].terminated).toBe(true);
+    await expect(Promise.race([moves, new Promise((res) => setTimeout(() => res('hung'), 50))])).rejects.toThrow('Sync worker stopped');
+  });
+
+  it('a change in the background is written and sent by a worker that stops again; nothing keeps running (review F1)', async () => {
+    const r = rig();
+    await r.c.lifecycle('active'); await r.c.lifecycle('background');
+    r.c.change({ k: 'wl', type: 'movie', tmdb: 1, name: 'x', at: 1 });
+    await new Promise((res) => setTimeout(res, 10));
+    expect(r.links[1].got.map((m) => (m.t === 'lifecycle' ? `lifecycle ${m.state}` : m.t))).toEqual(['start', 'settings', 'change', 'lifecycle background']);
+    expect(r.links[1].terminated).toBe(true);
+  });
+
+  it('two requests at once are answered by their own tags (review F6)', async () => {
+    const r = rig(() => null);
+    const a = r.c.pull(), b = r.c.leave();
+    const [ta, tb] = r.links[0].got.filter((m) => m.t === 'pull' || m.t === 'leave').map((m) => (m as { tag: number }).tag);
+    r.links[0].send({ t: 'reply', tag: tb, ok: false, error: 'x' }); r.links[0].send({ t: 'reply', tag: ta, ok: true });
+    await expect(a).resolves.toBeUndefined(); await expect(b).rejects.toThrow('x');
+  });
+
+  it("a late exit of a worker already replaced doesn't touch the new one (review F6)", async () => {
+    const r = rig((m) => ('tag' in m && m.t === 'lifecycle' ? { t: 'reply', tag: m.tag, ok: true } : null));
+    await r.c.lifecycle('active'); await r.c.lifecycle('background'); await r.c.lifecycle('active');
+    const p = r.c.pull();
+    r.links[0].exit('terminated');
+    r.links[1].send({ t: 'reply', tag: (r.links[1].got.at(-1) as { tag: number }).tag, ok: true });
+    await expect(p).resolves.toBeUndefined();
+    expect(r.links[1].terminated).toBe(false);
+  });
+
+  it('close is final: nothing starts a worker after it (review F1)', async () => {
+    const r = rig();
+    r.c.nudge(); r.c.close();
+    expect(r.links[0].terminated).toBe(true);
+    r.c.nudge();
+    await expect(r.c.pull()).rejects.toThrow('closed');
+    expect(r.links).toHaveLength(1);
+  });
+
+  it('background with no worker starts none', async () => {
+    const r = rig();
+    await r.c.lifecycle('background');
+    expect(r.links).toHaveLength(0);
+  });
+
+  it('a change sent while the worker is stopping is not lost: the worker ends only after a later stop (review F1)', async () => {
+    const r = rig(() => null);
+    r.c.nudge();
+    const l = r.links[0];
+    const bg = r.c.lifecycle('background');
+    r.c.change({ k: 'wl', type: 'movie', tmdb: 1, name: 'x', at: 1 });
+    const stops = () => l.got.filter((m) => m.t === 'lifecycle' && m.state === 'background') as { tag: number }[];
+    l.send({ t: 'reply', tag: stops()[0].tag, ok: true });
+    await new Promise((res) => setTimeout(res, 0));
+    expect(l.terminated).toBe(false);
+    for (const m of stops().slice(1)) l.send({ t: 'reply', tag: m.tag, ok: true });
+    await bg; await new Promise((res) => setTimeout(res, 0));
+    expect(l.terminated).toBe(true);
   });
 });
