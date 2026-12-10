@@ -13,6 +13,7 @@ import { relayFetch } from '../receive/relay-fetch';
 import { getSettingsStore } from '../settings/rn-store';
 import { createTvSync, type TvSync } from './service';
 import { keystoreSealer, openTvSyncFiles } from './tv-files';
+import { nativeBoxCodec } from './native-box';
 
 export async function startTvSync(d: { base: string; client: DataClient | null; log: (m: string) => void; onView: (v: SyncView) => void }): Promise<TvSync & { close(): void }> {
   const files = await openTvSyncFiles(`${native.dirs().document}/sync-state.json`, {
@@ -22,7 +23,7 @@ export async function startTvSync(d: { base: string; client: DataClient | null; 
   const lists = getListsStore();
   const pow = makeNativePow(native);
   const sync = createTvSync({
-    files, sealer: keystoreSealer(native), lists, settings: await getSettingsStore(), log: d.log, onView: d.onView,
+    files, sealer: keystoreSealer(native), box: nativeBoxCodec(native), lists, settings: await getSettingsStore(), log: d.log, onView: d.onView,
     transport: (auth) => new Transport({ base: d.base, version: TV_VERSION, app: 'tv', fetch: relayFetch, auth, solvePow: pow }),
   });
 

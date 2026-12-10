@@ -30,6 +30,14 @@ function rig(opts: { status?: string; settings?: Record<string, unknown> } = {})
 describe('TV Sync service', () => {
   it("is the engine's 'TV'", () => { expect(rig().deps().defaultName).toBe('TV'); });
 
+  it("hands the engine the app's box codec (native on the TV)", () => {
+    const box = { seal: () => 's', open: () => 'o' };
+    let got: unknown;
+    createTvSync({ files: memFiles(), sealer, lists: open(), settings: { settings: () => ({}), setSettings: async () => {} }, transport: () => ({}) as never, log: () => {}, onView: () => {}, timers: false, box,
+      makeEngine: (d) => { got = d.box; return { view: () => ({ status: 'off' }) } as unknown as SyncEngine; } });
+    expect(got).toBe(box);
+  });
+
   it('received winners are written to the lists, then confirmed', () => {
     const r = rig(); r.lists.local(pm(9, 99));
     r.deps().onApply([wl(5), pm(1, 1)]);

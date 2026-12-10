@@ -19,7 +19,8 @@ export const BOX_FORMAT = 1;
 export const GROUP_IDLE_DAYS = 90;
 /** A remaining computer's new key as sealRekey makes it: ephemeral public key + sealed (new key, MAC) */
 export const REKEY_BYTES = 32 + SEAL_OVERHEAD + 64;
-const MAX_PLAIN_BYTES = 16 * 1024 * 1024;
+/** What a box may unpack to (a zip bomb stops here) */
+export const MAX_PLAIN_BYTES = 16 * 1024 * 1024;
 
 const hk = (K: Buffer, info: string, bytes: number) => Buffer.from(hkdfSync('sha256', K, Buffer.alloc(0), info, bytes));
 /** Node's base64url, spelled out: the TV's Buffer (the npm package) has no such encoding. Same text, byte for byte. */
@@ -39,7 +40,9 @@ export function deriveGroup(K: Buffer): { encKey: Buffer; macKey: Buffer; groupI
 export const tokenHash = (accessToken: string) => createHash('sha256').update(accessToken).digest();
 export const newDeviceId = () => randomBytes(16).toString('hex');
 
-const boxAad = (groupId: string, deviceId: string) => Buffer.from(`sbtl-box|${groupId}|${deviceId}|${BOX_FORMAT}`);
+/** The box's additional data: binds it to its group, its computer and the format (the TV's native codec uses it too) */
+export const boxAadText = (groupId: string, deviceId: string) => `sbtl-box|${groupId}|${deviceId}|${BOX_FORMAT}`;
+const boxAad = (groupId: string, deviceId: string) => Buffer.from(boxAadText(groupId, deviceId));
 
 export function sealBox(encKey: Buffer, groupId: string, deviceId: string, plaintext: Buffer): Buffer {
   const gz = gzipSync(plaintext);

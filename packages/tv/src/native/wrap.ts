@@ -21,6 +21,7 @@ export interface SbtlNative {
   sealSecret(text: string): Promise<string>; openSecret(sealed: string): Promise<string>; resetSecretKey(): Promise<void>;
   sealSecretSync(text: string): string; openSecretSync(sealed: string): string;
   gzipSync(dataB64: string): string; gunzipSync(dataB64: string, maxBytes: number): string;
+  openBoxSync(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): string; sealBoxSync(plain: string, keyB64: string, aadB64: string): string;
   writeAtomic(p: string, text: string): Promise<void>;
   openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   onTrimMemory(fn: (level: number) => void): () => void;
@@ -59,6 +60,7 @@ export function wrapNative(n: Spec): SbtlNative {
     sealSecret: (t) => n.sealSecret(t), openSecret: (s) => n.openSecret(s), resetSecretKey: () => n.resetSecretKey(),
     sealSecretSync: (t) => n.sealSecretSync(t), openSecretSync: (s) => n.openSecretSync(s),
     gzipSync: (b) => n.gzipSync(b), gunzipSync: (b, m) => n.gunzipSync(b, m),
+    openBoxSync: (s, k, a, m) => n.openBoxSync(s, k, a, m), sealBoxSync: (p, k, a) => n.sealBoxSync(p, k, a),
     writeAtomic: (p, t) => n.writeAtomic(p, t), openDrop: (s, k, a, m) => n.openDrop(s, k, a, m),
   };
 }

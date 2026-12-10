@@ -4,6 +4,7 @@
 import type { SyncRecord, SyncedSettingKey } from '@sbtltv/core';
 import { SyncEngine, type EngineDeps, type JoinPayload, type SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { SyncStore, type Sealer, type SyncFiles } from '@sbtltv/mailbox/client/sync-store';
+import type { BoxCodec } from '@sbtltv/mailbox/protocol/sync';
 import type { Transport } from '@sbtltv/mailbox/client/transport';
 import type { ListsStore } from '../lists/types';
 import type { SettingsStore, TvSettingValues } from '../settings/types';
@@ -24,6 +25,8 @@ export interface TvSyncDeps {
   files: SyncFiles; sealer: Sealer; lists: ListsStore; settings: Pick<SettingsStore, 'settings' | 'setSettings'>;
   transport: (auth: string) => Transport; log: (m: string) => void; onView: (v: SyncView) => void;
   timers?: boolean; now?: () => number;
+  /** How boxes are sealed and opened (the TV's is native: native-box.ts) */
+  box?: BoxCodec;
   /** Tests: a stand-in engine. */
   makeEngine?: (deps: EngineDeps) => SyncEngine;
 }
@@ -54,7 +57,7 @@ export function createTvSync(d: TvSyncDeps): TvSync {
       if (s.autoplayNextEpisode !== undefined) out.autoplayNextEpisode = s.autoplayNextEpisode;
       return out;
     },
-    onChange: d.onView, timers: d.timers, now: d.now,
+    onChange: d.onView, timers: d.timers, now: d.now, ...(d.box && { box: d.box }),
   };
   const engine = (d.makeEngine ?? ((x) => new SyncEngine(x)))(deps);
   const fresh = () => !['active', 'pending'].includes(engine.view().status);

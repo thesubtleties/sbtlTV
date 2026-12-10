@@ -140,6 +140,13 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   override fun gunzipSync(dataB64: String, maxBytes: Double): String =
     try { Base64.encodeToString(Gzip.gunzip(Base64.decode(dataB64, Base64.NO_WRAP), maxBytes.toInt()), Base64.NO_WRAP) }
     catch (e: IllegalStateException) { throw IllegalStateException("ERR_GZIP ${e.message}", e) }
+  override fun openBoxSync(sealedB64: String, keyB64: String, aadB64: String, maxBytes: Double): String {
+    val sealed = Base64.decode(sealedB64, Base64.NO_WRAP)
+    require(Base64.encodeToString(sealed, Base64.NO_WRAP) == sealedB64) { "bad base64" }
+    return SyncBox.open(sealed, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), maxBytes.toInt())
+  }
+  override fun sealBoxSync(plain: String, keyB64: String, aadB64: String): String =
+    Base64.encodeToString(SyncBox.seal(plain, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), random), Base64.NO_WRAP)
   override fun writeAtomic(path: String, text: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.writeAtomic(path, text); null }
   override fun resetSecretKey(promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Vault.reset(); null }
 
