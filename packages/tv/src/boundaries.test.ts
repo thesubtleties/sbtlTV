@@ -1,7 +1,8 @@
 // Rules the type system can't hold, checked over the source tree:
 // - raw op-sqlite stays inside the adapter (its async calls post to whichever runtime installed it last, so only the
 //   sync-only Db interface may leave src/platform);
-// - the native network calls are made only behind the LAN guard (net.ts, the worker fetch) and in their wrapper;
+// - the native network calls are made only behind the LAN guard (net.ts, the worker fetch) and in their wrapper; the
+//   relay request only in the relay client's fetch;
 // - nothing on the data side imports Expo (workers must never load it);
 // - noble stays inside the node:crypto shim, and the relay is imported file by file (never an index: Metro would bundle
 //   all of it; the Sync files are fine now that node:zlib has a shim, and mailbox's sync-imports.test.ts checks them).
@@ -26,6 +27,9 @@ describe('source boundaries', () => {
   });
   it('native network calls only behind the LAN guard (and in their wrapper)', () => {
     expect(where(/\b(native|n|SbtlNative)\.fetch(Text|ToFile)\(/)).toEqual(['native/wrap.ts', 'platform/net.ts', 'worker/globals.ts']);
+  });
+  it("the native relay request only in the relay client's fetch (Sync's worker; it checks the relay's origin)", () => {
+    expect(where(/\.relayRequest\(/)).toEqual(['native/wrap.ts', 'worker/relay-fetch.ts']);
   });
   it('noble crypto only inside the node:crypto shim', () => {
     expect(where(/from '@noble\//)).toEqual(['shims/node-crypto-core.ts']);

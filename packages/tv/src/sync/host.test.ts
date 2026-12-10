@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SyncRecord } from '@sbtltv/core';
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
 import type { FromSyncHost, ToSyncHost } from './host-protocol';
-import { createSyncHost } from './host';
+import { createSyncHost, type SettingsLike } from './host';
 import type { TvSync } from './service';
 import type { ListsStore } from '../lists/types';
 import { open, wl } from '../lists/test-records';
@@ -67,6 +67,17 @@ describe('Sync host (in its worker)', () => {
     expect(r.recorded.at(-1)!.map((x) => (x as { tmdb: number }).tmdb)).toEqual([603, 604]);
     expect(r.out.filter((m) => m.t === 'listsChanged')).toHaveLength(3);
     expect(replies(r.out).at(-1)).toEqual({ t: 'reply', tag: 9, ok: true });
+  });
+
+  it("settings: the UI's values are what Sync reads; Sync's go back to the UI to store", async () => {
+    let seen: SettingsLike | null = null;
+    const out: FromSyncHost[] = [];
+    const host = createSyncHost({ lists: open(), post: (m) => out.push(m), open: async (_b, _l, settings) => { seen = settings; return {} as TvSync; } });
+    host.handle({ t: 'settings', values: { theme: 'dark' } }); host.handle({ t: 'start', base: 'b' }); await host.idle();
+    expect(seen!.settings()).toEqual({ theme: 'dark' });
+    await seen!.setSettings({ theme: 'light' });
+    expect(out.filter((m) => m.t === 'applySettings')).toEqual([{ t: 'applySettings', values: { theme: 'light' } }]);
+    expect(seen!.settings()).toEqual({ theme: 'light' });
   });
 
   it('background: answers after the changes went out and the timers stopped; front: start', async () => {

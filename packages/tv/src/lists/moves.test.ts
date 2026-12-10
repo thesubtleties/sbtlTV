@@ -67,25 +67,23 @@ describe('moves runner', () => {
   const answer = (moves: TmdbMove[]): Q => async (req) => (req.type === 'tmdbMoves' ? moves : { accepted: true });
 
   it('carries, tells Sync, then confirms up to the highest number', async () => {
-    const s = open(); s.local(wl(1)); s.setLocal('wl:movie:603', { streamId: 'src_7' });
     const query = vi.fn(answer([move('movie', 'src_7', 603, 604, 7), move('movie', 'x', 1, 2, 4)]));
-    const record = vi.fn();
-    await startMovesRunner({ store: s, query: query as never, record, now: () => 10_000 }).run();
+    const carried: TmdbMove[][] = [];
+    await startMovesRunner({ query: query as never, carry: async (m) => { carried.push(m); } }).run();
     expect(query.mock.calls.map((c) => c[0])).toEqual([{ type: 'tmdbMoves' }, { type: 'ackTmdbMoves', upTo: 7 }]);
-    expect(record).toHaveBeenCalledWith([wl(10_000, true), wl(10_001, false, 'movie', 604)]);
+    expect(carried.map((m) => m.map((x) => x.seq))).toEqual([[7, 4]]);
   });
 
   it('nothing is confirmed when carrying fails (the moves come again)', async () => {
-    const s = open(); s.close();
     const query = vi.fn(answer([move('movie', 'src_7', 603, 604, 1)]));
-    await expect(startMovesRunner({ store: s, query: query as never, record: vi.fn() }).run()).rejects.toThrow();
+    await expect(startMovesRunner({ query: query as never, carry: async () => { throw new Error('Sync worker stopped'); } }).run()).rejects.toThrow();
     expect(query.mock.calls.map((c) => c[0].type)).toEqual(['tmdbMoves']);
   });
 
   it('a call while a run is going runs once more after it', async () => {
     let release!: () => void; const gate = new Promise<void>((r) => { release = r; }); let reads = 0;
     const query = vi.fn(async (req: { type: string }) => { if (req.type !== 'tmdbMoves') return { accepted: true }; reads++; if (reads === 1) await gate; return []; });
-    const r = startMovesRunner({ store: open(), query: query as never, record: vi.fn() });
+    const r = startMovesRunner({ query: query as never, carry: async () => {} });
     const first = r.run(); const second = r.run();
     release(); await first; await second;
     expect(reads).toBe(2);

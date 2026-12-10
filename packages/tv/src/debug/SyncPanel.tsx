@@ -5,14 +5,14 @@ import { Pressable, Text, TextInput, View } from 'react-native';
 import type { SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import type { SendState } from '@sbtltv/mailbox/client/send';
 import type { DataClient } from '../client/data-client';
-import { getListsStore } from '../lists/rn-lists';
+import { getListsReader } from '../lists/rn-lists';
 import { native } from '../native/sbtl-native';
 import { makeNativePow } from '../receive/pow';
 import { relayFetch } from '../receive/relay-fetch';
 import { LIVE_RELAY } from '../receive/session';
 import { getSettingsStore } from '../settings/rn-store';
 import { giveJoin, giveSetup, type GiveSession } from '../send/giver';
-import { debugSync, debugSyncBase, onDebugSyncView } from './debug-sync';
+import { debugSync, debugSyncBase, onDebugListsChanged, onDebugSyncView } from './debug-sync';
 
 const LOCAL_RELAY = 'http://127.0.0.1:8787';
 /** A fixed test title for the push path (TMDB 603). */
@@ -27,10 +27,15 @@ export function SyncPanel({ client, onExit }: { client: DataClient | null; onExi
   const [code, setCode] = useState('');
   const [give, setGive] = useState<{ session: GiveSession; state: SendState } | null>(null);
   const [note, setNote] = useState('');
+  const [tick, setTick] = useState(0);
+  const [listsRev, setListsRev] = useState(0);
   useEffect(() => onDebugSyncView(setView), []);
-  useEffect(() => { try { setCounts(JSON.stringify(getListsStore().counts())); } catch (e) { setCounts(`lists: ${(e as Error).message}`); } }, [view, give]);
+  useEffect(() => onDebugListsChanged(() => setListsRev((n) => n + 1)), []);
+  // A counter that keeps moving while the screen is live (Sync works in its own worker)
+  useEffect(() => { const t = setInterval(() => setTick((n) => n + 1), 250); return () => clearInterval(t); }, []);
+  useEffect(() => { try { setCounts(JSON.stringify(getListsReader().counts())); } catch (e) { setCounts(`lists: ${(e as Error).message}`); } }, [view, give, listsRev]);
 
-  const sync = async (base = debugSyncBase() ?? LOCAL_RELAY) => { const s = await debugSync(base, client); setView(s.engine.view()); return s; };
+  const sync = async (base = debugSyncBase() ?? LOCAL_RELAY) => { const s = await debugSync(base, client); setView(s.view()); return s; };
   const act = (label: string, f: () => Promise<unknown>) => () => { setNote(`${label}...`); f().then(() => setNote(`${label}: done`), (e: Error) => setNote(`${label}: ${e.message}`)); };
   const giverDeps = async () => ({ base: debugSyncBase() ?? LOCAL_RELAY, fetch: relayFetch, solvePow: makeNativePow(native), store: await getSettingsStore(), log: (m: string) => console.log(`SYNC ${m}`) });
   const onGive = (state: SendState) => setGive((g) => (g ? { ...g, state } : g));
@@ -43,14 +48,14 @@ export function SyncPanel({ client, onExit }: { client: DataClient | null; onExi
   );
   return (
     <View style={{ flex: 1, backgroundColor: '#000', padding: 40 }}>
-      <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 16 }}>Sync</Text>
+      <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 16 }}>Sync  <Text style={{ color: '#666', fontSize: 18 }}>{`live ${tick}`}</Text></Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
         {button('Local relay', act('start', () => sync(LOCAL_RELAY)), true)}
         {button('Live relay', act('start', () => sync(LIVE_RELAY)))}
-        {button('Pull now', act('pull', async () => (await sync()).engine.pull()))}
+        {button('Pull now', act('pull', async () => (await sync()).pull()))}
         {button('Add test entry', act('add', async () => (await sync()).change({ k: 'wl', type: 'movie', tmdb: TEST_TMDB, name: 'Sync test', at: Date.now() })))}
         {button('Remove test entry', act('remove', async () => (await sync()).change({ k: 'wl', type: 'movie', tmdb: TEST_TMDB, name: 'Sync test', at: Date.now(), removed: true })))}
-        {button('Leave Sync', act('leave', async () => (await sync()).engine.leave()))}
+        {button('Leave Sync', act('leave', async () => (await sync()).leave()))}
         {button('Back', onExit)}
       </View>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>

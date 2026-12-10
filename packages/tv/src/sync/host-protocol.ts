@@ -2,6 +2,9 @@
 // Requests that answer carry a tag; the worker replies in order.
 import type { SyncRecord, TmdbMove } from '@sbtltv/core';
 import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
+import type { TvSettingValues } from '../settings/types';
+
+export type TvSyncedSettings = Pick<TvSettingValues, 'theme' | 'autoplayNextEpisode'>;
 
 export type ToSyncHost =
   | { t: 'start'; base: string }
@@ -14,7 +17,9 @@ export type ToSyncHost =
   | { t: 'giverSent' }
   | { t: 'abandonPending' }
   | { t: 'leave'; tag: number }
-  | { t: 'moves'; tag: number; moves: TmdbMove[] };
+  | { t: 'moves'; tag: number; moves: TmdbMove[] }
+  /** This TV's synced settings now (theme, autoplay); sent at start and whenever they change on the UI side */
+  | { t: 'settings'; values: TvSyncedSettings };
 
 export type FromSyncHost =
   | { t: 'view'; view: SyncView }
@@ -23,4 +28,6 @@ export type FromSyncHost =
   /** keyring: the Keystore could not seal or open Sync's key (screens say so instead of "offline") */
   | { t: 'reply'; tag: number; ok: false; error: string; keyring?: boolean }
   /** The worker wrote the lists: readers refresh */
-  | { t: 'listsChanged' };
+  | { t: 'listsChanged' }
+  /** Settings from Sync for the UI side's settings store (the only writer of that file) */
+  | { t: 'applySettings'; values: TvSyncedSettings };

@@ -45,10 +45,11 @@ export function moveEntries(s: ListsStore, moves: TmdbMove[], now: number): Sync
 type Query = <B extends DataRequestBody>(body: B) => Promise<ReplyForBody<B>>;
 
 /**
- * Reads the pending moves, carries them, tells Sync, confirms them. One run at a time; a call during a run gets one more
+ * Reads the pending moves, carries them (in the app: Sync's worker, the lists' only writer, carries them and tells
+ * Sync), confirms them. One run at a time; a call during a run gets one more
  * run after it (moves recorded meanwhile aren't left waiting). A failure confirms nothing, so the moves come again.
  */
-export function startMovesRunner(d: { store: ListsStore; query: Query; record: (r: SyncRecord[]) => void; now?: () => number }): { run(): Promise<void> } {
+export function startMovesRunner(d: { query: Query; carry(moves: TmdbMove[]): Promise<void> }): { run(): Promise<void> } {
   let running: Promise<void> | null = null;
   let again = false;
   return {
@@ -60,8 +61,7 @@ export function startMovesRunner(d: { store: ListsStore; query: Query; record: (
             again = false;
             const moves = await d.query({ type: 'tmdbMoves' });
             if (moves.length === 0) continue;
-            const out = moveEntries(d.store, moves, (d.now ?? Date.now)());
-            if (out.length) d.record(out);
+            await d.carry(moves);
             await d.query({ type: 'ackTmdbMoves', upTo: Math.max(...moves.map((m) => m.seq)) });
           } while (again);
         } finally {

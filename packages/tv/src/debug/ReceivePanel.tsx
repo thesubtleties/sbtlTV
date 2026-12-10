@@ -38,7 +38,7 @@ export function ReceivePanel({ onExit }: { onExit: () => void }) {
     // A Sync join is read only when Sync was started on the Sync panel (same relay)
     const sync = await runningDebugSync()?.catch(() => null) ?? undefined;
     session.current = startReceive({
-      base, store, fetch: relayFetch, solvePow: makeNativePow(native), ...(sync && { sync: { view: () => sync.engine.view(), activateJoin: (j) => sync.activateJoin(j) } }),
+      base, store, fetch: relayFetch, solvePow: makeNativePow(native), ...(sync && { sync: { view: () => sync.view() ?? { status: 'off' as const }, activateJoin: (j) => sync.activateJoin(j) } }),
       openDrop: (sealed, key, aad) => native.openDrop(sealed, Buffer.from(key).toString('base64'), Buffer.from(aad).toString('base64'), MAX_SETUP_BYTES),
     }, setView);
   };

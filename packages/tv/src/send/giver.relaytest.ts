@@ -40,23 +40,23 @@ describe('the TV gives', () => {
   it("a join: the group's key and computers; picked up -> the engine waits for the new computer", async () => {
     const r = await rig(); const views: SendState[] = [];
     const join = { key: Buffer.alloc(32, 7).toString('base64'), computers: [{ id: 'a'.repeat(32), name: 'TV' }] };
-    const engine = { giverSent: vi.fn(), abandonPending: vi.fn() };
-    const g = await giveJoin({ ...r.deps, sync: { joinPayload: async () => join, engine } }, r.code, (v) => views.push(v));
+    const sync = { giverSent: vi.fn(), abandonPending: vi.fn() };
+    const g = await giveJoin({ ...r.deps, sync: { ...sync, joinPayload: async () => join } }, r.code, (v) => views.push(v));
     await until(() => views.some((v) => v.step === 'words') && r.receiver.state.step === 'words');
     g.confirmWords(); r.receiver.confirmWords();
     await until(() => views.some((v) => v.step === 'received'));
     expect(parseJoin(received(r.states))).toEqual(join);
-    expect([engine.giverSent.mock.calls.length, engine.abandonPending.mock.calls.length]).toEqual([1, 0]);
+    expect([sync.giverSent.mock.calls.length, sync.abandonPending.mock.calls.length]).toEqual([1, 0]);
   });
 
   it('a join cancelled before the other side has it: the pending group is forgotten', async () => {
     const r = await rig(); const views: SendState[] = [];
-    const engine = { giverSent: vi.fn(), abandonPending: vi.fn() };
-    const g = await giveJoin({ ...r.deps, sync: { joinPayload: async () => ({ key: Buffer.alloc(32, 7).toString('base64'), computers: [{ id: 'a'.repeat(32), name: 'TV' }] }), engine } }, r.code, (v) => views.push(v));
+    const sync = { giverSent: vi.fn(), abandonPending: vi.fn() };
+    const g = await giveJoin({ ...r.deps, sync: { ...sync, joinPayload: async () => ({ key: Buffer.alloc(32, 7).toString('base64'), computers: [{ id: 'a'.repeat(32), name: 'TV' }] }) } }, r.code, (v) => views.push(v));
     await until(() => views.some((v) => v.step === 'words'));
     await g.cancel();
-    expect(engine.abandonPending).toHaveBeenCalled();
-    expect(engine.giverSent).not.toHaveBeenCalled();
+    expect(sync.abandonPending).toHaveBeenCalled();
+    expect(sync.giverSent).not.toHaveBeenCalled();
   });
 
   it('a bad code fails at once', async () => {

@@ -44,11 +44,11 @@ export function giveSetup(d: GiveDeps, code: string, parts: TvSendPart[], onView
 
 /** "Add a computer": the group's key and computers. Picked up: the engine waits for the new box; ended before: the
  *  pending group is forgotten (the engine keeps it if someone already joined). */
-export async function giveJoin(d: GiveDeps & { sync: { joinPayload(): Promise<JoinPayload>; engine: { giverSent(): void; abandonPending(): void } } }, code: string, onView: (v: SendState) => void): Promise<GiveSession> {
+export async function giveJoin(d: GiveDeps & { sync: { joinPayload(): Promise<JoinPayload>; giverSent(): void; abandonPending(): void } }, code: string, onView: (v: SendState) => void): Promise<GiveSession> {
   const packed = packJoin(await d.sync.joinPayload());
   let picked = false;
   return give(d, code, packed, onView, {
-    received: () => { picked = true; d.sync.engine.giverSent(); },
-    ended: () => { if (!picked) d.sync.engine.abandonPending(); },
+    received: () => { picked = true; d.sync.giverSent(); },
+    ended: () => { if (!picked) d.sync.abandonPending(); },
   });
 }
