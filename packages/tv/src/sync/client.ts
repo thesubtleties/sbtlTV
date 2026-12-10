@@ -80,7 +80,7 @@ export function createSyncClient(d: SyncClientDeps): TvSyncClient {
     current = g;
     post(g, { t: 'start', base: d.base });
     post(g, { t: 'settings', values: pickSynced(d.settings.settings()) });
-    if (front) askOn<void>(g, { t: 'lifecycle', state: 'active' }).catch(() => {});
+    if (front) askOn<void>(g, { t: 'lifecycle', state: 'active' }).catch((e: unknown) => d.log(`Sync: starting failed (${e instanceof Error ? e.name : 'error'})`));
     return g;
   };
   /**
