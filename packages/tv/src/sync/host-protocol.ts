@@ -1,0 +1,26 @@
+// Messages between the UI and Sync's worker (spec 2026-12-06 section 8; owner 2026-12-10: Sync in its own worker).
+// Requests that answer carry a tag; the worker replies in order.
+import type { SyncRecord, TmdbMove } from '@sbtltv/core';
+import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
+
+export type ToSyncHost =
+  | { t: 'start'; base: string }
+  | { t: 'lifecycle'; tag: number; state: 'active' | 'background' }
+  | { t: 'nudge' }
+  | { t: 'pull'; tag: number }
+  | { t: 'change'; record: SyncRecord }
+  | { t: 'join'; tag: number; join: JoinPayload }
+  | { t: 'joinPayload'; tag: number }
+  | { t: 'giverSent' }
+  | { t: 'abandonPending' }
+  | { t: 'leave'; tag: number }
+  | { t: 'moves'; tag: number; moves: TmdbMove[] };
+
+export type FromSyncHost =
+  | { t: 'view'; view: SyncView }
+  | { t: 'log'; line: string }
+  | { t: 'reply'; tag: number; ok: true; value?: unknown }
+  /** keyring: the Keystore could not seal or open Sync's key (screens say so instead of "offline") */
+  | { t: 'reply'; tag: number; ok: false; error: string; keyring?: boolean }
+  /** The worker wrote the lists: readers refresh */
+  | { t: 'listsChanged' };
