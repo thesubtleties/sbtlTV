@@ -25,6 +25,16 @@ describe('drop payloads', () => {
     expect(() => parseJoin({ sbtlSync: 1, key, computers: [{ id: 'a'.repeat(32), name: 'x'.repeat(61) }] })).toThrow('invalid: join computer');
   });
 
+  it('a join is read strictly: lowercase hex ids, a name, only known fields, version 1, standard base64', () => {
+    const one = (c: object) => ({ sbtlSync: 1, key, computers: [c] });
+    expect(() => parseJoin(one({ id: 'A'.repeat(32), name: 'Mac' }))).toThrow('invalid: join computer');
+    expect(() => parseJoin(one({ id: 'g'.repeat(32), name: 'Mac' }))).toThrow('invalid: join computer');
+    expect(() => parseJoin(one({ id: 'a'.repeat(32), name: '' }))).toThrow('invalid: join computer');
+    expect(parseJoin({ ...one({ id: 'a'.repeat(32), name: 'Mac', extra: 1 }), pad: 'x', more: true })).toEqual(j);
+    expect(parseJoin({ sbtlSync: 2, key, computers: j.computers })).toBeNull();
+    expect(() => parseJoin({ sbtlSync: 1, key: key.replace(/.$/, '').replace(/^./, '-') + '=', computers: j.computers })).toThrow('invalid: join key');
+  });
+
   it('a setup packs as gzip of its text', () => {
     expect(gunzipSync(packSetupText('{"app":"sbtlTV"}')).toString('utf8')).toBe('{"app":"sbtlTV"}');
   });

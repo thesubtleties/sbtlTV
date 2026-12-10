@@ -5,14 +5,12 @@
  */
 import { randomBytes, randomInt } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+import { MAX_DROP_BYTES } from './messages.js';
+import { SEAL_OVERHEAD } from './pairing.js';
 
-/** The relay's drop limit (MAX_DROP_BYTES, 2 MB sealed) minus what sealing adds (nonce 12 + tag 16). */
-export const DROP_LIMIT_BYTES = 2 * 1024 * 1024;
-const SEAL_OVERHEAD = 28;
-
-/** Checked before ringing, so nobody reads out a code and matches words for a send that can't go. */
+/** Checked before ringing, so nobody reads out a code and matches words for a send that can't go (sealed size). */
 export function fitsInDrop(packed: Uint8Array): boolean {
-  return packed.length + SEAL_OVERHEAD <= DROP_LIMIT_BYTES;
+  return packed.length + SEAL_OVERHEAD <= MAX_DROP_BYTES;
 }
 
 export function packSetupText(json: string): Buffer {

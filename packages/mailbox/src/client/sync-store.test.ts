@@ -1,5 +1,5 @@
 // packages/mailbox/src/client/sync-store.test.ts
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -114,5 +114,23 @@ describe('SyncStore: what it refuses (lens 7)', () => {
   it('a file that is there but unreadable now is left alone', () => {
     const mem: SyncFiles = { read: () => { throw new Error('EACCES'); }, write: () => {}, remove: () => {}, keepAside: () => { throw new Error('must not'); } };
     expect(new SyncStore(mem, fakeSealer()).load()).toBeNull();
+  });
+
+  it.skipIf(process.platform === 'win32')('desktop: a save replaces the file, so it is owner-only even if the old one was not', () => {
+    const p = join(dir(), 'sync-state.json');
+    const s = new SyncStore(nodeSyncFiles(p), fakeSealer());
+    s.save(file(s));
+    chmodSync(p, 0o644);
+    s.save(file(s));
+    expect(statSync(p).mode & 0o777).toBe(0o600);
+    expect(existsSync(`${p}.tmp`)).toBe(false);
+  });
+
+  it('desktop: an invalid file is kept aside with what it held', () => {
+    const p = join(dir(), 'sync-state.json');
+    writeFileSync(p, '{"v":2}');
+    expect(new SyncStore(nodeSyncFiles(p), fakeSealer()).load()).toBeNull();
+    expect(readFileSync(`${p}.bad`, 'utf8')).toBe('{"v":2}');
+    expect(existsSync(p)).toBe(false);
   });
 });

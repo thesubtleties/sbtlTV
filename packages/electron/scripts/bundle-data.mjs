@@ -59,8 +59,8 @@ if (existsSync('src/mailbox/mailbox-ipc.ts')) {
   });
 }
 
-// Main-process files that re-export shared workspace code (the setup format from @sbtltv/core, the word
-// list and the drop payloads from @sbtltv/mailbox): tsc emits them with bare imports Node can't load at runtime, so each is
+// Main-process files that use shared workspace code (the setup format from @sbtltv/core, the word list and the
+// drop payloads from @sbtltv/mailbox): tsc emits them with bare imports Node can't load at runtime, so each is
 // rebuilt self-contained over tsc's output. Their imports of this package's own modules stay imports.
 await build({
   entryPoints: ['src/setup-body.ts', 'src/eff-wordlist.ts', 'src/setup-send.ts'],

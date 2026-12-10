@@ -1,6 +1,6 @@
 // packages/mailbox/src/client/sync-store.ts
 /**
- * This computer's sync state, in one file next to its settings. The group key and the computer's
+ * This computer's sync state, in one file (SyncFiles: next to the settings on desktop, app-private on the TV). The group key and the computer's
  * private key are sealed by the OS keyring (Sealer); without one, sync doesn't start. Everything
  * else (own records, other computers' last boxes) is plain: the same data the app already keeps.
  */
@@ -8,8 +8,11 @@ import type { SyncRecord } from '@sbtltv/core';
 import { exportPrivate, keyPairFromPrivate, type KeyPair } from '../protocol/pairing.js';
 
 export interface Sealer { available(): boolean; seal(plain: string): string; open(sealed: string): string }
-/** Where the sync file lives (Node on desktop: sync-store-node.ts; native on the TV). read(): null = no file; throws =
- *  there but unreadable now. keepAside(): an unreadable or invalid file is moved aside, never trusted again. */
+/**
+ * Where the sync file lives (Node on desktop: sync-store-node.ts; native on the TV). read(): null = no file; throws =
+ * there but unreadable now. write(): replaces the file whole (a crash leaves the old or the new one, never half) and
+ * readable by this user only. keepAside(): an invalid file is moved aside, never trusted again.
+ */
 export interface SyncFiles { read(): string | null; write(text: string): void; remove(): void; keepAside(): void }
 export class KeyringUnavailable extends Error { constructor() { super('keyring unavailable'); } }
 

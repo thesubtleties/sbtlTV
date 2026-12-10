@@ -47,7 +47,7 @@ export async function applyRecords(records: SyncRecord[], lookup: Lookup = libra
         const fields = { position: r.pos, duration: r.dur, progress: pct(r.pos, r.dur), completed: r.done, updated_at: when };
         if (rows.length) {
           // Sync's own rule against each copy's record, so a same-time tie lands the same on every computer
-          for (const p of rows) { const mine = progressRecord(p); if (!mine || isNewer(r, mine)) await db.watchProgress.update(p.id, fields); }
+          for (const p of rows) { const mine = progressRecord(p); if (mine ? isNewer(r, mine) : +p.updated_at < r.at) await db.watchProgress.update(p.id, fields); }
         } else {
           const streamId = library.get(r.tmdb);
           const row: StoredWatchProgress = { id: streamId ? movieProgressId(streamId) : `movie_tmdb_${r.tmdb}`, type: 'movie', tmdb_id: r.tmdb, stream_id: streamId, name: r.name, ...fields };
