@@ -1,9 +1,9 @@
 // packages/mailbox/src/protocol/sync.test.ts
-import { randomBytes } from 'node:crypto';
+import { hkdfSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { newKeyPair, seal } from './pairing.js';
 import {
-  BOX_PAD, deriveGroup, exportPrivate, keyPairFromPrivate, newDeviceId, openBox, openRekey, sealBox, sealRekey, tokenHash,
+  BOX_PAD, base64Bytes, deriveGroup, nodeBoxCodec, exportPrivate, keyPairFromPrivate, newDeviceId, openBox, openRekey, sealBox, sealRekey, tokenHash,
 } from './sync.js';
 
 describe('deriveGroup', () => {
@@ -16,6 +16,37 @@ describe('deriveGroup', () => {
     expect(a.encKey.length).toBe(32);
     expect(deriveGroup(randomBytes(32)).groupId).not.toBe(a.groupId);
     expect(tokenHash(a.accessToken).length).toBe(32);
+  });
+
+  it("the access token is exactly Node's base64url of the derived bytes (the relay knows groups by its hash)", () => {
+    for (let i = 0; i < 200; i++) {
+      const K = randomBytes(32);
+      expect(deriveGroup(K).accessToken).toBe(Buffer.from(hkdfSync('sha256', K, Buffer.alloc(0), 'sbtl-sync-token', 32)).toString('base64url'));
+    }
+  });
+
+  it('the token never needs a Node-only Buffer encoding (the TV has none)', () => {
+    const real = Buffer.prototype.toString;
+    Buffer.prototype.toString = function (this: Buffer, enc?: BufferEncoding, ...rest: number[]) {
+      if (enc === 'base64url') throw new TypeError('Unknown encoding: base64url');
+      return real.call(this, enc, ...rest);
+    } as typeof real;
+    try { expect(() => deriveGroup(randomBytes(32))).not.toThrow(); } finally { Buffer.prototype.toString = real; }
+  });
+});
+
+describe('box codec (boxes travel as base64 text; the TV opens and seals them natively)', () => {
+  const { encKey, groupId } = deriveGroup(randomBytes(32));
+  const did = newDeviceId();
+  it("the Node codec is sealBox/openBox over base64 and the box's JSON text", () => {
+    const text = JSON.stringify({ v: 1, name: 'é and 日本' });
+    const sealed = nodeBoxCodec.seal(encKey, groupId, did, text);
+    expect(openBox(encKey, groupId, did, Buffer.from(sealed, 'base64')).toString('utf8')).toBe(text);
+    expect(nodeBoxCodec.open(encKey, groupId, did, sealBox(encKey, groupId, did, Buffer.from(text)).toString('base64'))).toBe(text);
+    expect(() => nodeBoxCodec.open(encKey, groupId, newDeviceId(), sealed)).toThrow();
+  });
+  it('base64Bytes is the decoded size, padding included', () => {
+    for (const n of [0, 1, 2, 3, 4, 5, 16_384, 1_048_576]) expect(base64Bytes(Buffer.alloc(n).toString('base64'))).toBe(n);
   });
 });
 

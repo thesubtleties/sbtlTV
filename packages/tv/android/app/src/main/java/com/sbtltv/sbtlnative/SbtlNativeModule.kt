@@ -130,6 +130,32 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
     require(Base64.encodeToString(sealed, Base64.NO_WRAP) == sealedB64) { "bad base64" }
     Drop.open(sealed, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), maxBytes.toInt())
   }
+  override fun sealSecretSync(text: String): String = Base64.encodeToString(SecretBox.seal(Vault.key(), text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+  // JS sees these as "Exception in HostFunction: ..." without a code; Sync treats any failure as "keyring" (owner: the
+  // person chooses Leave), so the two names are for logs and the debug screen only.
+  override fun openSecretSync(sealed: String): String {
+    try {
+      val key = Vault.existingKey() ?: throw IllegalStateException("ERR_SECRET_LOST no key")
+      return String(SecretBox.open(key, Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8)
+    } catch (e: IllegalStateException) { throw e }
+    catch (e: Throwable) { throw IllegalStateException(if (Vault.provesLoss(e)) "ERR_SECRET_LOST" else "ERR_SECRET", e) }
+  }
+  override fun gzipSync(dataB64: String): String = Base64.encodeToString(Gzip.gzip(Base64.decode(dataB64, Base64.NO_WRAP)), Base64.NO_WRAP)
+  override fun gunzipSync(dataB64: String, maxBytes: Double): String =
+    try { Base64.encodeToString(Gzip.gunzip(Base64.decode(dataB64, Base64.NO_WRAP), maxBytes.toInt()), Base64.NO_WRAP) }
+    catch (e: IllegalStateException) { throw IllegalStateException("ERR_GZIP ${e.message}", e) }
+  override fun openBoxSync(sealedB64: String, keyB64: String, aadB64: String, maxBytes: Double): String {
+    val sealed = Base64.decode(sealedB64, Base64.NO_WRAP)
+    require(Base64.encodeToString(sealed, Base64.NO_WRAP) == sealedB64) { "bad base64" }
+    return SyncBox.open(sealed, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), maxBytes.toInt())
+  }
+  override fun sealBoxSync(plain: String, keyB64: String, aadB64: String): String =
+    Base64.encodeToString(SyncBox.seal(plain, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), random), Base64.NO_WRAP)
+  override fun relayRequest(method: String, url: String, headersJson: String, body: String, maxBytes: Double, origin: String, promise: Promise) = slow(Pools.net, promise, "ERR_NETWORK") {
+    val h = org.json.JSONObject(headersJson).let { j -> j.keys().asSequence().associateWith { j.getString(it) } }
+    val r = Relay.request(method, url, h, body.ifEmpty { null }, maxBytes.toLong(), origin, life)
+    Arguments.createMap().apply { putInt("status", r.status); putString("headersJson", org.json.JSONObject(r.headers).toString()); putString("text", r.text) }
+  }
   override fun writeAtomic(path: String, text: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.writeAtomic(path, text); null }
   override fun resetSecretKey(promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Vault.reset(); null }
 

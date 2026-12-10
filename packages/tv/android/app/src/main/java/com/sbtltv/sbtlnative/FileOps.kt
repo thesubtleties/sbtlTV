@@ -18,12 +18,15 @@ object FileOps {
   fun writeText(p: String, text: String) = File(p).writeText(text, Charsets.UTF_8)
   /**
    * Replaces `p` so a power cut leaves the old file or the new one, never a cut-short one: written beside, flushed to
-   * storage (fsync), renamed over, then the folder flushed so the rename itself is on storage too.
+   * storage (fsync), renamed over, then the folder flushed so the rename itself is on storage too. Each write has a temp
+   * name of its own, so two writers of one file (an ending Sync worker and a new one) never write into the same temp.
    */
   fun writeAtomic(p: String, text: String) {
-    val tmp = File("$p.tmp")
-    java.io.FileOutputStream(tmp).use { out -> out.write(text.toByteArray(Charsets.UTF_8)); out.fd.sync() }
-    if (!tmp.renameTo(File(p))) throw java.io.IOException("rename failed")
+    val tmp = File("$p.${java.util.UUID.randomUUID()}.tmp")
+    try {
+      java.io.FileOutputStream(tmp).use { out -> out.write(text.toByteArray(Charsets.UTF_8)); out.fd.sync() }
+      if (!tmp.renameTo(File(p))) throw java.io.IOException("rename failed")
+    } catch (e: Throwable) { tmp.delete(); throw e }
     syncFolder(File(p).absoluteFile.parent ?: return)
   }
 

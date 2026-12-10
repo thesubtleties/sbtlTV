@@ -2,4 +2,4 @@
 import { makeNodeCrypto } from './node-crypto-core';
 
 const c = makeNodeCrypto((n) => globalThis.crypto.getRandomValues(new Uint8Array(n)));
-export const { randomBytes, randomInt, createHash, hkdfSync, generateKeyPairSync, createPublicKey, createPrivateKey, diffieHellman, createCipheriv, createDecipheriv, timingSafeEqual } = c;
+export const { randomBytes, randomInt, createHash, createHmac, hkdfSync, generateKeyPairSync, createPublicKey, createPrivateKey, diffieHellman, createCipheriv, createDecipheriv, timingSafeEqual } = c;

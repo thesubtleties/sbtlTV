@@ -129,7 +129,7 @@ export function createCoordinator(d: CoordinatorDeps): { handle(m: ToData): void
     if (job) {
       for (const tag of tags.get(job) ?? []) ctl({ type: 'debug-job-done', tag });
       tags.delete(job);
-      // The TV saves nothing keyed by TMDB id yet: moves are confirmed (spec addendum C: a quick-lane job).
+      // Moves the host confirms itself go as a quick-lane job (spec addendum C); under 'ui' the UI confirms them.
       if (job.kind !== 'ackTmdbMoves' && read) {
         try { const upTo = movesUpTo(read, d.tmdbMoves); if (upTo !== null) enqueue({ kind: 'ackTmdbMoves', upTo }); }
         catch (e) { log('data', `reading TMDB moves failed: ${errorText(e)}`); }

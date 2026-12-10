@@ -19,6 +19,10 @@ export interface SbtlNative {
   randomBytes(n: number): Uint8Array; cancelPow(id: number): void;
   solvePow(input: string, bits: number, start: number, id: number): Promise<string>;
   sealSecret(text: string): Promise<string>; openSecret(sealed: string): Promise<string>; resetSecretKey(): Promise<void>;
+  sealSecretSync(text: string): string; openSecretSync(sealed: string): string;
+  gzipSync(dataB64: string): string; gunzipSync(dataB64: string, maxBytes: number): string;
+  openBoxSync(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): string; sealBoxSync(plain: string, keyB64: string, aadB64: string): string;
+  relayRequest(method: string, url: string, headersJson: string, body: string, maxBytes: number, origin: string): Promise<{ status: number; headersJson: string; text: string }>;
   writeAtomic(p: string, text: string): Promise<void>;
   openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   onTrimMemory(fn: (level: number) => void): () => void;
@@ -55,6 +59,10 @@ export function wrapNative(n: Spec): SbtlNative {
     randomBytes: (k) => fromBase64(n.randomBytes(k)), cancelPow: (id) => { n.cancelPow(id); },
     solvePow: (i, b, s, id) => n.solvePow(i, b, s, id),
     sealSecret: (t) => n.sealSecret(t), openSecret: (s) => n.openSecret(s), resetSecretKey: () => n.resetSecretKey(),
+    sealSecretSync: (t) => n.sealSecretSync(t), openSecretSync: (s) => n.openSecretSync(s),
+    gzipSync: (b) => n.gzipSync(b), gunzipSync: (b, m) => n.gunzipSync(b, m),
+    openBoxSync: (s, k, a, m) => n.openBoxSync(s, k, a, m), sealBoxSync: (p, k, a) => n.sealBoxSync(p, k, a),
+    relayRequest: (m, u, h, b, x, o) => n.relayRequest(m, u, h, b, x, o),
     writeAtomic: (p, t) => n.writeAtomic(p, t), openDrop: (s, k, a, m) => n.openDrop(s, k, a, m),
   };
 }

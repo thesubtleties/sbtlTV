@@ -10,8 +10,10 @@ const { appScreenFile } = require('./screen');
 config.resolver.resolveRequest = (context, name, platform) => {
   // The debug screen only when the bundle is built with SBTL_DEBUG_SCREEN=1 (screen.js).
   if (name === './src/app-screen' && context.originModulePath === path.join(__dirname, 'App.tsx')) return { type: 'sourceFile', filePath: path.join(__dirname, appScreenFile(process.env)) };
-  // The relay protocol's node:crypto is the TV shim (noble + native random bytes); nothing else on the TV uses node:crypto.
+  // The relay protocol's node:crypto and node:zlib are TV shims (noble + native random bytes; native gzip); nothing else
+  // on the TV uses them. The names they offer are pinned by packages/mailbox/src/client/sync-imports.test.ts.
   if (name === 'node:crypto') return { type: 'sourceFile', filePath: path.join(__dirname, 'src/shims/node-crypto.ts') };
+  if (name === 'node:zlib') return { type: 'sourceFile', filePath: path.join(__dirname, 'src/shims/node-zlib.ts') };
   // @sbtltv/mailbox/<path> -> packages/mailbox/src/<path>.ts (the TV imports single files, never the indexes).
   if (name === '@sbtltv/mailbox/eff-wordlist') return { type: 'sourceFile', filePath: path.join(root, 'mailbox/src/protocol/eff-wordlist.ts') };
   if (name.startsWith('@sbtltv/mailbox/')) return { type: 'sourceFile', filePath: path.join(root, 'mailbox/src', `${name.slice('@sbtltv/mailbox/'.length)}.ts`) };

@@ -9,6 +9,7 @@ import { ensureInit, runSearchProfile, runStickTest } from './run';
 import { sendToTestComputer } from './handoff';
 import { LibraryScreen, type LibraryReport } from '../library/LibraryScreen';
 import { ReceivePanel } from './ReceivePanel';
+import { SyncPanel } from './SyncPanel';
 import { native } from '../native/sbtl-native';
 import { startDataClient } from '../client/start';
 import type { DataClient } from '../client/data-client';
@@ -24,6 +25,7 @@ export function DebugScreen() {
   // The Movies/Series grid when open (its source ids): declared first, the frame counter below pauses while it shows.
   const [library, setLibrary] = useState<string[] | null>(null);
   const [receiving, setReceiving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   // Paused while the library shows: this screen's re-render every frame would load the library's measured frames.
   useEffect(() => { if (library) return; const tick = () => { setFrame((f) => (f + 1) % 1000); raf.current = requestAnimationFrame(tick); }; raf.current = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf.current); }, [library]);
   const selfTest = async () => {
@@ -103,12 +105,13 @@ export function DebugScreen() {
     </Pressable>
   );
   if (receiving) return <ReceivePanel onExit={() => setReceiving(false)} />;
+  if (syncing) return <SyncPanel client={client()} onExit={() => setSyncing(false)} />;
   if (library) return <LibraryScreen client={client()} sourceIds={library} onExit={(r) => void closeLibrary(r)} />;
   return (
     <View style={{ flex: 1, backgroundColor: '#000', padding: 40 }}>
       <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 20 }}>sbtlTV stick test</Text>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}{button('Worker self-test', () => viaWorker('selftest', 2), true)}{button('Worker cancel test', () => viaWorker('cancel-test', 1), true)}{button('Kill sync worker', () => { client().control({ type: 'debug-kill', lane: 'sync' }); console.log('WORKERTEST kill sent'); setStatus('kill sent to the sync worker'); }, true, false, true)}</View>
-      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}{button('Library', () => void openLibrary(), true)}{button('Receive a setup', () => setReceiving(true), true)}{button('Setup self-test', () => void setupSelfTest(), true)}</View>
+      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}{button('Library', () => void openLibrary(), true)}{button('Receive a setup', () => setReceiving(true), true)}{button('Sync', () => setSyncing(true), true)}{button('Setup self-test', () => void setupSelfTest(), true)}</View>
       <Text style={{ color: '#fff', fontSize: 18 }}>{status}</Text>
       <Text style={{ color: '#666', fontSize: 14, marginTop: 20 }}>frame {frame}</Text>
     </View>

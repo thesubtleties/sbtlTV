@@ -1,6 +1,10 @@
-// Receiving a desktop "Send a setup" (spec 2026-12-06 section 6): code, three words, preview, accept. Nothing is stored
-// before accept, and the giver hears "received" only for a valid setup (the shared validator). One Receiver per session.
+// Receiving a desktop "Send a setup" or a Sync join ("Add a computer"; spec 2026-12-06 sections 6 and 8): code, three
+// words, preview, accept. Nothing is stored or joined before accept, and the giver hears "received" only for a valid
+// setup (the shared validator) or join. One Receiver per session.
 import { validateSetupBody, type SetupBody } from '@sbtltv/core';
+import { parseJoin, type JoinPayload } from '@sbtltv/mailbox/protocol/drop';
+import { DEFAULT_PARTS, KeyringUnavailable, type Parts } from '@sbtltv/mailbox/client/sync-store';
+import type { SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { Receiver, type ReceiveState } from '@sbtltv/mailbox/client/receive';
 import { Transport, type Fetch, type PowSolver } from '@sbtltv/mailbox/client/transport';
 import { EFF_WORDS } from '@sbtltv/mailbox/eff-wordlist';
@@ -26,21 +30,33 @@ export interface ReceiveDeps {
   solvePow?: PowSolver;
   /** Opens the sealed drop and unpacks the setup's text (natively on the TV; see Drop.kt). Refuses what doesn't open. */
   openDrop: (sealedB64: string, key: Uint8Array, aad: Uint8Array) => Promise<string>;
+  /** Sync on this TV: without it a join is refused. activateJoin leaves a current group first (the engine does). */
+  sync?: { view(): Pick<SyncView, 'status'>; activateJoin(j: JoinPayload): Promise<void> };
   pollMs?: number;
 }
 export interface ReceiveSession { confirmWords(): void; accept(): Promise<void>; cancel(): Promise<void> }
 
-function decode(text: string): SetupBody | null {
+type Received = { kind: 'setup'; body: SetupBody } | { kind: 'join'; join: JoinPayload };
+function decode(text: string, canJoin: boolean): Received | null {
   try {
     const v: unknown = JSON.parse(text);
-    // A Sync join comes the same way; the TV has no Sync yet (PR C), so it can't be read here
-    if (v && typeof v === 'object' && (v as Record<string, unknown>).sbtlSync === 1) return null;
-    return validateSetupBody(v);
+    const join = parseJoin(v);
+    if (join) return canJoin ? { kind: 'join', join } : null;
+    return { kind: 'setup', body: validateSetupBody(v) };
   } catch { return null; }
 }
 
+const PART_ORDER: (keyof Parts)[] = ['watchlist', 'progress', 'favorites', 'settings'];
+/** What joining brings: the group's computers and the parts this TV starts with (desktop's defaults). */
+function joinLines(j: JoinPayload, status: SyncView['status']): string[] {
+  const lines = [`Join Sync with: ${j.computers.map((c) => c.name).join(', ')} (${PART_ORDER.filter((p) => DEFAULT_PARTS[p]).join(', ')})`];
+  if (status === 'active' || status === 'pending') lines.push('Leaves the current Sync group');
+  return lines;
+}
+
 export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void): ReceiveSession {
-  let body: SetupBody | null = null;
+  const sync = deps.sync;   // a join is read only when there is one (decode), so the join paths have it
+  let body: Received | null = null;
   let applying = false;
   const transport = new Transport({ base: deps.base, version: TV_VERSION, app: 'tv', fetch: deps.fetch, ...(deps.solvePow && { solvePow: deps.solvePow }) });
   const r = new Receiver<string>(transport, EFF_WORDS, (s: ReceiveState<string>) => {
@@ -48,8 +64,10 @@ export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void
     else if (s.step === 'code') onView({ step: 'code', code: formatCode(s.code), expiresAt: s.expiresAt });
     else if (s.step === 'words') onView({ step: 'words', words: s.words });
     else if (s.step === 'failed') { body = null; onView({ step: 'failed', reason: s.reason }); }
-    else if (s.step === 'received' && body) onView({ step: 'preview', lines: previewLines(planReceived(body, deps.store.snapshot())) });
-  }, { pollMs: deps.pollMs, openDrop: deps.openDrop, accept: (text) => (body = decode(text)) !== null });
+    else if (s.step === 'received' && body) {
+      onView({ step: 'preview', lines: body.kind === 'join' && sync ? joinLines(body.join, sync.view().status) : body.kind === 'setup' ? previewLines(planReceived(body.body, deps.store.snapshot())) : [] });
+    }
+  }, { pollMs: deps.pollMs, openDrop: deps.openDrop, accept: (text) => (body = decode(text, !!deps.sync)) !== null });
   void r.start();
   return {
     confirmWords: () => r.confirmWords(),
@@ -58,8 +76,14 @@ export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void
       const b = body;
       if (!b || applying) return;   // a second press while the first is saving does nothing
       applying = true;
-      try { await applyReceived(deps.store, b); }
-      catch (e) { if (body === b) onView({ step: 'apply-failed', reason: e instanceof Error ? e.message : String(e) }); return; }
+      try {
+        if (b.kind === 'join') { if (!sync) throw new Error('no Sync'); await sync.activateJoin(b.join); }
+        else await applyReceived(deps.store, b.body);
+      } catch (e) {
+        const reason = b.kind === 'join' ? (e instanceof KeyringUnavailable ? "Sync needs the TV's secure storage" : "Couldn't reach the sbtlTV relay") : e instanceof Error ? e.message : String(e);
+        if (body === b) onView({ step: 'apply-failed', reason });
+        return;
+      }
       finally { applying = false; }
       if (body === b) body = null;
       onView({ step: 'applied' });

@@ -49,4 +49,24 @@ class FileOpsTest {
     assertEquals("two", File(p).readText())
     assertEquals(listOf("s.json"), d.list()!!.toList())
   }
+
+  // Two runtimes (an old Sync worker finishing, a new one starting) can write the same file at once: each write is
+  // its own whole file, never a mix of two.
+  @Test fun concurrentAtomicWritesNeverMix() {
+    val d = dir(); val p = File(d, "s.json").path
+    val threads = (0 until 6).map { t -> Thread { repeat(15) { FileOps.writeAtomic(p, ('a' + t).toString().repeat(200_000)) } } }
+    threads.forEach { it.start() }; threads.forEach { it.join() }
+    val got = File(p).readText()
+    assertEquals(200_000, got.length)
+    assertEquals(1, got.toSet().size)
+    assertEquals(listOf("s.json"), d.list()!!.toList())
+  }
+
+  // Each write uses a temp name of its own: one left behind (or in use by another writer) never blocks or mixes in.
+  @Test fun atomicWriteDoesNotDependOnAFixedTempName() {
+    val d = dir(); val p = File(d, "s.json").path
+    File("$p.tmp").mkdirs()
+    FileOps.writeAtomic(p, "fresh")
+    assertEquals("fresh", File(p).readText())
+  }
 }

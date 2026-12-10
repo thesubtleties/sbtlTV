@@ -1,9 +1,11 @@
 // Rules the type system can't hold, checked over the source tree:
 // - raw op-sqlite stays inside the adapter (its async calls post to whichever runtime installed it last, so only the
 //   sync-only Db interface may leave src/platform);
-// - the native network calls are made only behind the LAN guard (net.ts, the worker fetch) and in their wrapper;
+// - the native network calls are made only behind the LAN guard (net.ts, the worker fetch) and in their wrapper; the
+//   relay request only in the relay client's fetch;
 // - nothing on the data side imports Expo (workers must never load it);
-// - noble stays inside the node:crypto shim, and the relay is imported file by file (never an index or Sync).
+// - noble stays inside the node:crypto shim, and the relay is imported file by file (never an index: Metro would bundle
+//   all of it; the Sync files are fine now that node:zlib has a shim, and mailbox's sync-imports.test.ts checks them).
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -26,11 +28,18 @@ describe('source boundaries', () => {
   it('native network calls only behind the LAN guard (and in their wrapper)', () => {
     expect(where(/\b(native|n|SbtlNative)\.fetch(Text|ToFile)\(/)).toEqual(['native/wrap.ts', 'platform/net.ts', 'worker/globals.ts']);
   });
+  it("the native relay request only in the relay client's fetch (Sync's worker; it checks the relay's origin)", () => {
+    expect(where(/\.relayRequest\(/)).toEqual(['native/wrap.ts', 'worker/tvsync-relay-fetch.ts']);
+  });
+  it("Sync's worker loads its globals second, before any relay code (pairing.ts builds Buffers at load)", () => {
+    const imports = [...readFileSync(join(root, 'worker/tvsync-worker.ts'), 'utf8').matchAll(/^import\s+(?:[^'"]*from\s+)?['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+    expect(imports.slice(0, 2)).toEqual(['./prelude', './tvsync-prelude']);
+  });
   it('noble crypto only inside the node:crypto shim', () => {
     expect(where(/from '@noble\//)).toEqual(['shims/node-crypto-core.ts']);
   });
-  it('the TV imports single relay files, never an index or Sync (they pull in node:zlib)', () => {
-    expect(where(/from '@sbtltv\/mailbox(\/(protocol|client)(\/(index|sync[\w-]*))?)?'/)).toEqual([]);
+  it('the TV imports single relay files, never an index', () => {
+    expect(where(/from '@sbtltv\/mailbox(\/(protocol|client)(\/index)?)?'/)).toEqual([]);
   });
   it('the local test relay and the key reset live in debug code only', () => {
     expect(where(/127\.0\.0\.1:8787|Reset secrets key/).every((p) => p.startsWith('debug/'))).toBe(true);

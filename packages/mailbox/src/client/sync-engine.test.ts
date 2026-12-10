@@ -9,6 +9,7 @@ import { createApp } from '../server/app.js';
 import { Transport } from './transport.js';
 import { SyncClient } from './sync.js';
 import { SyncStore } from './sync-store.js';
+import { nodeBoxCodec, type BoxCodec } from '../protocol/sync.js';
 import { nodeSyncFiles } from './sync-store-node.js';
 import { SyncEngine, uniqueName, type SyncView } from './sync-engine.js';
 import { fakeSealer } from './sync-test-helpers.js';
@@ -22,7 +23,7 @@ function world() {
   // A test can answer some requests itself (a relay error, a count) before the relay sees them
   let fault: ((r: Request) => Response | Promise<Response> | undefined) | null = null;
   const send = async (r: Request) => (await fault?.(r)) ?? relay.app.fetch(r);
-  const make = (name: string, sealerOn = true, dirPath = mkdtempSync(join(tmpdir(), 'eng-'))) => {
+  const make = (name: string, sealerOn = true, dirPath = mkdtempSync(join(tmpdir(), 'eng-')), box?: BoxCodec) => {
     const got = { logs: [] as string[], applied: [] as SyncRecord[], settings: [] as Record<string, unknown>[], snapshots: 0, views: [] as SyncView[] };
     const holder = { current: {} as Record<string, unknown> };
     // The page writes what it's handed and confirms it (as App.tsx does after applyRecords)
@@ -32,7 +33,7 @@ function world() {
       defaultName: name, log: (l) => { got.logs.push(l); }, timers: false, now: () => t,
       onApply: (r) => { got.applied.push(...r); queueMicrotask(() => e.confirm(r)); }, onSettings: (v) => { got.settings.push(v); },
       onSnapshotNeeded: () => { got.snapshots++; }, onChange: (v) => { got.views.push(v); },
-      currentSettings: () => holder.current as never,
+      currentSettings: () => holder.current as never, ...(box && { box }),
     });
     return { e, got, dirPath, get current() { return holder.current; }, set current(v: Record<string, unknown>) { holder.current = v; } };
   };
@@ -61,6 +62,23 @@ const thisId = (e: SyncEngine) => e.view().computers.find((x) => x.thisOne)!.id;
 const wl = (at: number, removed?: true): SyncRecord => ({ k: 'wl', type: 'movie', tmdb: 603, name: 'The Matrix', at, ...(removed && { removed }) });
 
 describe('SyncEngine', () => {
+  it("seals and opens boxes through the app's codec when it gives one (the TV's native codec), text both ways", async () => {
+    const w = world();
+    const calls = { seal: 0, open: 0 };
+    const spy: BoxCodec = {
+      seal: (k, g, d, plain) => { calls.seal++; expect(typeof plain).toBe('string'); return nodeBoxCodec.seal(k, g, d, plain); },
+      open: (k, g, d, sealed) => { calls.open++; expect(typeof sealed).toBe('string'); return nodeBoxCodec.open(k, g, d, sealed); },
+    };
+    const a = w.make('Linux PC'), b = w.make('TV', true, mkdtempSync(join(tmpdir(), 'eng-')), spy);
+    await b.e.activateJoin(await a.e.joinPayload(), '');
+    await a.e.pull();
+    b.e.record([wl(w.now())]);
+    await b.e.flush(); await a.e.pull(); await b.e.pull();
+    expect(a.got.applied).toContainEqual(wl(w.now()));
+    expect(calls.seal).toBeGreaterThan(0);
+    expect(calls.open).toBeGreaterThan(0);
+  });
+
   it('nudges while a pull hangs on a slow line do not queue more pulls behind it (review lens 3)', async () => {
     const w = world();
     const { a } = await pair(w);
@@ -339,7 +357,7 @@ describe('SyncEngine', () => {
     w.wipe();
     const forged = newKeyPair();
     const box = sealBox(old.encKey, old.groupId, bId, Buffer.from(JSON.stringify({ v: 1, counter: 99, name: 'Linux PC 2', pub: forged.publicRaw.toString('base64'), records: [] })));
-    await attacker.push(bId, box);
+    await attacker.push(bId, box.toString('base64'));
     await a.e.pull();                                                 // the remover moves the rebuilt group again
     const sealedForB = await attacker.fetchRekey(bId);
     expect(sealedForB).not.toBeNull();

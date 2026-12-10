@@ -3,4 +3,4 @@ import { native } from '../native/sbtl-native';
 import { makeNodeCrypto } from './node-crypto-core';
 
 const c = makeNodeCrypto((n) => native.randomBytes(n));
-export const { randomBytes, randomInt, createHash, hkdfSync, generateKeyPairSync, createPublicKey, createPrivateKey, diffieHellman, createCipheriv, createDecipheriv, timingSafeEqual } = c;
+export const { randomBytes, randomInt, createHash, createHmac, hkdfSync, generateKeyPairSync, createPublicKey, createPrivateKey, diffieHellman, createCipheriv, createDecipheriv, timingSafeEqual } = c;
