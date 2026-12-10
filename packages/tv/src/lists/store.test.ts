@@ -1,0 +1,95 @@
+import { mkdtempSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { fav, open, pe, pm, wl } from './test-records';
+
+const D = 86_400_000;
+
+describe('lists store', () => {
+  it('stores a newer record and keeps it against an older one; an older one is still confirmed', () => {
+    const s = open();
+    expect(s.local(pm(9_000, 99))).toBe(true);
+    expect(s.applyIncoming([pm(5_000, 1)])).toEqual([pm(5_000, 1)]);
+    expect(s.entries('pm')[0].record).toEqual(pm(9_000, 99));
+    expect(s.local(pm(8_000, 5))).toBe(false);
+  });
+
+  it('an older record after a newer removal stays removed (Review Focus 1)', () => {
+    const s = open();
+    s.applyIncoming([wl(3, true)]); s.applyIncoming([wl(2)]);
+    expect(s.counts().wl).toBe(0);
+    expect(s.records()).toEqual([wl(3, true)]);
+  });
+
+  it('a removal drops the local part; a later re-add starts without one', () => {
+    const s = open(); s.local(wl(1)); s.setLocal('wl:movie:603', { streamId: 'x' });
+    s.applyIncoming([wl(2, true)]); s.applyIncoming([wl(3)]);
+    expect(s.entries('wl')[0].local).toBeNull();
+  });
+
+  it('the local part survives a newer record for the same title', () => {
+    const s = open(); s.local(pm(1, 10)); s.setLocal('pm:9', { streamId: 'x', subDelay: 2 });
+    s.applyIncoming([pm(5, 20)]);
+    expect(s.entries('pm')[0]).toMatchObject({ record: pm(5, 20), local: { streamId: 'x', subDelay: 2 } });
+  });
+
+  it('setLocal on a removed or missing entry does nothing', () => {
+    const s = open(); s.applyIncoming([wl(2, true)]);
+    s.setLocal('wl:movie:603', { streamId: 'x' }); s.setLocal('wl:movie:1', { streamId: 'y' });
+    s.applyIncoming([wl(3)]);
+    expect(s.entries('wl')[0].local).toBeNull();
+  });
+
+  it('settings records are not lists: refused, nothing written', () => {
+    const s = open();
+    expect(() => s.local({ k: 'set', key: 'theme', value: 'dark', at: 1 })).toThrow('not a list record');
+    expect(() => s.applyIncoming([wl(1), { k: 'set', key: 'theme', value: 'dark', at: 1 }])).toThrow('not a list record');
+    expect(s.records()).toEqual([]);
+  });
+
+  it('entries are newest first; counts leave removals out; kinds stay apart', () => {
+    const s = open();
+    s.applyIncoming([wl(1), wl(5, false, 'movie', 604), wl(2, true, 'series', 1), pe(3, 10), fav(4)]);
+    expect(s.entries('wl').map((e) => e.key)).toEqual(['wl:movie:604', 'wl:movie:603']);
+    expect(s.counts()).toEqual({ wl: 2, pm: 0, pe: 1, fav: 1 });
+  });
+
+  it("Sync's snapshot has live entries only; joining forgets old removals so the group's older add comes back (owner 2026-12-09)", () => {
+    const s = open();
+    s.applyIncoming([wl(5, true), pm(3, 40)]);
+    expect(s.liveRecords()).toEqual([pm(3, 40)]);
+    expect(s.forgetRemovals()).toBe(1);
+    s.applyIncoming([wl(2)]);   // the group's older add, as on a fresh desktop join
+    expect(s.counts().wl).toBe(1);
+  });
+
+  it("prunes removals older than Sync's tombstone age only", () => {
+    const s = open();
+    s.applyIncoming([wl(1, true), wl(100 * D, true, 'movie', 604), wl(2, false, 'movie', 605)]);
+    expect(s.prune(100 * D + 1)).toBe(1);
+    expect(s.records().map((r) => (r as { tmdb: number }).tmdb).sort()).toEqual([604, 605]);
+  });
+
+  it('20k records apply in one transaction (Review Focus 5)', () => {
+    const s = open();
+    const many = Array.from({ length: 20_000 }, (_, i) => pm(1_000 + i, i, false, i + 1));
+    const t = performance.now();
+    s.applyIncoming(many);
+    expect(s.counts().pm).toBe(20_000);
+    expect(performance.now() - t).toBeLessThan(2_000);   // host bound; the stick number comes from the stick run
+  });
+
+  it('a failed write in a batch leaves nothing of it', () => {
+    const s = open();
+    expect(() => s.applyIncoming([wl(1), { ...wl(2), k: 'zz' } as never])).toThrow();
+    expect(s.records()).toEqual([]);
+  });
+
+  it('survives reopening (it is a file)', () => {
+    const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'lists-')), 'lists.sqlite');
+    const a = open(file); a.local(wl(1)); a.setLocal('wl:movie:603', { poster: 'p' }); a.close();
+    const b = open(file);
+    expect(b.entries('wl')).toEqual([{ key: 'wl:movie:603', record: wl(1), local: { poster: 'p' } }]);
+  });
+});

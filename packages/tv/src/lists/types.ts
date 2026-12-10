@@ -1,0 +1,28 @@
+// The TV's lists (spec 2026-12-06 section 8, owner 2026-12-09): watchlist, progress and favorites, each entry a Sync
+// record plus what only this TV knows about it.
+import type { SyncRecord } from '@sbtltv/core';
+
+export type ListKind = 'wl' | 'pm' | 'pe' | 'fav';
+/** What only this TV knows about an entry; never synced. Filled by the player and screens later. */
+export interface LocalPart { streamId?: string; sourceId?: string; seriesStreamId?: string; subDelay?: number; subSpeed?: number; subdlFile?: string; poster?: string }
+export interface ListEntry { key: string; record: SyncRecord; local: LocalPart | null }
+export interface ListsStore {
+  /** A change made on this TV (record at = now): stored when newer; the caller hands it to Sync. */
+  local(r: SyncRecord): boolean;
+  /** Winners from Sync: each kept when newer than what is held (one transaction). Returns them all, to confirm. */
+  applyIncoming(records: SyncRecord[]): SyncRecord[];
+  /** Every entry's record, removals included. */
+  records(): SyncRecord[];
+  /** Sync's snapshot: entries that are there now, no removals (as desktop, owner 2026-12-09). */
+  liveRecords(): SyncRecord[];
+  /** Joining a group starts without this TV's old removals, so the group's entries come back as on desktop. */
+  forgetRemovals(): number;
+  /** Not removed, newest first. */
+  entries(kind: ListKind): ListEntry[];
+  counts(): Record<ListKind, number>;
+  /** Ignored for a missing or removed entry. */
+  setLocal(key: string, part: LocalPart): void;
+  /** Removals older than Sync's tombstone age go (as the engine prunes its own). */
+  prune(now: number): number;
+  close(): void;
+}
