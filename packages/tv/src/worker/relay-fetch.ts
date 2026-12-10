@@ -16,6 +16,7 @@ export function makeRelayFetch(n: NativeRelay, origin: string): Fetch {
     const body = req.method === 'GET' || req.method === 'DELETE' ? '' : await req.text();
     const r = await n.relayRequest(req.method, req.url, JSON.stringify(headers), body, MAX_REPLY_BYTES, origin);
     if (req.signal?.aborted) throw new Error('aborted');
-    return new Response(r.text, { status: r.status, headers: JSON.parse(r.headersJson) as Record<string, string> });
+    // No body on 204/304 (a standard Response refuses one; Transport reads none there either)
+    return new Response(r.status === 204 || r.status === 304 ? null : r.text, { status: r.status, headers: JSON.parse(r.headersJson) as Record<string, string> });
   }) as unknown as Fetch;
 }

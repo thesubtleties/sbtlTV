@@ -106,4 +106,22 @@ describe('Sync host (in its worker)', () => {
     expect([tries, replies(out)]).toEqual([2, [{ t: 'reply', tag: 1, ok: true }]]);
     expect(out.filter((m) => m.t === 'log').map((m) => (m as { line: string }).line)).toEqual(['Sync worker: start failed (Error)']);
   });
+  it("settings: the UI's latest values replace the old ones (a setting cleared there is cleared here)", async () => {
+    let seen: SettingsLike | null = null;
+    const host = createSyncHost({ lists: open(), post: () => {}, open: async (_b, _l, s) => { seen = s; return {} as TvSync; } });
+    host.handle({ t: 'settings', values: { theme: 'dark' } }); host.handle({ t: 'settings', values: {} }); host.handle({ t: 'start', base: 'b' });
+    await host.idle();
+    expect(seen!.settings()).toEqual({});
+  });
+
+  it('messages wait for a slow start in order: a pull sent right after start is answered once Sync is open (review)', async () => {
+    const out: FromSyncHost[] = []; const calls: string[] = [];
+    const host = createSyncHost({ lists: open(), post: (m) => out.push(m), open: async () => {
+      await new Promise((res) => setTimeout(res, 5));
+      return { engine: { pull: async () => { calls.push('pull'); } }, nudge: () => calls.push('nudge') } as unknown as TvSync;
+    } });
+    host.handle({ t: 'start', base: 'b' }); host.handle({ t: 'pull', tag: 1 }); host.handle({ t: 'nudge' });
+    await host.idle();
+    expect([replies(out), calls]).toEqual([[{ t: 'reply', tag: 1, ok: true }], ['pull', 'nudge']]);
+  });
 });

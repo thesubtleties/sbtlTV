@@ -28,4 +28,9 @@ describe("screens' lists reader (the worker writes)", () => {
     const r = openListsReader(db(file, true));
     expect([r.counts(), r.entries('wl')]).toEqual([{ wl: 0, pm: 0, pe: 0, fav: 0 }, []]);
   });
+  it('any other read error is not hidden', () => {
+    const r = openListsReader({ prepare: () => { throw new Error('disk I/O error'); } } as never);
+    expect(() => r.counts()).toThrow('disk I/O error');
+    expect(() => r.entries('wl')).toThrow('disk I/O error');
+  });
 });

@@ -87,4 +87,20 @@ describe('the Keystore sealer', () => {
     await e.leave(); await f2.idle();
     expect([e.view().status, g.disk.has('/s.json')]).toEqual(['off', false]);
   });
+  it('a failed write does not drop the save queued behind it (review)', async () => {
+    const g = gated();
+    const f = await openTvSyncFiles('/s.json', g.ops, () => {});
+    g.state.fail = true; f.write('4'); f.write('5');
+    g.gates.shift()!(); g.state.fail = false;
+    await tick(); g.gates.shift()!(); await f.idle();
+    expect(g.disk.get('/s.json')).toBe('5');
+  });
+
+  it('a file unreadable at open: once Sync writes a new one, read() answers it', async () => {
+    const g = gated(); g.ops.read = async () => { throw new Error('EACCES'); };
+    g.gates.push = function (fn) { fn(); return 0; };
+    const f = await openTvSyncFiles('/s.json', g.ops, () => {});
+    f.write('x');
+    expect(f.read()).toBe('x');
+  });
 });

@@ -41,4 +41,11 @@ describe('the worker relay fetch', () => {
     await expect(f(new Request('http://relay/x', { signal: a.signal }))).rejects.toThrow();
     expect(calls).toBe(0);
   });
+  it('DELETE sends no body; the reply cap is room for the biggest list reply', async () => {
+    const seen: { body: string; max: number }[] = [];
+    const f = makeRelayFetch({ relayRequest: async (_m, _u, _h, body, max) => { seen.push({ body, max }); return { status: 204, headersJson: '{}', text: '' }; } }, 'http://relay');
+    await f(new Request('http://relay/x', { method: 'DELETE', body: 'nope' }));
+    expect(seen[0].body).toBe('');
+    expect(seen[0].max).toBeGreaterThanOrEqual(Math.ceil((10 * 1024 * 1024 * 4) / 3));
+  });
 });

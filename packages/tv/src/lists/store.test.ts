@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fav, open, pe, pm, wl } from './test-records';
+import { openListsStore } from './store';
+import { nodePlatform } from '@sbtltv/data/node';
 
 const D = 86_400_000;
 
@@ -114,5 +116,25 @@ describe('lists store', () => {
     expect(s.records()).toEqual([]);
     s.atomically(() => { s.local(wl(1)); s.local(pm(1, 1)); });
     expect(s.records()).toHaveLength(2);
+  });
+  it('held rows across chunk boundaries are read: 1,200 newer entries are not beaten by older ones (review)', () => {
+    const s = open();
+    s.applyIncoming(Array.from({ length: 1200 }, (_, i) => wl(10, false, 'movie', i + 1)));
+    s.applyIncoming(Array.from({ length: 1200 }, (_, i) => wl(5, true, 'movie', i + 1)));
+    expect(s.counts().wl).toBe(1200);
+    expect(new Set(s.liveRecords().map((r) => r.at))).toEqual(new Set([10]));
+  });
+
+  it('a batch that fails partway leaves nothing of itself (one transaction) (review)', () => {
+    const real = nodePlatform().openDb(':memory:', { readOnly: false, busyTimeoutMs: 1000 });
+    let inserts = 0;
+    const db = { exec: (q: string) => real.exec(q), close: () => real.close(), prepare: (q: string) => {
+      const st = real.prepare(q);
+      if (!q.trimStart().startsWith('insert')) return st;
+      return { ...st, get: st.get.bind(st), all: st.all.bind(st), run: (...a: never[]) => { if (++inserts === 2) throw new Error('disk'); return st.run(...a); } } as typeof st;
+    } } as typeof real;
+    const s = openListsStore(db);
+    expect(() => s.applyIncoming(Array.from({ length: 1200 }, (_, i) => wl(1, false, 'movie', i + 1)))).toThrow('disk');
+    expect(s.records()).toEqual([]);
   });
 });

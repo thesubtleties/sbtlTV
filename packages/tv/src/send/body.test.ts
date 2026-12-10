@@ -35,4 +35,8 @@ describe("the TV's setup, as a desktop receives it", () => {
     expect(() => buildTvSetup(store(), [], 'now')).toThrow('invalid: nothing picked');
     expect(() => buildTvSetup({ ...store({}), sources: () => [] }, ['sources', 'apiKeys'], 'now')).toThrow('invalid: nothing picked');
   });
+  it('"logins" is listed only when a login actually travels', () => {
+    const m3uOnly = { ...store(), sources: () => [m3u] };
+    expect(buildTvSetup(m3uOnly, ['sources', 'logins'], 'now').includes).toEqual(['sources']);
+  });
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { installSyncWorkerGlobals, MiniAbortController } from './sync-globals';
+import { installSyncWorkerGlobals, MiniAbortController, MiniRequest, MiniResponse } from './sync-globals';
 
 const names = ['Request', 'Response', 'Headers', 'AbortController', 'Buffer'] as const;
 const saved = Object.fromEntries(names.map((n) => [n, (globalThis as Record<string, unknown>)[n]]));
@@ -26,5 +26,15 @@ describe("Sync worker globals (a worker runtime has no fetch classes)", () => {
     c.abort(); c.abort();
     expect([n, c.signal.aborted]).toEqual([1, true]);
     c.signal.removeEventListener('abort', f);
+  });
+  it('a global already there is kept; header names any case; the method upper-case; ok only for 2xx', () => {
+    class Sentinel {}
+    for (const n of names) Object.defineProperty(globalThis, n, { value: undefined, writable: true, configurable: true });
+    Object.defineProperty(globalThis, 'Request', { value: Sentinel, writable: true, configurable: true });
+    installSyncWorkerGlobals();
+    expect((globalThis as Record<string, unknown>).Request).toBe(Sentinel);
+    const r = new MiniRequest('http://x', { method: 'put', headers: { 'Content-Type': 'a' } });
+    expect([r.method, r.headers.get('content-type')]).toEqual(['PUT', 'a']);
+    expect([new MiniResponse('', { status: 299 }).ok, new MiniResponse('', { status: 300 }).ok]).toEqual([true, false]);
   });
 });

@@ -58,4 +58,8 @@ describe('SyncClient', () => {
     const t = new Transport({ base: 'http://x', version: '0.17.0', bits: 4, auth: deriveGroup(randomBytes(32)).accessToken, fetch: async (req) => app.fetch(req) });
     await expect(new SyncClient(t, one.g.groupId).list(0)).rejects.toBeInstanceOf(MailboxError);
   });
+  it('a box that is not standard base64 is refused (the codec gets only well-formed text)', async () => {
+    const t = new Transport({ base: 'http://x', version: '0.17.0', fetch: async () => new Response(JSON.stringify({ seq: 1, epoch: 'e'.repeat(32), computers: [], boxes: [{ id: 'a'.repeat(32), seq: 1, sealed: 'a-b_' }] }), { status: 200 }) });
+    await expect(new SyncClient(t, 'g'.repeat(32)).list(0)).rejects.toMatchObject({ code: 'bad-request' });
+  });
 });

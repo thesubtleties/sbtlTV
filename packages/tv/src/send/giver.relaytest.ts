@@ -65,4 +65,19 @@ describe('the TV gives', () => {
     await until(() => views.some((v) => v.step === 'failed'));
     expect(views.at(-1)).toEqual({ step: 'failed', reason: 'not-found' });
   });
+  it('a join that ends before anyone has it forgets the pending group; one already picked up is kept on cancel (review)', async () => {
+    const r = await rig(); const views: SendState[] = [];
+    const sync = { giverSent: vi.fn(), abandonPending: vi.fn(), joinPayload: async () => ({ key: Buffer.alloc(32, 7).toString('base64'), computers: [{ id: 'a'.repeat(32), name: 'TV' }] }) };
+    await giveJoin({ ...r.deps, sync }, 'nope', (v) => views.push(v));
+    await until(() => views.some((v) => v.step === 'failed'));
+    expect(sync.abandonPending).toHaveBeenCalledTimes(1);
+    const r2 = await rig(); const v2: SendState[] = [];
+    const sync2 = { ...sync, giverSent: vi.fn(), abandonPending: vi.fn() };
+    const g = await giveJoin({ ...r2.deps, sync: sync2 }, r2.code, (v) => v2.push(v));
+    await until(() => v2.some((v) => v.step === 'words') && r2.receiver.state.step === 'words');
+    g.confirmWords(); r2.receiver.confirmWords();
+    await until(() => v2.some((v) => v.step === 'received'));
+    await g.cancel();
+    expect([sync2.giverSent.mock.calls.length, sync2.abandonPending.mock.calls.length]).toEqual([1, 0]);
+  });
 });

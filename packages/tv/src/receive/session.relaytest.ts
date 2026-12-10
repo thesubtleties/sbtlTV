@@ -120,8 +120,8 @@ describe('receiving a desktop setup on the TV', () => {
       expect([s.joined, views.at(-1), store.summaries()]).toEqual([[join], { step: 'applied' }, []]);
     });
 
-    it('the preview says it leaves the current group (Review Focus 4)', async () => {
-      const { views } = await rig(packJoin(join), 0, syncRig('active').sync);
+    it.each(['active', 'pending'])('the preview says it leaves the current group when %s (Review Focus 4)', async (status) => {
+      const { views } = await rig(packJoin(join), 0, syncRig(status).sync);
       await until(() => views.some((v) => v.step === 'preview'));
       expect((views.find((v) => v.step === 'preview') as { lines: string[] }).lines).toEqual(['Join Sync with: Linux PC, Mac (watchlist, progress, favorites)', 'Leaves the current Sync group']);
     });
