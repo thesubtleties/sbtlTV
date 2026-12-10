@@ -26,9 +26,12 @@ describe('setup body (shared)', () => {
     expect(describeSetup(body).sources[0]).toEqual({ name: 'Home', type: 'xtream', withLogin: true, fromFile: false, host: 'tv.example' });
     expect(describeSetup(body).apiKeys).toEqual(['TMDB']);
   });
-  it('refuses unknown settings with a clean error (allowLanSources never travels)', () => {
+  it('drops unknown settings (allowLanSources never travels) and values this version doesn\'t know; the rest still comes in', () => {
     for (const k of ['allowLanSources', 'toString', '__proto__']) {
-      expect(() => validateSetupBody({ app: 'a', exportedAt: 'b', platform: 'c', includes: [], settings: JSON.parse(`{"${k}": true}`) })).toThrow(`invalid: settings.${k}`);
+      expect(validateSetupBody({ app: 'a', exportedAt: 'b', platform: 'c', includes: [], settings: JSON.parse(`{"${k}": true, "theme": "light"}`) }).settings).toEqual({ theme: 'light' });
     }
+    expect(validateSetupBody({ app: 'a', exportedAt: 'b', platform: 'c', includes: [], settings: { channelSortOrder: 'by-mood', theme: 'light' } }).settings).toEqual({ theme: 'light' });
+    expect(validateSetupBody({ app: 'a', exportedAt: 'b', platform: 'c', includes: [], settings: { channelSortOrder: 'provider' } }).settings).toEqual({ channelSortOrder: 'provider' });
+    expect(() => validateSetupBody({ app: 'a', exportedAt: 'b', platform: 'c', includes: [], settings: 'all' })).toThrow('invalid: settings');
   });
 });

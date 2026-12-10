@@ -1,3 +1,4 @@
+import type { ChannelSortOrder } from '@sbtltv/core';
 import { useGuideNowInChannel, useUpdateSettings } from '../../stores/uiStore';
 import { data } from '../../data/client';
 import { saveSettings } from '../../utils/saveSettings';
@@ -6,8 +7,8 @@ import { debugLog } from '../../utils/debugLog';
 import { OnOff, OptionRow, Section, Segmented, SettingsTab, Slider } from './ui';
 
 interface EpgTabProps {
-  channelSortOrder: 'alphabetical' | 'number';
-  onChannelSortOrderChange: (order: 'alphabetical' | 'number') => void;
+  channelSortOrder: ChannelSortOrder;
+  onChannelSortOrderChange: (order: ChannelSortOrder) => void;
   categorySortOrder: 'alphabetical' | 'provider';
   onCategorySortOrderChange: (order: 'alphabetical' | 'provider') => void;
   categoryBarWidth: number;
@@ -46,7 +47,7 @@ export function EpgTab({
   const guideNowInChannel = useGuideNowInChannel();
   const toast = useToast();
 
-  async function handleSortOrderChange(order: 'alphabetical' | 'number') {
+  async function handleSortOrderChange(order: ChannelSortOrder) {
     onChannelSortOrderChange(order);
     updateSettings({ channelSortOrder: order });
     await saveSettings({ channelSortOrder: order });
@@ -131,12 +132,14 @@ export function EpgTab({
         <OptionRow
           title="Channel order"
           help={channelSortOrder === 'number'
-            ? "Your provider's channel numbers (Xtream num or M3U tvg-chno). Channels without a number come last, alphabetically."
-            : 'Alphabetical, A to Z.'}
+            ? "Your provider's channel numbers (Xtream num or M3U tvg-chno). Channels without one follow, in your provider's order."
+            : channelSortOrder === 'provider'
+              ? "Your provider's own order, as they list it."
+              : 'Alphabetical, A to Z.'}
         >
           <Segmented
             value={channelSortOrder}
-            options={[{ id: 'alphabetical', label: 'A to Z' }, { id: 'number', label: 'Number' }]}
+            options={[{ id: 'alphabetical', label: 'A to Z' }, { id: 'number', label: 'Number' }, { id: 'provider', label: 'Provider' }]}
             onChange={(order) => void handleSortOrderChange(order)}
           />
         </OptionRow>

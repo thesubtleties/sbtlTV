@@ -1,6 +1,6 @@
 import type { Db, Statement, SqlNamed } from './platform.js';
 import { readTmdbMoves } from './tmdb-moves.js';
-import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow, VOD_LETTERS, vodLetter, type VodBrowseSelector, type VodKind, type VodLetter, type VodLetters, type VodPagePosition, type VodPageRow } from '@sbtltv/core';
+import { channelNameWords, GUIDE_SEARCH_MIN_CHARS, groupAirings, guideSearchMatch, isAdultCategoryName, sortChannels, type ChannelSortOrder, type DataRequest, type GuideSearchChannel, type GuideSearchResult, type GuideSearchRow, VOD_LETTERS, vodLetter, type VodBrowseSelector, type VodKind, type VodLetter, type VodLetters, type VodPagePosition, type VodPageRow } from '@sbtltv/core';
 
 // Every request compiles to a fixed statement. Lists travel as JSON text and
 // are expanded with json_each, so a 10-id and a 10,000-id request are the
@@ -96,10 +96,15 @@ function vodPage(db: Db, kind: VodKind, by: VodBrowseSelector, sourceIds: string
   return at.kind === 'before' ? rows.reverse() : rows;
 }
 
-function channelSort(sort: 'alphabetical' | 'number'): string {
-  return sort === 'number'
-    ? `order by channel_num is null, channel_num, name collate nocase`
-    : `order by name collate nocase`;
+// rowid is the provider's order within a source: a sync deletes a source's channels and inserts them in the order the
+// provider lists them (an M3U playlist top to bottom). Sources go by the live source priority ($order; unlisted ones
+// after, by id), so a source never moves because it synced last. Numbered channels keep 0.18.0's order (number, then
+// name); channels without a number (most M3U, no tvg-chno) follow in provider order.
+const SOURCE_RANK = `coalesce((select cast(o.key as integer) from json_each($order) o where o.value = channels.source_id), 1000000), source_id`;
+function channelSort(sort: ChannelSortOrder): string {
+  if (sort === 'number') return `order by channel_num is null, channel_num, case when channel_num is not null then name end collate nocase, ${SOURCE_RANK}, rowid`;
+  if (sort === 'provider') return `order by ${SOURCE_RANK}, rowid`;
+  return `order by name collate nocase`;
 }
 
 type ChannelWire = { stream_id: string; tv_archive: number; is_adult: number };
@@ -169,9 +174,11 @@ export function runQuery(db: Db, req: DataRequest): unknown {
       return rows;
     }
     case 'channels': {
+      // $order only where the sort uses it (an unused named parameter is an error)
+      const order: Record<string, string> = req.sort === 'alphabetical' ? {} : { $order: j(req.sourceOrder ?? []) };
       const base = req.categoryId === null
-        ? stmt(db, `select ${CHANNEL_COLS} from channels where ${SRC} ${channelSort(req.sort)}`).all({ $sources: j(req.sourceIds) })
-        : stmt(db, `select ${CHANNEL_COLS} from channels where stream_id in (select stream_id from channel_categories where category_id = $cat) and ${SRC} ${channelSort(req.sort)}`).all({ $cat: req.categoryId, $sources: j(req.sourceIds) });
+        ? stmt(db, `select ${CHANNEL_COLS} from channels where ${SRC} ${channelSort(req.sort)}`).all({ $sources: j(req.sourceIds), ...order })
+        : stmt(db, `select ${CHANNEL_COLS} from channels where stream_id in (select stream_id from channel_categories where category_id = $cat) and ${SRC} ${channelSort(req.sort)}`).all({ $cat: req.categoryId, $sources: j(req.sourceIds), ...order });
       return withCategoryIds(db, (base as ChannelWire[]).map(fixChannel), 'channel');
     }
     case 'playlistRows': {
@@ -181,7 +188,7 @@ export function runQuery(db: Db, req: DataRequest): unknown {
         left join channel_categories cc on cc.stream_id = ch.stream_id
         left join categories c on c.category_id = cc.category_id
         where ch.source_id = $source and ch.direct_url is not null and ch.direct_url != ''
-        order by c.position is null, c.position, ch.channel_num is null, ch.channel_num, ch.name collate nocase`).all({ $source: req.sourceId });
+        order by c.position is null, c.position, ch.rowid`).all({ $source: req.sourceId });   // the playlist as listed
     }
     case 'channelsByIds': {
       const rows = stmt(db, `select ${CHANNEL_COLS} from channels where stream_id in (select value from json_each(?)) order by name collate nocase`).all(j(req.streamIds));

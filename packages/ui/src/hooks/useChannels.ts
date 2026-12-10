@@ -1,3 +1,4 @@
+import type { ChannelSortOrder } from '@sbtltv/core';
 import { getLastCategory, setLastCategory } from '../db';
 import type { CategoryRow, ChannelRow, ProgramRow, SourceMetaRow } from '@sbtltv/core';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -26,13 +27,15 @@ export function useCategoriesForSource(sourceId: string | null): StoredCategory[
 }
 
 // Hook to get channels for a category (or all if categoryId is null)
-// sortOrder: 'alphabetical' (default) or 'number' (by channel_num from provider)
-export function useChannels(categoryId: string | null, sortOrder: 'alphabetical' | 'number' = 'alphabetical'): StoredChannel[] {
+// sortOrder: 'alphabetical' (default), 'number' (the provider's channel numbers) or 'provider' (the provider's own order)
+export function useChannels(categoryId: string | null, sortOrder: ChannelSortOrder = 'alphabetical'): StoredChannel[] {
   const enabledIds = useEnabledSourceIds();
+  // The live source priority (as categories use it) keeps each source in its place in provider order
+  const sourceOrder = useLiveSourceOrder();
   const { data } = useDataQuery(
-    { type: 'channels', categoryId, sourceIds: enabledIds, sort: sortOrder },
+    { type: 'channels', categoryId, sourceIds: enabledIds, sort: sortOrder, sourceOrder },
     ['channels', 'categories'],
-    [categoryId, sortOrder, enabledIds.join(',')],
+    [categoryId, sortOrder, enabledIds.join(','), sourceOrder.join(',')],
   );
   return data ?? [];
 }

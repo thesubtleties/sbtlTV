@@ -17,10 +17,14 @@ const ID = /^[A-Za-z0-9_-]{1,200}$/;
 const empty = (): Secrets => ({ sources: {}, apiKeys: {} });
 const isWebUrl = (u: string) => { try { const p = new URL(u).protocol; return p === 'http:' || p === 'https:'; } catch { return false; } };
 
-/** The same rules as a received setup (the shared validator), limited to the settings a TV keeps. */
+/**
+ * The same rules as a received setup (the shared validator), limited to the settings a TV keeps. The validator drops
+ * a value it doesn't allow (a received setup still brings everything else); a local write refuses it instead.
+ */
 function checkSettings(values: TvSettingValues): void {
   for (const k of Object.keys(values)) if (!isTvSettingKey(k)) throw new Error(`invalid: settings.${k}`);
-  validateSetupBody({ app: 'tv', exportedAt: '', platform: 'tv', includes: [], settings: values });
+  const kept = validateSetupBody({ app: 'tv', exportedAt: '', platform: 'tv', includes: [], settings: values }).settings ?? {};
+  for (const [k, v] of Object.entries(values)) if (v !== undefined && !(k in kept)) throw new Error(`invalid: settings.${k}`);
 }
 
 function checkInput(i: SourceInput): void {

@@ -33,7 +33,7 @@ export interface SetupPreview {
 export interface SetupSettingValues {
   theme: 'dark' | 'light'; lastSourceId: string; vodRefreshHours: number; epgRefreshHours: number;
   movieGenresEnabled: number[]; seriesGenresEnabled: number[]; rpdbBackdropsEnabled: boolean;
-  channelSortOrder: 'alphabetical' | 'number'; categorySortOrder: 'alphabetical' | 'provider';
+  channelSortOrder: 'alphabetical' | 'number' | 'provider'; categorySortOrder: 'alphabetical' | 'provider';
   categoryBarWidth: number; channelColumnWidth: number; guideOpacity: number;
   liveSourceOrder: string[]; vodSourceOrder: string[]; sportsMatchupEnabled: boolean; guideMorphEnabled: boolean;
   guideSearchHideAdult: boolean; autoplayNextEpisode: boolean;
@@ -110,7 +110,7 @@ const SETTINGS = {
   movieGenresEnabled: { check: list((v) => Number.isInteger(v)), tv: true },
   seriesGenresEnabled: { check: list((v) => Number.isInteger(v)), tv: true },
   rpdbBackdropsEnabled: { check: bool, tv: true },
-  channelSortOrder: { check: oneOf('alphabetical', 'number'), tv: true },
+  channelSortOrder: { check: oneOf('alphabetical', 'number', 'provider'), tv: true },
   categorySortOrder: { check: oneOf('alphabetical', 'provider'), tv: true },
   categoryBarWidth: { check: num(0, 4000), tv: false },
   channelColumnWidth: { check: num(0, 4000), tv: false },
@@ -132,13 +132,15 @@ export const isTvSettingKey = (k: string): k is TvSettingKey => isSetupSettingKe
 export const TV_SETTING_KEYS: readonly TvSettingKey[] = SETUP_SETTING_KEYS.filter(isTvSettingKey);
 export const DESKTOP_ONLY_SETTING_KEYS: readonly Exclude<SetupSettingKey, TvSettingKey>[] = SETUP_SETTING_KEYS.filter((k): k is Exclude<SetupSettingKey, TvSettingKey> => !SETTINGS[k].tv);
 
+/**
+ * Only the settings that travel, each with a value this version allows. Anything else is dropped (never stored), not
+ * refused: a setup from a newer version, with a setting or value this one doesn't know, still brings everything else.
+ */
 function validateSettings(raw: unknown): SetupSettings {
   if (!isObj(raw)) fail('settings');
-  for (const [k, v] of Object.entries(raw)) {
-    if (!isSetupSettingKey(k)) fail(`settings.${k}`);
-    if (v !== undefined && !SETTINGS[k].check(v)) fail(`settings.${k}`);
-  }
-  return raw as SetupSettings;   // each value passed its key's check above
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) if (v !== undefined && isSetupSettingKey(k) && SETTINGS[k].check(v)) out[k] = v;
+  return out as SetupSettings;   // each value passed its key's check above
 }
 
 function validateList(v: unknown, what: string): unknown[] {
