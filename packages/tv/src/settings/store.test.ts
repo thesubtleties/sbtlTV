@@ -140,7 +140,7 @@ describe('settings store', () => {
     await expect(s.addSource({ ...xtream, password: '' })).rejects.toThrow();
     await expect(s.addSource({ ...xtream, name: '' })).rejects.toThrow();
     // @ts-expect-error not a theme: the type refuses it, and so does the store at runtime
-    await expect(s.setSettings({ theme: 'purple' })).rejects.toThrow();
+    await expect(s.setSettings({ theme: 'purple' })).rejects.toThrow('invalid: settings.theme');
     // @ts-expect-error a desktop layout setting: not a TV setting
     await expect(s.setSettings({ guideOpacity: 0.5 })).rejects.toThrow('invalid: settings.guideOpacity');
     expect(s.summaries()).toEqual([]);
