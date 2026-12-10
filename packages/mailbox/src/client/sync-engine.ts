@@ -6,7 +6,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { isNewer, mergeRecords, pruneTombstones, recordKey, recordPart, validateRecord, type SyncRecord, type SyncedSettingKey } from '@sbtltv/core';
-import { GROUP_IDLE_DAYS, MAX_BOX_BYTES, ackHash, ackProof, deriveGroup, newDeviceId, openBox, openRekey, sealBox, sealRekey } from '../protocol/sync.js';
+import { GROUP_IDLE_DAYS, MAX_BOX_BYTES, ackHash, ackProof, base64Bytes, deriveGroup, newDeviceId, nodeBoxCodec, openRekey, sealRekey, type BoxCodec } from '../protocol/sync.js';
 import { decodeB64, newKeyPair, type KeyPair } from '../protocol/pairing.js';
 import type { JoinPayload } from '../protocol/drop.js';
 import { MailboxError, type Transport } from './transport.js';
@@ -30,6 +30,8 @@ export interface EngineDeps {
   now?: () => number; timers?: boolean;
   /** This computer's synced settings now (theme, appearance, subtitles, autoplay), for turning Settings on */
   currentSettings?: () => Partial<Record<SyncedSettingKey, unknown>>;
+  /** How boxes are sealed and opened (default: Node's sealBox/openBox); the TV's is native */
+  box?: BoxCodec;
 }
 
 const DAY = 86_400_000;
@@ -55,9 +57,9 @@ export function uniqueName(base: string, taken: string[]): string {
 }
 
 /** Another computer's box, rebuilt from known fields; null if it isn't one. */
-function parseBox(plain: Buffer): { counter: number; name: string; pub: string; records: SyncRecord[] } | null {
+function parseBox(plain: string): { counter: number; name: string; pub: string; records: SyncRecord[] } | null {
   let v: unknown;
-  try { v = JSON.parse(plain.toString('utf8')); } catch { return null; }
+  try { v = JSON.parse(plain); } catch { return null; }
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;
   if (o.v !== 1 || !Number.isSafeInteger(o.counter) || (o.counter as number) < 1) return null;
@@ -98,6 +100,7 @@ export class SyncEngine {
   }
 
   private now() { return (this.d.now ?? Date.now)(); }
+  private box() { return this.d.box ?? nodeBoxCodec; }
   private timers() { return this.d.timers !== false; }
 
   /** One thing at a time (push, pull, remove, leave), in order; a failure doesn't stop the next. */
@@ -214,14 +217,14 @@ export class SyncEngine {
     // others don't drop it as a replay. A replayed old box stays lower either way.
     f.counter = Math.max(f.counter + 1, this.now());
     let records = f.own.filter((r) => f.parts[recordPart(r)]);
-    const seal = () => sealBox(k.encKey, k.groupId, f.deviceId, Buffer.from(JSON.stringify({ v: 1, counter: f.counter, name: f.name, pub: f.pub, records })));
+    const seal = () => this.box().seal(k.encKey, k.groupId, f.deviceId, JSON.stringify({ v: 1, counter: f.counter, name: f.name, pub: f.pub, records }));
     let sealed = seal();
     // Over the limit (years of history): leave the oldest finished titles out of the box until it
     // fits. They stay finished on this computer; they just stop syncing.
-    if (sealed.length > MAX_BOX_BYTES) {
+    if (base64Bytes(sealed) > MAX_BOX_BYTES) {
       const finished = records.filter((r) => (r.k === 'pm' || r.k === 'pe') && r.done).sort((x, y) => x.at - y.at);
       let drop = 0;
-      while (sealed.length > MAX_BOX_BYTES && drop < finished.length) {
+      while (base64Bytes(sealed) > MAX_BOX_BYTES && drop < finished.length) {
         drop = Math.min(finished.length, drop + Math.max(1, Math.ceil(finished.length / 8)));
         const out = new Set(finished.slice(0, drop));
         records = records.filter((r) => !out.has(r));
@@ -230,7 +233,7 @@ export class SyncEngine {
       this.d.log('Sync: the box was over the size limit; left out the oldest finished titles');
     }
     this.save();
-    if (sealed.length > MAX_BOX_BYTES) { this.d.log('Sync: this computer\'s box is over the size limit'); return; }
+    if (base64Bytes(sealed) > MAX_BOX_BYTES) { this.d.log('Sync: this computer\'s box is over the size limit'); return; }
     try {
       await k.client.push(f.deviceId, sealed);
       if (this.busyPushes >= BUSY_LOG_AFTER) this.d.log('Sync: the relay takes this computer\'s changes again');
@@ -370,10 +373,10 @@ export class SyncEngine {
     f.previous = keep;
   }
 
-  private takeBox(id: string, seq: number, sealed: Buffer, now: number): void {
+  private takeBox(id: string, seq: number, sealed: string, now: number): void {
     const f = this.f!, k = this.keys!;
     let box: ReturnType<typeof parseBox>;
-    try { box = parseBox(openBox(k.encKey, k.groupId, id, sealed)); } catch { box = null; }
+    try { box = parseBox(this.box().open(k.encKey, k.groupId, id, sealed)); } catch { box = null; }
     if (!box) { this.d.log('Sync: a box could not be opened'); return; }
     const prev = f.others[id];
     if (prev && box.counter <= prev.counter) return;   // an old box again

@@ -13,7 +13,7 @@ function client(app: ReturnType<typeof createApp>['app'], K: Buffer) {
 }
 
 /** Random bytes stand in for a sealed box (padded to 16 KB steps like the app's) */
-const box = () => { const b = randomBytes(BOX_PAD); b[0] = 0; return b; };   // no archive signature starts with 0
+const box = () => { const b = randomBytes(BOX_PAD); b[0] = 0; return b.toString('base64'); };   // no archive signature starts with 0; boxes travel as base64
 
 describe('SyncClient', () => {
   it('push, list since, leave', async () => {
@@ -24,7 +24,7 @@ describe('SyncClient', () => {
     const boxA = box();
     expect(await sync.push(a, boxA)).toBe(1);
     const l = await sync.list(0);
-    expect(l && !l.moved && l.boxes[0].sealed.equals(boxA)).toBe(true);
+    expect(l && !l.moved && l.boxes[0].sealed === boxA).toBe(true);
     await sync.leave(a);
     expect(await sync.list(0)).toBeNull();
   });
