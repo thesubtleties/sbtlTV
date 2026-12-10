@@ -15,14 +15,17 @@ export interface TvSync {
   change(r: SyncRecord): void;
   /** Screens call this when they open (home, Movies, Series, Favorites) and when details close; the engine waits 5 s. */
   nudge(): void;
-  lifecycle(state: 'active' | 'background'): void;
+  /** Front: Sync starts (pulls, sends its snapshot). Background: its changes go out, its timers stop, its file is
+   *  written; resolves after that, so the worker can end. */
+  lifecycle(state: 'active' | 'background'): Promise<void>;
   /** Joining a group starts without this TV's old removals, as a desktop join does (owner 2026-12-09). */
   activateJoin(j: JoinPayload): Promise<void>;
   /** "Add a computer" from the TV; a new group starts without this TV's old removals, as above. */
   joinPayload(): Promise<JoinPayload>;
 }
 export interface TvSyncDeps {
-  files: SyncFiles; sealer: Sealer; lists: ListsStore; settings: Pick<SettingsStore, 'settings' | 'setSettings'>;
+  /** The sync file; idle() resolves once every queued write landed (the TV's native file: tv-files.ts). */
+  files: SyncFiles & { idle?(): Promise<void> }; sealer: Sealer; lists: ListsStore; settings: Pick<SettingsStore, 'settings' | 'setSettings'>;
   transport: (auth: string) => Transport; log: (m: string) => void; onView: (v: SyncView) => void;
   timers?: boolean; now?: () => number;
   /** How boxes are sealed and opened (the TV's is native: native-box.ts) */
@@ -49,7 +52,9 @@ export function createTvSync(d: TvSyncDeps): TvSync {
       if (typeof v.autoplayNextEpisode === 'boolean') ok.autoplayNextEpisode = v.autoplayNextEpisode;
       if (Object.keys(ok).length) d.settings.setSettings(ok).catch(() => d.log('Sync: applying settings failed'));
     },
-    onSnapshotNeeded: () => engine.record(d.lists.liveRecords()),
+    // Every entry of this TV, its removals too: a removal the sync file missed (a kill) goes out again; newest wins makes
+    // repeats harmless. On a join or a new group the old removals were forgotten first, so then it's live entries only.
+    onSnapshotNeeded: () => engine.record(d.lists.records()),
     currentSettings: () => {
       const s = d.settings.settings();
       const out: Partial<Record<SyncedSettingKey, unknown>> = {};
@@ -66,9 +71,11 @@ export function createTvSync(d: TvSyncDeps): TvSync {
     engine,
     change: (r) => { if (d.lists.local(r)) engine.record([r]); },
     nudge: () => engine.nudge(),
-    lifecycle: (state) => {
-      if (state === 'active') engine.start();
-      else void engine.flush().catch(() => {}).finally(() => engine.stop());
+    async lifecycle(state) {
+      if (state === 'active') { engine.start(); return; }
+      await engine.flush().catch(() => {});
+      engine.stop();
+      await d.files.idle?.();
     },
     activateJoin: async (j) => { d.lists.forgetRemovals(); await engine.activateJoin(j, NAME); },
     joinPayload: async () => {

@@ -20,7 +20,7 @@ function rig(opts: { joinFails?: Error } = {}) {
     } as never,
     change: (r) => { l.local(r); calls.push('change'); },
     nudge: () => calls.push('nudge'),
-    lifecycle: (s) => { calls.push(`lifecycle ${s}`); },
+    lifecycle: async (s) => { if (s === 'background') await new Promise((res) => setTimeout(res, 5)); calls.push(`lifecycle ${s}`); },
     activateJoin: async () => { if (opts.joinFails) throw opts.joinFails; calls.push('join'); },
     joinPayload: async () => ({ key: 'k', computers: [] }),
   });
@@ -80,11 +80,30 @@ describe('Sync host (in its worker)', () => {
     expect(seen!.settings()).toEqual({ theme: 'light' });
   });
 
-  it('background: answers after the changes went out and the timers stopped; front: start', async () => {
+  it("lifecycle: Sync's own lifecycle runs, and the answer comes only once it finished (background waits for the file)", async () => {
     const r = rig();
     await r.send({ t: 'start', base: 'b' });
-    await r.send({ t: 'lifecycle', tag: 1, state: 'background' }); await r.send({ t: 'lifecycle', tag: 2, state: 'active' });
-    expect(r.calls).toEqual(['flush', 'stop', 'start']);
-    expect(replies(r.out).map((x) => x.tag)).toEqual([1, 2]);
+    r.host.handle({ t: 'lifecycle', tag: 1, state: 'background' });
+    await new Promise((res) => setTimeout(res, 1));
+    expect(replies(r.out)).toEqual([]);
+    await r.host.idle(); await r.send({ t: 'lifecycle', tag: 2, state: 'active' });
+    expect([r.calls, replies(r.out).map((x) => x.tag)]).toEqual([['lifecycle background', 'lifecycle active'], [1, 2]]);
+  });
+
+  it('a change before Sync started (or while its start fails) is still written to the lists (review)', async () => {
+    const out: FromSyncHost[] = []; const lists = open();
+    const host = createSyncHost({ lists, post: (m) => out.push(m), open: async () => { throw new Error('keystore busy'); } });
+    host.handle({ t: 'change', record: wl(4) }); host.handle({ t: 'start', base: 'b' }); host.handle({ t: 'change', record: wl(5, false, 'movie', 604) });
+    await host.idle();
+    expect(lists.counts().wl).toBe(2);
+  });
+
+  it('a failed start is tried again with the next request', async () => {
+    let tries = 0; const out: FromSyncHost[] = [];
+    const host = createSyncHost({ lists: open(), post: (m) => out.push(m), open: async (_b, l) => { if (++tries === 1) throw new Error('keystore busy'); return { engine: { pull: async () => {} }, change: (r: SyncRecord) => l.local(r) } as unknown as TvSync; } });
+    host.handle({ t: 'start', base: 'b' }); host.handle({ t: 'pull', tag: 1 });
+    await host.idle();
+    expect([tries, replies(out)]).toEqual([2, [{ t: 'reply', tag: 1, ok: true }]]);
+    expect(out.filter((m) => m.t === 'log').map((m) => (m as { line: string }).line)).toEqual(['Sync worker: start failed (Error)']);
   });
 });

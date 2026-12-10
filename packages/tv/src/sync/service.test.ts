@@ -22,7 +22,8 @@ function rig(opts: { status?: string; settings?: Record<string, unknown> } = {})
   const lists = open();
   const current = { ...(opts.settings ?? {}) };
   const settings = { settings: () => current, setSettings: vi.fn(async (v: Record<string, unknown>) => { Object.assign(current, v); }) };
-  const s = createTvSync({ files: memFiles(), sealer, lists, settings: settings as never, transport: () => ({}) as never, log: () => {}, onView: () => {}, timers: false,
+  const files = { ...memFiles(), idle: async () => { calls.push('settled'); } };
+  const s = createTvSync({ files, sealer, lists, settings: settings as never, transport: () => ({}) as never, log: () => {}, onView: () => {}, timers: false,
     makeEngine: (d) => { deps = d; return engine; } });
   return { s, deps: () => deps, calls, recorded, confirmed, lists, settings };
 }
@@ -52,10 +53,11 @@ describe('TV Sync service', () => {
     expect(r.confirmed).toEqual([]);
   });
 
-  it('the snapshot sends live entries only (owner 2026-12-09)', () => {
+  it("the snapshot sends every entry of this TV, its removals too (a removal the sync file missed goes out again; owner 2026-12-10)", () => {
     const r = rig(); r.lists.applyIncoming([wl(5, true), pm(3, 40)]);
     r.deps().onSnapshotNeeded();
-    expect(r.recorded).toEqual([[pm(3, 40)]]);
+    const key = (x: SyncRecord) => JSON.stringify(x);
+    expect(r.recorded.flat().map(key).sort()).toEqual([wl(5, true), pm(3, 40)].map(key).sort());
   });
 
   it('settings from Sync: theme and autoplay go to the settings store, anything else is ignored', async () => {
@@ -77,15 +79,20 @@ describe('TV Sync service', () => {
     expect(r.lists.entries('pm')[0].record).toEqual(pm(5, 10));
   });
 
-  it('background: changes go out, then the timers stop; front again: start (pull)', async () => {
+  it('background: changes go out, the timers stop, the sync file is written, then it answers; front again: start', async () => {
     const r = rig();
-    r.s.lifecycle('active'); r.s.lifecycle('background');
-    await new Promise((res) => setTimeout(res, 0));
-    r.s.lifecycle('active');
-    expect(r.calls).toEqual(['start', 'flush', 'stop', 'start']);
+    await r.s.lifecycle('active'); await r.s.lifecycle('background'); await r.s.lifecycle('active');
+    expect(r.calls).toEqual(['start', 'flush', 'stop', 'settled', 'start']);
   });
 
   it('screens nudge the engine', () => { const r = rig(); r.s.nudge(); expect(r.calls).toEqual(['nudge']); });
+
+  it("a join's removals are gone before its first pull: the new group's older entries are not beaten by them (review)", async () => {
+    const r = rig(); r.lists.applyIncoming([wl(5, true)]);
+    (r.s.engine as unknown as { activateJoin: () => Promise<void> }).activateJoin = async () => { r.deps().onApply([wl(3)]); };
+    await r.s.activateJoin({ key: 'k', computers: [] });
+    expect(r.lists.liveRecords()).toEqual([wl(3)]);
+  });
 
   it("accepting a join forgets the TV's old removals first, and joins as 'TV'", async () => {
     const r = rig(); r.lists.applyIncoming([wl(5, true)]);
@@ -97,6 +104,7 @@ describe('TV Sync service', () => {
     const fresh = rig({ status: 'off' }); fresh.lists.applyIncoming([wl(5, true)]);
     await fresh.s.joinPayload();
     expect(fresh.lists.records()).toEqual([]);
+    for (const status of ['pending']) { const g = rig({ status }); g.lists.applyIncoming([wl(5, true)]); await g.s.joinPayload(); expect(g.lists.records()).toEqual([wl(5, true)]); }
     const running = rig({ status: 'active' }); running.lists.applyIncoming([wl(5, true)]);
     await running.s.joinPayload();
     expect(running.lists.records()).toEqual([wl(5, true)]);

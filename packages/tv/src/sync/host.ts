@@ -37,10 +37,20 @@ export function createSyncHost(d: SyncHostDeps): { handle(m: ToSyncHost): void; 
     settings: () => current,
     setSettings: async (v) => { current = { ...current, ...v }; d.post({ t: 'applySettings', values: v }); },
   };
-  const reply = (tag: number, f: () => Promise<unknown>) => async () => {
+  let base: string | null = null;
+  /** Sync, opened on the first need after 'start'; a failed open is tried again with the next message. */
+  const ready = async (): Promise<TvSync | null> => {
+    if (!sync && base !== null) {
+      try { sync = await d.open(base, lists, settings); }
+      catch (e) { d.post({ t: 'log', line: `Sync worker: start failed (${e instanceof Error ? e.name : 'error'})` }); }
+    }
+    return sync;
+  };
+  const reply = (tag: number, f: (s: TvSync) => Promise<unknown>) => async () => {
     try {
-      if (!sync) throw new Error('not started');
-      const value = await f();
+      const s = await ready();
+      if (!s) throw new Error('not started');
+      const value = await f(s);
       d.post(value === undefined ? { t: 'reply', tag, ok: true } : { t: 'reply', tag, ok: true, value });
     } catch (e) {
       d.post({ t: 'reply', tag, ok: false, error: e instanceof Error ? e.message : String(e), ...(e instanceof KeyringUnavailable && { keyring: true }) });
@@ -48,23 +58,21 @@ export function createSyncHost(d: SyncHostDeps): { handle(m: ToSyncHost): void; 
   };
   const step = (m: ToSyncHost): (() => Promise<void>) => {
     switch (m.t) {
-      case 'start': return async () => { if (!sync) sync = await d.open(m.base, lists, settings); };
+      case 'start': return async () => { base ??= m.base; await ready(); };
       case 'settings': return async () => { current = { ...m.values }; };
-      case 'lifecycle': return reply(m.tag, async () => {
-        if (m.state === 'active') sync!.engine.start();
-        else { await sync!.engine.flush().catch(() => {}); sync!.engine.stop(); }
-      });
-      case 'nudge': return async () => { sync?.nudge(); };
-      case 'pull': return reply(m.tag, () => sync!.engine.pull());
-      case 'change': return async () => { sync?.change(m.record); };
-      case 'join': return reply(m.tag, () => sync!.activateJoin(m.join));
-      case 'joinPayload': return reply(m.tag, () => sync!.joinPayload());
-      case 'giverSent': return async () => { sync?.engine.giverSent(); };
-      case 'abandonPending': return async () => { sync?.engine.abandonPending(); };
-      case 'leave': return reply(m.tag, () => sync!.engine.leave());
-      case 'moves': return reply(m.tag, async () => {
+      case 'lifecycle': return reply(m.tag, (s) => s.lifecycle(m.state));
+      case 'nudge': return async () => { (await ready())?.nudge(); };
+      case 'pull': return reply(m.tag, (s) => s.engine.pull());
+      // Without Sync (not started, or its start failing) a change is still kept: the next snapshot sends it
+      case 'change': return async () => { const s = await ready(); if (s) s.change(m.record); else lists.local(m.record); };
+      case 'join': return reply(m.tag, (s) => s.activateJoin(m.join));
+      case 'joinPayload': return reply(m.tag, (s) => s.joinPayload());
+      case 'giverSent': return async () => { (await ready())?.engine.giverSent(); };
+      case 'abandonPending': return async () => { (await ready())?.engine.abandonPending(); };
+      case 'leave': return reply(m.tag, (s) => s.engine.leave());
+      case 'moves': return reply(m.tag, async (s) => {
         const out = moveEntries(lists, m.moves, (d.now ?? Date.now)());
-        if (out.length) sync!.engine.record(out);
+        if (out.length) s.engine.record(out);
       });
     }
   };
