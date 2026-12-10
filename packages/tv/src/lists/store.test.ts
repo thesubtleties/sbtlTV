@@ -108,4 +108,11 @@ describe('lists store', () => {
     const b = open(file);
     expect(b.entries('wl')).toEqual([{ key: 'wl:movie:603', record: wl(1), local: { poster: 'p' } }]);
   });
+  it('atomically: writes inside it land together or not at all, and it can be nested', () => {
+    const s = open();
+    expect(() => s.atomically(() => { s.local(wl(1)); s.atomically(() => s.local(pm(1, 1))); throw new Error('x'); })).toThrow('x');
+    expect(s.records()).toEqual([]);
+    s.atomically(() => { s.local(wl(1)); s.local(pm(1, 1)); });
+    expect(s.records()).toHaveLength(2);
+  });
 });

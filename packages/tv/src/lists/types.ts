@@ -7,6 +7,8 @@ export type ListKind = 'wl' | 'pm' | 'pe' | 'fav';
 export interface LocalPart { streamId?: string; sourceId?: string; seriesStreamId?: string; subDelay?: number; subSpeed?: number; subdlFile?: string; poster?: string }
 export interface ListEntry { key: string; record: SyncRecord; local: LocalPart | null }
 export interface ListsStore {
+  /** Runs `fn` as one transaction: every write in it lands, or none does. */
+  atomically<T>(fn: () => T): T;
   /** A change made on this TV (record at = now): stored when newer; the caller hands it to Sync. */
   local(r: SyncRecord): boolean;
   /** Winners from Sync: each kept when newer than what is held (one transaction). Returns them all, to confirm. */

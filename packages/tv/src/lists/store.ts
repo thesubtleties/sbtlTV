@@ -66,13 +66,17 @@ export function openListsStore(db: Db): ListsStore {
     }
     return wrote;
   };
+  // One transaction; inside another it joins that one (a move's writes land together)
+  let depth = 0;
   const tx = <T>(fn: () => T): T => {
-    db.exec('begin immediate');
-    try { const v = fn(); db.exec('commit'); return v; } catch (e) { db.exec('rollback'); throw e; }
+    if (depth > 0) { depth++; try { return fn(); } finally { depth--; } }
+    db.exec('begin immediate'); depth = 1;
+    try { const v = fn(); depth = 0; db.exec('commit'); return v; } catch (e) { depth = 0; db.exec('rollback'); throw e; }
   };
   const recordsOf = (rows: unknown[]) => (rows as { record: string }[]).map((x) => JSON.parse(x.record) as SyncRecord);
 
   return {
+    atomically: (fn) => tx(fn),
     local: (r) => tx(() => writeAll([r])[0]),
     applyIncoming: (records) => { if (records.length) tx(() => writeAll(records)); return records; },
     records: () => recordsOf(allRecords.all()),
@@ -84,7 +88,7 @@ export function openListsStore(db: Db): ListsStore {
       for (const x of byKind.all() as { kind: ListKind; n: number }[]) c[x.kind] = Number(x.n);
       return c;
     },
-    setLocal: (key, part) => { setLocal.run(JSON.stringify(part), key); },
+    setLocal: (key, part) => { tx(() => setLocal.run(JSON.stringify(part), key)); },
     prune: (now) => {
       // Sync's own rule and age (core pruneTombstones), not a copy of it
       const held = new Map((removals.all() as { key: string; record: string }[]).map((x) => [x.key, JSON.parse(x.record) as SyncRecord]));

@@ -11,16 +11,20 @@ const without = (r: SyncRecord): SyncRecord => { const { removed: _, ...rest } =
 /**
  * One entry to its new key. The removal of the old key goes out first and the new key a moment after, so no earlier
  * removal of the new id can beat it elsewhere. Progress already held under the new key that is newer than the moved
- * one is kept (only the old key goes); a watchlist entry already there keeps its own local part.
+ * one is kept (only the old key goes); a watchlist entry already there keeps its own local part; older progress there
+ * is replaced, local part included (as desktop puts the moved row). One transaction.
  */
 function carry(s: ListsStore, e: ListEntry, to: SyncRecord, newKey: string, now: number, out: SyncRecord[]): void {
+  s.atomically(() => carryNow(s, e, to, newKey, now, out));
+}
+function carryNow(s: ListsStore, e: ListEntry, to: SyncRecord, newKey: string, now: number, out: SyncRecord[]): void {
   const gone = { ...without(e.record), at: now, removed: true as const } as SyncRecord;
   s.local(gone); out.push(gone);
   const there = live(s, to.k as ListKind, newKey);
   if (there && to.k !== 'wl' && there.record.at > e.record.at) return;
   const added = { ...to, at: now + 1 } as SyncRecord;
   s.local(added); out.push(added);
-  if (!there && e.local) s.setLocal(newKey, e.local);
+  if (e.local && (!there || to.k !== 'wl')) s.setLocal(newKey, e.local);
 }
 
 /** Carries the moves in the lists; returns the records for Sync. */

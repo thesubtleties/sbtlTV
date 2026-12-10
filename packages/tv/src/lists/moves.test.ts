@@ -88,4 +88,18 @@ describe('moves runner', () => {
     release(); await first; await second;
     expect(reads).toBe(2);
   });
+  it('a move onto older progress already under the new id carries the moved local part (as desktop puts the moved row) (review)', () => {
+    const s = open(); s.local(pm(1, 40)); s.setLocal('pm:9', { streamId: 'm1' });
+    s.local(pm(0, 5, false, 10));   // an older entry that came only through Sync: no local part
+    moveEntries(s, [{ seq: 1, kind: 'movie', itemId: 'm1', from: 9, to: 10 }], 5_000);
+    expect(s.entries('pm')).toEqual([{ key: 'pm:10', record: pm(5_001, 40, false, 10), local: { streamId: 'm1' } }]);
+  });
+
+  it('a move is one write: if it fails partway, nothing of it is kept (review)', () => {
+    const s = open(); s.local(wl(1)); s.setLocal('wl:movie:603', { streamId: 'src_7' });
+    const real = s.setLocal; s.setLocal = () => { throw new Error('disk'); };
+    expect(() => moveEntries(s, [{ seq: 1, kind: 'movie', itemId: 'src_7', from: 603, to: 604 }], 10_000)).toThrow('disk');
+    s.setLocal = real;
+    expect(s.entries('wl').map((e) => [e.key, e.local])).toEqual([['wl:movie:603', { streamId: 'src_7' }]]);
+  });
 });
