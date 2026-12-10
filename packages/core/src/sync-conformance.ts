@@ -5,15 +5,20 @@
  * larger JSON text), owner 2026-12-09.
  *
  * These are lists-layer cases: what the lists do with records handed to them and with changes made on the computer
- * itself. A record older than this computer's own newer record is filtered by the engine before the lists see it; such
- * engine-only cases are not here (nor an older or same-time add arriving after a removal: once the engine has handed
- * over a removal, only a record that beats it is handed over again).
+ * itself, in any order. Most orders here are rare in practice: the engine normally hands over only records that beat
+ * this computer's own (so "a later local add/position stays" happens on joining, when nothing is applied yet, or in a
+ * race), and per key it hands over a newer winner each time (so "out-of-order positions" is the lists' own rule, not an
+ * engine sequence). Left out: an older or same-time add after a removal (once a removal is handed over, only a record
+ * that beats it follows) and local removals (desktop keeps none; on joining, every app sends live entries only and
+ * starts without old removals, owner 2026-12-09).
  *
  * Same-time ties reach the lists only in a race (a hand-over before the lists confirmed the previous one); the cases
  * fix what the lists then do. They don't make computers agree on a tie: the engine hands over a record only when it is
- * later than what it last applied for that key, so a same-time winner from another computer is kept in this computer's
- * box but not shown here (an engine limit, the same on every app; issue #244). Local steps are watchlist and progress only (desktop's local favorites go through
- * channel rows); favorites arrive as incoming records.
+ * later than what it last applied for that key, so a same-time winner from another computer is kept in this
+ * computer's box but not shown here (an engine limit, the same on every app; issue #244).
+ *
+ * Local steps are watchlist and progress only (desktop's local favorites go through channel rows); favorites arrive
+ * as incoming records.
  */
 import { isNewer, recordKey, type SyncRecord } from './sync-records';
 
@@ -23,7 +28,7 @@ export interface ListsView { watchlist: string[]; progress: Record<string, { pos
 export interface ConformanceCase { name: string; steps: ConformanceStep[]; expect: ListsView }
 
 const wl = (at: number, removed = false, type: 'movie' | 'series' = 'movie', tmdb = 603): SyncRecord => ({ k: 'wl', type, tmdb, name: 'T', at, ...(removed && { removed: true as const }) });
-const pm = (at: number, pos: number, removed = false, tmdb = 9): SyncRecord => ({ k: 'pm', tmdb, name: 'M', pos, dur: 100, done: false, at, ...(removed && { removed: true as const }) });
+const pm = (at: number, pos: number, removed = false, tmdb = 9, done = false): SyncRecord => ({ k: 'pm', tmdb, name: 'M', pos, dur: 100, done, at, ...(removed && { removed: true as const }) });
 const pe = (at: number, pos: number, removed = false): SyncRecord => ({ k: 'pe', series: 1399, s: 1, e: 3, name: 'E', pos, dur: 3000, done: false, at, ...(removed && { removed: true as const }) });
 const fav = (at: number, removed = false): SyncRecord => ({ k: 'fav', host: 'provider.example', ch: '1234', name: 'C', at, ...(removed && { removed: true as const }) });
 const none: ListsView = { watchlist: [], progress: {}, favorites: [] };
@@ -37,10 +42,16 @@ export const CONFORMANCE_CASES: readonly ConformanceCase[] = [
   { name: 'out-of-order positions: the latest wins', steps: [{ incoming: pm(7_000, 20) }, { incoming: pm(6_000, 30) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
   { name: 'an older episode removal leaves a later local episode', steps: [{ local: pe(9_000, 2500) }, { incoming: pe(6_000, 0, true) }], expect: { ...none, progress: { 'pe:1399:1:3': { pos: 2500, done: false } } } },
   { name: 'same-time episode and removal: removal wins', steps: [{ incoming: pe(5, 50) }, { incoming: pe(5, 0, true) }], expect: none },
-  { name: 'same-time positions: the same answer on every computer', steps: [{ incoming: pm(5, 10) }, { incoming: pm(5, 20) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
-  { name: 'same-time positions, other order', steps: [{ incoming: pm(5, 20) }, { incoming: pm(5, 10) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
+  { name: 'same-time positions: the larger record wins', steps: [{ incoming: pm(5, 10) }, { incoming: pm(5, 20) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
+  { name: 'same-time positions, other order: the larger record wins', steps: [{ incoming: pm(5, 20) }, { incoming: pm(5, 10) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
   { name: 'a removed movie comes back when watched again', steps: [{ incoming: pm(1, 10) }, { incoming: pm(2, 0, true) }, { incoming: pm(3, 40) }], expect: { ...none, progress: { 'pm:9': { pos: 40, done: false } } } },
+  { name: 'same-time episode positions: the larger record wins', steps: [{ incoming: pe(5, 10) }, { incoming: pe(5, 20) }], expect: { ...none, progress: { 'pe:1399:1:3': { pos: 20, done: false } } } },
+  { name: 'same-time episode positions, other order', steps: [{ incoming: pe(5, 20) }, { incoming: pe(5, 10) }], expect: { ...none, progress: { 'pe:1399:1:3': { pos: 20, done: false } } } },
+  { name: 'same-time movie position and removal: removal wins', steps: [{ incoming: pm(5, 10) }, { incoming: pm(5, 0, true) }], expect: none },
+  { name: 'a finished movie stays finished', steps: [{ local: pm(1, 50) }, { incoming: pm(2, 100, false, 9, true) }], expect: { ...none, progress: { 'pm:9': { pos: 100, done: true } } } },
+  { name: 'removed elsewhere, then added again elsewhere, over a local entry', steps: [{ local: wl(1) }, { incoming: wl(2, true) }, { incoming: wl(3) }], expect: { ...none, watchlist: ['movie:603'] } },
   { name: 'favorite added then removed', steps: [{ incoming: fav(1) }, { incoming: fav(2, true) }], expect: none },
+  { name: 'same-time favorite and removal: removal wins', steps: [{ incoming: fav(5) }, { incoming: fav(5, true) }], expect: none },
 ];
 
 /** The reference: per key, the isNewer winner of every step's record; removed winners are absent. */
