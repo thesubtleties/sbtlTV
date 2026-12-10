@@ -124,4 +124,11 @@ describe('Sync host (in its worker)', () => {
     await host.idle();
     expect([replies(out), calls]).toEqual([[{ t: 'reply', tag: 1, ok: true }], ['pull', 'nudge']]);
   });
+  it('readers are told only when Sync actually wrote something', async () => {
+    const r = rig();
+    await r.send({ t: 'start', base: 'b' });
+    r.lists().applyIncoming([wl(2)]); await Promise.resolve();
+    r.lists().applyIncoming([wl(1)]); await Promise.resolve();   // older: nothing written
+    expect(r.out.filter((m) => m.t === 'listsChanged')).toHaveLength(1);
+  });
 });

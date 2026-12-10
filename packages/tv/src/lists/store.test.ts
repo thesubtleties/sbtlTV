@@ -139,4 +139,22 @@ describe('lists store', () => {
     expect(() => s.applyIncoming(Array.from({ length: 1200 }, (_, i) => wl(1, false, 'movie', i + 1)))).toThrow('disk');
     expect(s.records()).toEqual([]);
   });
+  it("a damaged row is skipped by reads and replaced by the next newer record, instead of breaking every read (review)", () => {
+    const db = nodePlatform().openDb(':memory:', { readOnly: false, busyTimeoutMs: 1000 });
+    const s = openListsStore(db);
+    s.local(wl(1, false, 'movie', 700));
+    db.exec(`insert into entries (key, kind, record, at, removed, tmdb, local) values ('wl:movie:603', 'wl', '{not json', 5, 0, 603, null)`);
+    expect(s.entries('wl').map((e) => e.key)).toEqual(['wl:movie:700']);
+    expect(s.records()).toEqual([wl(1, false, 'movie', 700)]);
+    s.applyIncoming([wl(9)]);
+    expect(s.entries('wl').map((e) => e.key)).toEqual(['wl:movie:603', 'wl:movie:700']);
+    expect(s.prune(Date.now())).toBe(0);
+  });
+
+  it("the write-ahead log is kept small after a big write, and the store counts the rows it changed", () => {
+    const db = nodePlatform().openDb(':memory:', { readOnly: false, busyTimeoutMs: 1000 });
+    const s = openListsStore(db);
+    expect(Number((db.prepare('pragma journal_size_limit').get() as Record<string, unknown>).journal_size_limit)).toBe(4 * 1024 * 1024);
+    const n0 = s.writeCount(); s.applyIncoming([wl(1), wl(0, true)]); expect(s.writeCount() - n0).toBe(1);
+  });
 });

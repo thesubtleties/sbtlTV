@@ -24,6 +24,8 @@ export interface ListsStore {
   /** Not removed, newest first. */
   entries(kind: ListKind): ListEntry[];
   counts(): Record<ListKind, number>;
+  /** How many rows this store changed so far (readers are told only after a real change). */
+  writeCount(): number;
   /** Ignored for a missing or removed entry. */
   setLocal(key: string, part: LocalPart): void;
   /** Removals older than Sync's tombstone age go (as the engine prunes its own). */

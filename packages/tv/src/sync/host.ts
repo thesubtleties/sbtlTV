@@ -28,7 +28,7 @@ export function createSyncHost(d: SyncHostDeps): { handle(m: ToSyncHost): void; 
   const lists: ListsStore = {
     ...d.lists,
     local: (r) => { const w = d.lists.local(r); if (w) changed(); return w; },
-    applyIncoming: (r) => { const out = d.lists.applyIncoming(r); if (r.length) changed(); return out; },
+    applyIncoming: (r) => { const before = d.lists.writeCount(); const out = d.lists.applyIncoming(r); if (d.lists.writeCount() > before) changed(); return out; },
     forgetRemovals: () => { const n = d.lists.forgetRemovals(); if (n) changed(); return n; },
   };
   let current: TvSyncedSettings = {};

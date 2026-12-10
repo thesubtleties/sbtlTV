@@ -1,7 +1,7 @@
 // What screens read of the lists (owner 2026-12-10): their own read-only connection to the file Sync's worker writes
 // (WAL: readers never wait for the writer). Before the worker first made the file there is nothing to read: empty.
 import type { Db } from '@sbtltv/data';
-import { COUNTS_SQL, ENTRIES_SQL, emptyCounts, entry, type Row } from './store';
+import { COUNTS_SQL, ENTRIES_SQL, emptyCounts, entries, type Row } from './store';
 import type { ListEntry, ListKind } from './types';
 
 export interface ListsReader {
@@ -15,7 +15,7 @@ const noTable = (e: unknown) => e instanceof Error && /no such table/i.test(e.me
 export function openListsReader(db: Db): ListsReader {
   return {
     entries: (kind) => {
-      try { return (db.prepare(ENTRIES_SQL).all(kind) as Row[]).map(entry); } catch (e) { if (noTable(e)) return []; throw e; }
+      try { return entries(db.prepare(ENTRIES_SQL).all(kind) as Row[]); } catch (e) { if (noTable(e)) return []; throw e; }
     },
     counts: () => {
       const c = emptyCounts();
