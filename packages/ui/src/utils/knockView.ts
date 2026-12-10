@@ -13,7 +13,8 @@ const FAIL: Record<string, string> = {
   offline: "Couldn't reach the sbtlTV relay.",
   update: 'Update sbtlTV to send or receive.',
   busy: 'The sbtlTV relay is busy. Try again in a few minutes.',
-  unreadable: "It didn't arrive in one piece. Start again.",
+  // The other app refused what arrived: most often an older sbtlTV that doesn't know a newer setting
+  unreadable: "Their sbtlTV couldn't open it. If it's older than yours, they need to update first.",
   broken: 'Something went wrong. Start again.',
   expired: 'The code ran out. Start again for a new one.',
   'not-found': "That code isn't valid or ran out. Check it, or ask for a new one.",

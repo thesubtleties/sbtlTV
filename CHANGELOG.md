@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.18.1] - 2026-12-07
+
+Channels in your provider's order.
+
+### Added
+- **Channel order: Provider** - Settings > Guide > Channel order can follow your provider's own order: an M3U playlist top to bottom, header rows and all. With several sources, Settings > Priority decides which comes first
+
+### Fixed
+- **Channel order "Number" with M3U playlists** - playlists without channel numbers (no tvg-chno) came out A to Z. Channels without a number now keep the playlist's order
+- **Send a setup to an older sbtlTV** - when the other app can't open what you sent, it now says they may need to update, instead of "It didn't arrive in one piece"
+- **Setups from a newer sbtlTV** - a setting this version doesn't know is skipped; the rest of the setup still comes in
+
+### Known issues
+- **0.18.0 can't receive a setup with Channel order set to Provider.** Update both computers to 0.18.1
+
 ## [0.18.0] - 2026-11-21
 
 A reworked guide: what's on under each channel, show details on hover, and a clearer now.
