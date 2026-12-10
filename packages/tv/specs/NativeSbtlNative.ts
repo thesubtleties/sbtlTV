@@ -49,6 +49,9 @@ export interface Spec extends TurboModule {
   // Sync's boxes (SyncBox.kt): the box's JSON in and out as text, sealed boxes as base64; opening is capped.
   openBoxSync(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): string;
   sealBoxSync(plain: string, keyB64: string, aadB64: string): string;
+  // The relay from Sync's worker (Relay.kt): one request as given, no redirects, only under `origin`, reply capped.
+  // body '' = none; headers as JSON objects.
+  relayRequest(method: string, url: string, headersJson: string, body: string, maxBytes: number, origin: string): Promise<{ status: number; headersJson: string; text: string }>;
   // Replace a file so a power cut leaves the old or the new one (tmp + fsync + rename + folder fsync), off the JS thread.
   writeAtomic(path: string, text: string): Promise<void>;
   // A received drop: strict base64, AES-256-GCM open with the knock's aad, capped gunzip -> the setup's text.

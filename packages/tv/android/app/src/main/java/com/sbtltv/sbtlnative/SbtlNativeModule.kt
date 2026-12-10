@@ -147,6 +147,11 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   }
   override fun sealBoxSync(plain: String, keyB64: String, aadB64: String): String =
     Base64.encodeToString(SyncBox.seal(plain, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), random), Base64.NO_WRAP)
+  override fun relayRequest(method: String, url: String, headersJson: String, body: String, maxBytes: Double, origin: String, promise: Promise) = slow(Pools.net, promise, "ERR_NETWORK") {
+    val h = org.json.JSONObject(headersJson).let { j -> j.keys().asSequence().associateWith { j.getString(it) } }
+    val r = Relay.request(method, url, h, body.ifEmpty { null }, maxBytes.toLong(), origin, life)
+    Arguments.createMap().apply { putInt("status", r.status); putString("headersJson", org.json.JSONObject(r.headers).toString()); putString("text", r.text) }
+  }
   override fun writeAtomic(path: String, text: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.writeAtomic(path, text); null }
   override fun resetSecretKey(promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Vault.reset(); null }
 
