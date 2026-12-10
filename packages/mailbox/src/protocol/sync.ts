@@ -22,6 +22,8 @@ export const REKEY_BYTES = 32 + SEAL_OVERHEAD + 64;
 const MAX_PLAIN_BYTES = 16 * 1024 * 1024;
 
 const hk = (K: Buffer, info: string, bytes: number) => Buffer.from(hkdfSync('sha256', K, Buffer.alloc(0), info, bytes));
+/** Node's base64url, spelled out: the TV's Buffer (the npm package) has no such encoding. Same text, byte for byte. */
+const base64url = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 export function deriveGroup(K: Buffer): { encKey: Buffer; macKey: Buffer; groupId: string; accessToken: string } {
   if (K.length !== 32) throw new Error('bad group key');
@@ -30,7 +32,7 @@ export function deriveGroup(K: Buffer): { encKey: Buffer; macKey: Buffer; groupI
     /** Proves a rekey came from someone holding this group's key (its own key, not the box key) */
     macKey: hk(K, 'sbtl-sync-rekey-mac', 32),
     groupId: hk(K, 'sbtl-sync-group', 16).toString('hex'),
-    accessToken: hk(K, 'sbtl-sync-token', 32).toString('base64url'),
+    accessToken: base64url(hk(K, 'sbtl-sync-token', 32)),
   };
 }
 

@@ -1,5 +1,5 @@
 // packages/mailbox/src/protocol/sync.test.ts
-import { randomBytes } from 'node:crypto';
+import { hkdfSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { newKeyPair, seal } from './pairing.js';
 import {
@@ -16,6 +16,22 @@ describe('deriveGroup', () => {
     expect(a.encKey.length).toBe(32);
     expect(deriveGroup(randomBytes(32)).groupId).not.toBe(a.groupId);
     expect(tokenHash(a.accessToken).length).toBe(32);
+  });
+
+  it("the access token is exactly Node's base64url of the derived bytes (the relay knows groups by its hash)", () => {
+    for (let i = 0; i < 200; i++) {
+      const K = randomBytes(32);
+      expect(deriveGroup(K).accessToken).toBe(Buffer.from(hkdfSync('sha256', K, Buffer.alloc(0), 'sbtl-sync-token', 32)).toString('base64url'));
+    }
+  });
+
+  it('the token never needs a Node-only Buffer encoding (the TV has none)', () => {
+    const real = Buffer.prototype.toString;
+    Buffer.prototype.toString = function (this: Buffer, enc?: BufferEncoding, ...rest: number[]) {
+      if (enc === 'base64url') throw new TypeError('Unknown encoding: base64url');
+      return real.call(this, enc, ...rest);
+    } as typeof real;
+    try { expect(() => deriveGroup(randomBytes(32))).not.toThrow(); } finally { Buffer.prototype.toString = real; }
   });
 });
 
