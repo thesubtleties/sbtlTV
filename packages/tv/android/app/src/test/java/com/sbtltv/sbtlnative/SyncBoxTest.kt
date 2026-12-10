@@ -45,4 +45,18 @@ class SyncBoxTest {
     assertThrows(Exception::class.java) { SyncBox.open(nodeSealed, key, aad, plain.length - 1) }
     assertThrows(Exception::class.java) { SyncBox.open(ByteArray(20), key, aad, 100) }
   }
+
+  @Test fun paddingAtExactlyOneBlock() {
+    // gzip output of 16384 - 28 - 4 bytes fills one sealed block exactly: no extra 16 KB
+    val r = java.util.Random(3); var plain = ""
+    while (Gzip.gzip(plain.toByteArray()).size < 16384 - 32) plain += (32 + r.nextInt(90)).toChar()
+    while (Gzip.gzip(plain.toByteArray()).size > 16384 - 32) plain = plain.dropLast(1)
+    if (Gzip.gzip(plain.toByteArray()).size == 16384 - 32) assertEquals(16384, SyncBox.seal(plain, key, aad, SecureRandom()).size)
+  }
+  @Test fun aBoxThatClaimsMoreThanItHoldsIsRefused() {
+    val padded = ByteArray(100); ByteBuffer.wrap(padded, 0, 4).putInt(1000)
+    val c = Cipher.getInstance("AES/GCM/NoPadding"); val nonce = ByteArray(12) { 1 }
+    c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce)); c.updateAAD(aad)
+    assertThrows(IllegalArgumentException::class.java) { SyncBox.open(nonce + c.doFinal(padded), key, aad, 1_000_000) }
+  }
 }

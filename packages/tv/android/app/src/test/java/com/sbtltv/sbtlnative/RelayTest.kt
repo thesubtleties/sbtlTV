@@ -46,5 +46,25 @@ class RelayTest {
     assertThrows(IllegalArgumentException::class.java) { Relay.request("GET", "http://other.example/v1", emptyMap(), null, 100, "http://127.0.0.1:8787") }
     assertThrows(IllegalArgumentException::class.java) { Relay.request("GET", "http://127.0.0.1:8787.evil.example/v1", emptyMap(), null, 100, "http://127.0.0.1:8787") }
     assertThrows(IllegalArgumentException::class.java) { Relay.request("GET", "https://relay.sbtltv.com@evil.example/v1", emptyMap(), null, 100, "https://relay.sbtltv.com") }
+    assertThrows(IllegalArgumentException::class.java) { Relay.request("GET", "http://127.0.0.1:9999/v1", emptyMap(), null, 100, "http://127.0.0.1:8787") }
+    assertThrows(IllegalArgumentException::class.java) { Relay.request("GET", "http://relay.sbtltv.com/v1", emptyMap(), null, 100, "https://relay.sbtltv.com") }
+    assertThrows(IllegalArgumentException::class.java) { Relay.request("GET", "https://u:p@relay.sbtltv.com/v1", emptyMap(), null, 100, "https://relay.sbtltv.com") }
+  }
+  @Test fun postWithoutABodySendsAnEmptyOne() {
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setResponseCode(204))
+      val origin = s.url("/").toString().trimEnd('/')
+      assertEquals(204, Relay.request("POST", "$origin/v1/ring/t/cancel", emptyMap(), null, 100, origin).status)
+      assertEquals(0L, s.takeRequest().bodySize)
+    }
+  }
+  @Test fun aRelayThatNeverAnswersEndsTheCall() {
+    MockWebServer().use { s ->
+      s.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+      val origin = s.url("/").toString().trimEnd('/')
+      val t = System.nanoTime()
+      assertThrows(java.io.IOException::class.java) { Relay.request("GET", "$origin/a", emptyMap(), null, 100, origin, callTimeoutMs = 500) }
+      assertEquals(true, (System.nanoTime() - t) / 1_000_000 < 5_000)
+    }
   }
 }

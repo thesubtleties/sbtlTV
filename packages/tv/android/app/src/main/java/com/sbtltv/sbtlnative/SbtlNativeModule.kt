@@ -131,9 +131,13 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
     Drop.open(sealed, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), maxBytes.toInt())
   }
   override fun sealSecretSync(text: String): String = Base64.encodeToString(SecretBox.seal(Vault.key(), text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+  // JS sees these as "Exception in HostFunction: ..." without a code; Sync treats any failure as "keyring" (owner: the
+  // person chooses Leave), so the two names are for logs and the debug screen only.
   override fun openSecretSync(sealed: String): String {
-    val key = Vault.existingKey() ?: throw IllegalStateException("ERR_SECRET_LOST no key")
-    try { return String(SecretBox.open(key, Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8) }
+    try {
+      val key = Vault.existingKey() ?: throw IllegalStateException("ERR_SECRET_LOST no key")
+      return String(SecretBox.open(key, Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8)
+    } catch (e: IllegalStateException) { throw e }
     catch (e: Throwable) { throw IllegalStateException(if (Vault.provesLoss(e)) "ERR_SECRET_LOST" else "ERR_SECRET", e) }
   }
   override fun gzipSync(dataB64: String): String = Base64.encodeToString(Gzip.gzip(Base64.decode(dataB64, Base64.NO_WRAP)), Base64.NO_WRAP)
