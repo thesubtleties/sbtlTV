@@ -6,12 +6,14 @@
  */
 import { randomBytes } from 'node:crypto';
 import { isNewer, mergeRecords, pruneTombstones, recordKey, recordPart, validateRecord, type SyncRecord, type SyncedSettingKey } from '@sbtltv/core';
-import { GROUP_IDLE_DAYS, MAX_BOX_BYTES, ackHash, ackProof, decodeB64, deriveGroup, newDeviceId, newKeyPair, openBox, openRekey, sealBox, sealRekey, type KeyPair } from '../protocol/index.js';
+import { GROUP_IDLE_DAYS, MAX_BOX_BYTES, ackHash, ackProof, deriveGroup, newDeviceId, openBox, openRekey, sealBox, sealRekey } from '../protocol/sync.js';
+import { decodeB64, newKeyPair, type KeyPair } from '../protocol/pairing.js';
+import type { JoinPayload } from '../protocol/drop.js';
 import { MailboxError, type Transport } from './transport.js';
 import { SyncClient } from './sync.js';
 import { DEFAULT_PARTS, KeyringUnavailable, type Parts, type SyncFile, type SyncStore } from './sync-store.js';
 
-export interface JoinPayload { key: string; computers: { id: string; name: string }[] }
+export type { JoinPayload };
 export type SyncViewStatus = 'off' | 'pending' | 'active' | 'removed' | 'ended' | 'keyring' | 'update';
 export interface SyncView {
   status: SyncViewStatus; lastSync: number | null; parts: Parts; name: string | null;
