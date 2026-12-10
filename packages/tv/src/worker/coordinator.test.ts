@@ -40,7 +40,7 @@ afterEach(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true
 
 type FakeLink = { lane: LaneName; posts: ToSync[]; terminated: boolean; send(m: FromSync): void; exit(why: string): void };
 
-function setup(opts: { enabled?: boolean; dataDirIsFile?: boolean; root?: string } = {}) {
+function setup(opts: { enabled?: boolean; dataDirIsFile?: boolean; root?: string; tmdbMoves?: 'ack-all' | 'ui' } = {}) {
   // root: reuse an earlier setup's folders (the app started again after dying).
   const root = opts.root ?? mkdtempSync(join(tmpdir(), 'sbtl-coord-')); if (!opts.root) dirs.push(root);
   const dataDir = join(root, 'docs'); const cacheDir = join(root, 'cache'); mkdirSync(cacheDir, { recursive: true });
@@ -49,7 +49,7 @@ function setup(opts: { enabled?: boolean; dataDirIsFile?: boolean; root?: string
   const out: FromData[] = []; const links: FakeLink[] = [];
   const applied: DataSettings[] = [];
   const c = createCoordinator({
-    platform: nodePlatform(), dataDir, cacheDir, timers, now: () => timers.now, tmdbMoves: 'ack-all', mkdirs: (p) => mkdirSync(p, { recursive: true }),
+    platform: nodePlatform(), dataDir, cacheDir, timers, now: () => timers.now, tmdbMoves: opts.tmdbMoves ?? 'ack-all', mkdirs: (p) => mkdirSync(p, { recursive: true }),
     post: (m) => out.push(m), applySettings: (s) => applied.push(s),
     startWorker: (lane, onMessage, onExit): SyncLink => {
       const l: FakeLink = { lane, posts: [], terminated: false, send: onMessage, exit: onExit };
@@ -207,6 +207,17 @@ describe('coordinator', () => {
     s.of('quick')[0].send({ type: 'ready' });
     expect(jobsOf(s.of('quick')[0].posts)).toEqual(['episodes']);   // not held behind the vod job
     expect(jobsOf(s.of('sync')[0].posts)).toEqual(['vod']);
+  });
+
+  it("policy 'ui': after a job, recorded TMDB moves are left for the UI (no ack job)", () => {
+    const s = setup({ tmdbMoves: 'ui' }); s.init();
+    const w = openDatabase(nodePlatform(), join(s.dataDir, 'sbtltv-data.sqlite'), { readOnly: false });
+    s.req({ type: 'syncNow', sourceId: 'src-1', what: 'vod' });
+    s.of('sync')[0].send({ type: 'ready' });
+    recordTmdbMoves(w, [{ kind: 'series', itemId: 'b', from: 3, to: 4 }]);
+    s.of('sync')[0].send({ type: 'job-finished' });
+    expect(s.of('quick')).toEqual([]);
+    w.close();
   });
 
   it('after a job finishes, recorded TMDB moves are confirmed by a quick job', () => {

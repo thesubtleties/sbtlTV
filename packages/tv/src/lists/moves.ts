@@ -1,0 +1,74 @@
+// Rows the data layer moved to another TMDB id (a re-match after a provider rename, or a matcher rule update): what this
+// TV saved FROM THAT ROW under the old id moves to the new id, and Sync is told, as desktop's services/tmdb-moves.ts.
+// Entries saved from another provider's copy, or that came only through Sync (no local part), stay. Applying a move
+// twice changes nothing.
+import type { DataRequestBody, ReplyForBody, SyncRecord, TmdbMove } from '@sbtltv/core';
+import type { ListEntry, ListKind, ListsStore } from './types';
+
+const live = (s: ListsStore, kind: ListKind, key: string): ListEntry | undefined => s.entries(kind).find((e) => e.key === key);
+const without = (r: SyncRecord): SyncRecord => { const { removed: _, ...rest } = r as SyncRecord & { removed?: true }; return rest as SyncRecord; };
+
+/**
+ * One entry to its new key. The removal of the old key goes out first and the new key a moment after, so no earlier
+ * removal of the new id can beat it elsewhere. Progress already held under the new key that is newer than the moved
+ * one is kept (only the old key goes); a watchlist entry already there keeps its own local part.
+ */
+function carry(s: ListsStore, e: ListEntry, to: SyncRecord, newKey: string, now: number, out: SyncRecord[]): void {
+  const gone = { ...without(e.record), at: now, removed: true as const } as SyncRecord;
+  s.local(gone); out.push(gone);
+  const there = live(s, to.k as ListKind, newKey);
+  if (there && to.k !== 'wl' && there.record.at > e.record.at) return;
+  const added = { ...to, at: now + 1 } as SyncRecord;
+  s.local(added); out.push(added);
+  if (!there && e.local) s.setLocal(newKey, e.local);
+}
+
+/** Carries the moves in the lists; returns the records for Sync. */
+export function moveEntries(s: ListsStore, moves: TmdbMove[], now: number): SyncRecord[] {
+  const out: SyncRecord[] = [];
+  for (const m of moves) {
+    const wl = live(s, 'wl', `wl:${m.kind}:${m.from}`);
+    if (wl?.local?.streamId === m.itemId) carry(s, wl, { ...without(wl.record), tmdb: m.to } as SyncRecord, `wl:${m.kind}:${m.to}`, now, out);
+    if (m.kind === 'movie') {
+      const p = live(s, 'pm', `pm:${m.from}`);
+      if (p?.local?.streamId === m.itemId) carry(s, p, { ...without(p.record), tmdb: m.to } as SyncRecord, `pm:${m.to}`, now, out);
+    } else {
+      for (const e of s.entries('pe')) {
+        const r = e.record as Extract<SyncRecord, { k: 'pe' }>;
+        if (r.series === m.from && e.local?.seriesStreamId === m.itemId) carry(s, e, { ...(without(r) as typeof r), series: m.to }, `pe:${m.to}:${r.s}:${r.e}`, now, out);
+      }
+    }
+  }
+  return out;
+}
+
+type Query = <B extends DataRequestBody>(body: B) => Promise<ReplyForBody<B>>;
+
+/**
+ * Reads the pending moves, carries them, tells Sync, confirms them. One run at a time; a call during a run gets one more
+ * run after it (moves recorded meanwhile aren't left waiting). A failure confirms nothing, so the moves come again.
+ */
+export function startMovesRunner(d: { store: ListsStore; query: Query; record: (r: SyncRecord[]) => void; now?: () => number }): { run(): Promise<void> } {
+  let running: Promise<void> | null = null;
+  let again = false;
+  return {
+    run() {
+      if (running) { again = true; return running; }
+      running = (async () => {
+        try {
+          do {
+            again = false;
+            const moves = await d.query({ type: 'tmdbMoves' });
+            if (moves.length === 0) continue;
+            const out = moveEntries(d.store, moves, (d.now ?? Date.now)());
+            if (out.length) d.record(out);
+            await d.query({ type: 'ackTmdbMoves', upTo: Math.max(...moves.map((m) => m.seq)) });
+          } while (again);
+        } finally {
+          running = null;
+        }
+      })();
+      return running;
+    },
+  };
+}

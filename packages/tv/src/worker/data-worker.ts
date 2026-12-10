@@ -22,8 +22,8 @@ const coordinator = createCoordinator({
   platform: rnPlatform(), dataDir, cacheDir, mkdirs: (p) => native.mkdirs(p),
   post: (m) => self.postMessage(m),
   applySettings: applyLanRule,
-  // The TV saves nothing keyed by TMDB id yet (see host/moves.ts before adding a watchlist or progress).
-  tmdbMoves: 'ack-all',
+  // The UI carries TMDB-id moves into the lists, then confirms them (host/moves.ts, src/lists/moves.ts).
+  tmdbMoves: 'ui',
   // Both lanes run the same worker code (sync-worker.ts); the lane only names it in logs.
   startWorker: (_lane, onMessage, onExit): SyncLink => {
     const w = new Worker('./sync-worker', { nativeModules: true });

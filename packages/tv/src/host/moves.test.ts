@@ -50,3 +50,11 @@ test('movesUpTo: the last recorded seq under ack-all, null when nothing is recor
   expect(readTmdbMoves(d)).toHaveLength(2);   // reading writes nothing (the quick lane's job confirms)
   expect(() => movesUpTo(d, undefined as never)).toThrow('TMDB moves policy');
 });
+
+test("policy 'ui': the data worker confirms nothing (the UI carries the moves into the lists, then confirms them)", () => {
+  const d = db();
+  recordTmdbMoves(d, [{ kind: 'movie', itemId: 'a', from: 1, to: 2 }]);
+  expect(movesUpTo(d, 'ui')).toBe(null);
+  expect(confirmMoves(d, 'ui')).toBe(0);
+  expect(readTmdbMoves(d)).toHaveLength(1);
+});
