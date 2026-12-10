@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { installSyncWorkerGlobals, MiniAbortController } from './sync-globals';
 
-const names = ['Request', 'Response', 'Headers', 'AbortController'] as const;
+const names = ['Request', 'Response', 'Headers', 'AbortController', 'Buffer'] as const;
 const saved = Object.fromEntries(names.map((n) => [n, (globalThis as Record<string, unknown>)[n]]));
 afterEach(() => { for (const n of names) Object.defineProperty(globalThis, n, { value: saved[n], writable: true, configurable: true }); });
 
@@ -13,6 +13,7 @@ describe("Sync worker globals (a worker runtime has no fetch classes)", () => {
     expect([r.method, r.headers.get('a')]).toEqual(['PUT', '1']);
     expect(new Response('t', { status: 201 }).status).toBe(201);
     expect(typeof new AbortController().signal.addEventListener).toBe('function');
+    expect(typeof (globalThis as { Buffer?: { from?: unknown } }).Buffer?.from).toBe('function');   // the relay code's global Buffer
     const mine = (globalThis as Record<string, unknown>).Request;
     installSyncWorkerGlobals();
     expect((globalThis as Record<string, unknown>).Request).toBe(mine);   // kept when present

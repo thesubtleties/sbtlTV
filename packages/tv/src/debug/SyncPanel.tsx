@@ -33,7 +33,12 @@ export function SyncPanel({ client, onExit }: { client: DataClient | null; onExi
   useEffect(() => onDebugListsChanged(() => setListsRev((n) => n + 1)), []);
   // A counter that keeps moving while the screen is live (Sync works in its own worker)
   useEffect(() => { const t = setInterval(() => setTick((n) => n + 1), 250); return () => clearInterval(t); }, []);
-  useEffect(() => { try { setCounts(JSON.stringify(getListsReader().counts())); } catch (e) { setCounts(`lists: ${(e as Error).message}`); } }, [view, give, listsRev]);
+  useEffect(() => {
+    try {
+      const r = getListsReader(); const newest = r.entries('pm')[0]?.record.at;
+      setCounts(`${JSON.stringify(r.counts())}${newest ? `  newest progress ${new Date(newest).toISOString()}` : ''}`);
+    } catch (e) { setCounts(`lists: ${(e as Error).message}`); }
+  }, [view, give, listsRev]);
 
   const sync = async (base = debugSyncBase() ?? LOCAL_RELAY) => { const s = await debugSync(base, client); setView(s.view()); return s; };
   const act = (label: string, f: () => Promise<unknown>) => () => { setNote(`${label}...`); f().then(() => setNote(`${label}: done`), (e: Error) => setNote(`${label}: ${e.message}`)); };

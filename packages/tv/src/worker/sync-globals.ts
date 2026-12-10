@@ -1,7 +1,10 @@
-// What Sync's worker needs and a react-native-workers runtime lacks: the fetch classes the relay client builds and
-// reads (Request, Response, Headers) and AbortController. Small stand-ins covering exactly that (method, url, headers,
+// What Sync's worker needs and a react-native-workers runtime lacks: the global Buffer the relay code uses (the npm
+// package, as src/shims/globals.ts gives the app's own runtime), the fetch classes the relay client builds and reads
+// (Request, Response, Headers) and AbortController. Small stand-ins covering exactly that (method, url, headers,
 // body text, status, text()/json(), an abort signal), installed only where missing; the network itself is native
 // (relay-fetch.ts).
+import { Buffer } from 'buffer';
+
 type Init = { method?: string; headers?: HeadersInit | MiniHeaders; body?: string | null; signal?: MiniAbortSignal | AbortSignal; status?: number };
 type HeadersInit = Record<string, string> | [string, string][];
 
@@ -55,5 +58,6 @@ export class MiniAbortController {
 export function installSyncWorkerGlobals(): void {
   const g = globalThis as Record<string, unknown>;
   const set = (k: string, v: unknown) => { if (g[k] === undefined) Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true }); };
+  set('Buffer', Buffer);
   set('Headers', MiniHeaders); set('Request', MiniRequest); set('Response', MiniResponse); set('AbortController', MiniAbortController);
 }
