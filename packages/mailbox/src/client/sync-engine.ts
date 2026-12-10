@@ -12,7 +12,8 @@ import { MailboxError, type Transport } from './transport.js';
 import { SyncClient } from './sync.js';
 import { DEFAULT_PARTS, KeyringUnavailable, type Parts, type SyncFile, type SyncStore } from './sync-store.js';
 
-export interface JoinPayload { key: string; computers: { id: string; name: string }[] }
+import type { JoinPayload } from '../protocol/drop.js';
+export type { JoinPayload };
 export type SyncViewStatus = 'off' | 'pending' | 'active' | 'removed' | 'ended' | 'keyring' | 'update';
 export interface SyncView {
   status: SyncViewStatus; lastSync: number | null; parts: Parts; name: string | null;

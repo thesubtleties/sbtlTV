@@ -7,7 +7,8 @@
     "./protocol": "./src/protocol/index.ts",
     "./client": "./src/client/index.ts",
     "./server": "./src/server/app.ts",
-    "./eff-wordlist": "./src/protocol/eff-wordlist.ts"
+    "./eff-wordlist": "./src/protocol/eff-wordlist.ts",
+    "./drop": "./src/protocol/drop.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
