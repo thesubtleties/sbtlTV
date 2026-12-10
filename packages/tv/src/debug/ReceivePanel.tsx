@@ -8,6 +8,7 @@ import { getSettingsStore } from '../settings/rn-store';
 import { makeNativePow } from '../receive/pow';
 import { relayFetch } from '../receive/relay-fetch';
 import { LIVE_RELAY, MAX_SETUP_BYTES, startReceive, type ReceiveSession, type SessionView } from '../receive/session';
+import { runningDebugSync } from './debug-sync';
 
 /** A relay on the test computer, reached through `adb reverse tcp:8787 tcp:8787`. */
 const LOCAL_RELAY = 'http://127.0.0.1:8787';
@@ -34,8 +35,10 @@ export function ReceivePanel({ onExit }: { onExit: () => void }) {
   const start = async (base: string) => {
     await session.current?.cancel();
     const store = await getSettingsStore();
+    // A Sync join is read only when Sync was started on the Sync panel (same relay)
+    const sync = await runningDebugSync()?.catch(() => null) ?? undefined;
     session.current = startReceive({
-      base, store, fetch: relayFetch, solvePow: makeNativePow(native),
+      base, store, fetch: relayFetch, solvePow: makeNativePow(native), ...(sync && { sync: { view: () => sync.engine.view(), activateJoin: (j) => sync.activateJoin(j) } }),
       openDrop: (sealed, key, aad) => native.openDrop(sealed, Buffer.from(key).toString('base64'), Buffer.from(aad).toString('base64'), MAX_SETUP_BYTES),
     }, setView);
   };
