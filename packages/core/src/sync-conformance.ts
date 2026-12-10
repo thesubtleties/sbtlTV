@@ -7,7 +7,12 @@
  * These are lists-layer cases: what the lists do with records handed to them and with changes made on the computer
  * itself. A record older than this computer's own newer record is filtered by the engine before the lists see it; such
  * engine-only cases are not here (nor an older or same-time add arriving after a removal: once the engine has handed
- * over a removal, only a record that beats it is handed over again). Local steps are watchlist and progress only (desktop's local favorites go through
+ * over a removal, only a record that beats it is handed over again).
+ *
+ * Same-time ties reach the lists only in a race (a hand-over before the lists confirmed the previous one); the cases
+ * fix what the lists then do. They don't make computers agree on a tie: the engine hands over a record only when it is
+ * later than what it last applied for that key, so a same-time winner from another computer is kept in this computer's
+ * box but not shown here (an engine limit, the same on every app; see the issue on applied identity). Local steps are watchlist and progress only (desktop's local favorites go through
  * channel rows); favorites arrive as incoming records.
  */
 import { isNewer, recordKey, type SyncRecord } from './sync-records';
