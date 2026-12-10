@@ -1,0 +1,58 @@
+// packages/core/src/sync-conformance.ts
+/**
+ * Sync conformance cases, run by every app's lists (desktop: services/sync/apply.ts over Dexie; TV: the lists store),
+ * so their rules can't drift apart. Expected = Sync's own rule (isNewer: later wins; on a tie a removal wins, then the
+ * larger JSON text), owner 2026-12-09.
+ *
+ * These are lists-layer cases: what the lists do with records handed to them and with changes made on the computer
+ * itself. A record older than this computer's own newer record is filtered by the engine before the lists see it; such
+ * engine-only cases are not here (nor an older or same-time add arriving after a removal: once the engine has handed
+ * over a removal, only a record that beats it is handed over again). Local steps are watchlist and progress only (desktop's local favorites go through
+ * channel rows); favorites arrive as incoming records.
+ */
+import { isNewer, recordKey, type SyncRecord } from './sync-records';
+
+export type ConformanceStep = { local: SyncRecord } | { incoming: SyncRecord };
+/** What the lists show: watchlist 'movie:603'; progress 'pm:9' / 'pe:1399:1:3'; favorites 'host:ch'. Lists sorted. */
+export interface ListsView { watchlist: string[]; progress: Record<string, { pos: number; done: boolean }>; favorites: string[] }
+export interface ConformanceCase { name: string; steps: ConformanceStep[]; expect: ListsView }
+
+const wl = (at: number, removed = false, type: 'movie' | 'series' = 'movie', tmdb = 603): SyncRecord => ({ k: 'wl', type, tmdb, name: 'T', at, ...(removed && { removed: true as const }) });
+const pm = (at: number, pos: number, removed = false, tmdb = 9): SyncRecord => ({ k: 'pm', tmdb, name: 'M', pos, dur: 100, done: false, at, ...(removed && { removed: true as const }) });
+const pe = (at: number, pos: number, removed = false): SyncRecord => ({ k: 'pe', series: 1399, s: 1, e: 3, name: 'E', pos, dur: 3000, done: false, at, ...(removed && { removed: true as const }) });
+const fav = (at: number, removed = false): SyncRecord => ({ k: 'fav', host: 'provider.example', ch: '1234', name: 'C', at, ...(removed && { removed: true as const }) });
+const none: ListsView = { watchlist: [], progress: {}, favorites: [] };
+
+export const CONFORMANCE_CASES: readonly ConformanceCase[] = [
+  { name: 'added, removed elsewhere, added again', steps: [{ incoming: wl(1) }, { incoming: wl(2, true) }, { incoming: wl(3) }], expect: { ...none, watchlist: ['movie:603'] } },
+  { name: 'an older removal leaves a later local add', steps: [{ local: wl(2_000) }, { incoming: wl(1_000, true) }], expect: { ...none, watchlist: ['movie:603'] } },
+  { name: 'same-time add and removal: removal wins', steps: [{ incoming: wl(5) }, { incoming: wl(5, true) }], expect: none },
+  { name: 'movie and series with one TMDB id stay apart', steps: [{ incoming: wl(1, false, 'series', 1399) }, { incoming: wl(5, true, 'movie', 1399) }], expect: { ...none, watchlist: ['series:1399'] } },
+  { name: 'a local position saved later stays', steps: [{ local: pm(9_000, 99) }, { incoming: pm(5_000, 1) }], expect: { ...none, progress: { 'pm:9': { pos: 99, done: false } } } },
+  { name: 'out-of-order positions: the latest wins', steps: [{ incoming: pm(7_000, 20) }, { incoming: pm(6_000, 30) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
+  { name: 'an older episode removal leaves a later local episode', steps: [{ local: pe(9_000, 2500) }, { incoming: pe(6_000, 0, true) }], expect: { ...none, progress: { 'pe:1399:1:3': { pos: 2500, done: false } } } },
+  { name: 'same-time episode and removal: removal wins', steps: [{ incoming: pe(5, 50) }, { incoming: pe(5, 0, true) }], expect: none },
+  { name: 'same-time positions: the same answer on every computer', steps: [{ incoming: pm(5, 10) }, { incoming: pm(5, 20) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
+  { name: 'same-time positions, other order', steps: [{ incoming: pm(5, 20) }, { incoming: pm(5, 10) }], expect: { ...none, progress: { 'pm:9': { pos: 20, done: false } } } },
+  { name: 'a removed movie comes back when watched again', steps: [{ incoming: pm(1, 10) }, { incoming: pm(2, 0, true) }, { incoming: pm(3, 40) }], expect: { ...none, progress: { 'pm:9': { pos: 40, done: false } } } },
+  { name: 'favorite added then removed', steps: [{ incoming: fav(1) }, { incoming: fav(2, true) }], expect: none },
+];
+
+/** The reference: per key, the isNewer winner of every step's record; removed winners are absent. */
+export function expectedByRule(steps: ConformanceStep[]): ListsView {
+  const win = new Map<string, SyncRecord>();
+  for (const s of steps) {
+    const r = 'local' in s ? s.local : s.incoming;
+    if (isNewer(r, win.get(recordKey(r)))) win.set(recordKey(r), r);
+  }
+  const v: ListsView = { watchlist: [], progress: {}, favorites: [] };
+  for (const r of win.values()) {
+    if ('removed' in r && r.removed) continue;
+    if (r.k === 'wl') v.watchlist.push(`${r.type}:${r.tmdb}`);
+    else if (r.k === 'pm') v.progress[`pm:${r.tmdb}`] = { pos: r.pos, done: r.done };
+    else if (r.k === 'pe') v.progress[`pe:${r.series}:${r.s}:${r.e}`] = { pos: r.pos, done: r.done };
+    else if (r.k === 'fav') v.favorites.push(`${r.host}:${r.ch}`);
+  }
+  v.watchlist.sort(); v.favorites.sort();
+  return v;
+}
