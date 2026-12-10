@@ -9,9 +9,10 @@ export function ackAllTmdbMoves(db: Db): number {
 }
 
 /**
- * What the host does with TMDB-id moves; whoever creates the host must say. 'ui' (the app): the UI carries them into
- * the lists (src/lists/moves.ts, as desktop's useApplyTmdbMoves) and only then confirms them, so the data worker never
- * does; confirming them unread would quietly orphan saved items (gone from My List, resume back at zero). 'ack-all':
+ * What the host does with TMDB-id moves; whoever creates the host must say. 'ui' (the app): the UI reads them, Sync's
+ * worker carries them in the lists (src/lists/moves.ts, as desktop's useApplyTmdbMoves), and only then the UI confirms
+ * them, so the data worker never does; confirming them unread would quietly orphan saved items (gone from My List,
+ * resume back at zero). They are carried only while Sync runs; until then they wait, bounded by TMDB_MOVES_MAX. 'ack-all':
  * hosts that save nothing keyed by TMDB id (tests, tools).
  */
 export type TmdbMovesPolicy = 'ack-all' | 'ui';

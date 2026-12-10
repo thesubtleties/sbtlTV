@@ -5,7 +5,7 @@ import { Transport } from '@sbtltv/mailbox/client/transport';
 import { SyncClient } from '@sbtltv/mailbox/client/sync';
 import { deriveGroup, newDeviceId } from '@sbtltv/mailbox/protocol/sync';
 import { randomBytes } from 'node:crypto';
-import { makeRelayFetch } from './relay-fetch';
+import { makeRelayFetch } from './tvsync-relay-fetch';
 
 function nativeOver(app: { fetch(r: Request): Response | Promise<Response> }, seen: string[]) {
   return {

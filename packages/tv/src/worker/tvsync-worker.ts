@@ -2,7 +2,7 @@
 // writer of the lists file, off the UI thread (a 20k-record join held the UI ~7 s there). Logic lives in
 // sync/host.ts (tested on the host); this file only wires it to react-native-workers.
 import './prelude';   // must stay first
-import './sync-prelude';   // must stay second: Buffer and the fetch classes, before the relay code loads
+import './tvsync-prelude';   // must stay second: Buffer and the fetch classes, before the relay code loads
 import { Transport } from '@sbtltv/mailbox/client/transport';
 import { TV_VERSION } from '../app-version';
 import { openListsStore } from '../lists/store';
@@ -14,7 +14,7 @@ import type { FromSyncHost, ToSyncHost } from '../sync/host-protocol';
 import { nativeBoxCodec } from '../sync/native-box';
 import { createTvSync } from '../sync/service';
 import { keystoreSealer, openTvSyncFiles } from '../sync/tv-files';
-import { makeRelayFetch } from './relay-fetch';
+import { makeRelayFetch } from './tvsync-relay-fetch';
 
 declare const self: { onmessage: ((e: { data: ToSyncHost }) => void) | null; postMessage(v: FromSyncHost): void };
 

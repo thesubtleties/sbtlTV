@@ -5,7 +5,14 @@ import type { ListRecord } from '../lists/types';
 import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import type { TvSettingValues } from '../settings/types';
 
+/** The TV settings Sync carries (desktop's synced settings the TV keeps). */
 export type TvSyncedSettings = Pick<TvSettingValues, 'theme' | 'autoplayNextEpisode'>;
+export const pickSynced = (s: TvSettingValues): TvSyncedSettings => ({
+  ...(s.theme !== undefined && { theme: s.theme }),
+  ...(s.autoplayNextEpisode !== undefined && { autoplayNextEpisode: s.autoplayNextEpisode }),
+});
+/** Where Sync reads and writes them; on the TV the UI side's settings store is the only writer of its file. */
+export interface SettingsLike { settings(): TvSyncedSettings; setSettings(v: TvSyncedSettings): Promise<void> }
 
 export type ToSyncHost =
   | { t: 'start'; base: string }

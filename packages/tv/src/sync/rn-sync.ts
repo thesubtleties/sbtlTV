@@ -9,7 +9,12 @@ import { startMovesRunner } from '../lists/moves';
 import { createSyncClient, type TvSyncClient } from './client';
 import type { FromSyncHost, ToSyncHost } from './host-protocol';
 
-export async function startSyncClient(d: { base: string; client: DataClient | null; log: (m: string) => void; onView: (v: SyncView) => void; onListsChanged: () => void }): Promise<TvSyncClient> {
+export interface StartSyncDeps {
+  base: string; client: DataClient | null; log: (m: string) => void;
+  onView: (v: SyncView) => void; onListsChanged: () => void;
+}
+
+export async function startSyncClient(d: StartSyncDeps): Promise<TvSyncClient> {
   const settings = await getSettingsStore();
   const sync = createSyncClient({
     base: d.base, log: d.log, onView: d.onView, onListsChanged: d.onListsChanged, settings,

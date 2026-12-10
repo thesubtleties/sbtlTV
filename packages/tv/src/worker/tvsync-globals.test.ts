@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { installSyncWorkerGlobals, MiniAbortController, MiniRequest, MiniResponse } from './sync-globals';
+import { installSyncWorkerGlobals, MiniAbortController, MiniRequest, MiniResponse } from './tvsync-globals';
 
 const names = ['Request', 'Response', 'Headers', 'AbortController', 'Buffer'] as const;
 const saved = Object.fromEntries(names.map((n) => [n, (globalThis as Record<string, unknown>)[n]]));

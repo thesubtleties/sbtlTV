@@ -1,13 +1,12 @@
-// Sync on the TV (spec 2026-12-06 section 8): the shared engine, unchanged, with the lists store (entries are Sync
-// records), the TV's settings, the Keystore and the relay. It runs while the app is in front: pull on coming to the
-// front, every 10 minutes, shortly after a change; nothing in the background.
-import type { SyncRecord, SyncedSettingKey } from '@sbtltv/core';
+// Sync on the TV (spec 2026-12-06 section 8): the shared engine (with the TV's native box codec) over the lists store
+// (entries are Sync records), the TV's settings, the Keystore and the relay. It runs while the app is in front: pull on
+// coming to the front, every 10 minutes, shortly after a change; nothing in the background. Runs in Sync's own worker.
 import { SyncEngine, type EngineDeps, type JoinPayload, type SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { SyncStore, type Sealer, type SyncFiles } from '@sbtltv/mailbox/client/sync-store';
 import type { BoxCodec } from '@sbtltv/mailbox/protocol/sync';
 import type { Transport } from '@sbtltv/mailbox/client/transport';
 import type { ListRecord, ListsStore } from '../lists/types';
-import type { SettingsStore, TvSettingValues } from '../settings/types';
+import { pickSynced, type SettingsLike, type TvSyncedSettings } from './host-protocol';
 
 export interface TvSync {
   engine: SyncEngine;
@@ -25,7 +24,7 @@ export interface TvSync {
 }
 export interface TvSyncDeps {
   /** The sync file; idle() resolves once every queued write landed (the TV's native file: tv-files.ts). */
-  files: SyncFiles & { idle?(): Promise<void> }; sealer: Sealer; lists: ListsStore; settings: Pick<SettingsStore, 'settings' | 'setSettings'>;
+  files: SyncFiles & { idle?(): Promise<void> }; sealer: Sealer; lists: ListsStore; settings: SettingsLike;
   transport: (auth: string) => Transport; log: (m: string) => void; onView: (v: SyncView) => void;
   timers?: boolean; now?: () => number;
   /** How boxes are sealed and opened (the TV's is native: native-box.ts) */
@@ -48,7 +47,7 @@ export function createTvSync(d: TvSyncDeps): TvSync {
       engine.confirm(written);
     },
     onSettings: (v) => {
-      const ok: TvSettingValues = {};
+      const ok: TvSyncedSettings = {};
       if (v.theme === 'dark' || v.theme === 'light') ok.theme = v.theme;
       if (typeof v.autoplayNextEpisode === 'boolean') ok.autoplayNextEpisode = v.autoplayNextEpisode;
       if (Object.keys(ok).length) d.settings.setSettings(ok).catch(() => d.log('Sync: applying settings failed'));
@@ -56,13 +55,7 @@ export function createTvSync(d: TvSyncDeps): TvSync {
     // Every entry of this TV, its removals too: a removal the sync file missed (a kill) goes out again; newest wins makes
     // repeats harmless. On a join or a new group the old removals were forgotten first, so then it's live entries only.
     onSnapshotNeeded: () => engine.record(d.lists.records()),
-    currentSettings: () => {
-      const s = d.settings.settings();
-      const out: Partial<Record<SyncedSettingKey, unknown>> = {};
-      if (s.theme !== undefined) out.theme = s.theme;
-      if (s.autoplayNextEpisode !== undefined) out.autoplayNextEpisode = s.autoplayNextEpisode;
-      return out;
-    },
+    currentSettings: () => pickSynced(d.settings.settings()),
     onChange: d.onView, timers: d.timers, now: d.now, ...(d.box && { box: d.box }),
   };
   const engine = (d.makeEngine ?? ((x) => new SyncEngine(x)))(deps);

@@ -4,11 +4,10 @@
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
 import { moveEntries } from '../lists/moves';
 import type { ListsStore } from '../lists/types';
-import type { FromSyncHost, ToSyncHost, TvSyncedSettings } from './host-protocol';
+import type { FromSyncHost, SettingsLike, ToSyncHost, TvSyncedSettings } from './host-protocol';
+export type { SettingsLike };
 import type { TvSync } from './service';
 
-/** The settings Sync reads and writes (theme, autoplay): the UI side's store is the only writer of its file. */
-export interface SettingsLike { settings(): TvSyncedSettings; setSettings(v: TvSyncedSettings): Promise<void> }
 
 export interface SyncHostDeps {
   /** The lists writer (this worker's own connection). */

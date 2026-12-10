@@ -29,11 +29,11 @@ describe('source boundaries', () => {
     expect(where(/\b(native|n|SbtlNative)\.fetch(Text|ToFile)\(/)).toEqual(['native/wrap.ts', 'platform/net.ts', 'worker/globals.ts']);
   });
   it("the native relay request only in the relay client's fetch (Sync's worker; it checks the relay's origin)", () => {
-    expect(where(/\.relayRequest\(/)).toEqual(['native/wrap.ts', 'worker/relay-fetch.ts']);
+    expect(where(/\.relayRequest\(/)).toEqual(['native/wrap.ts', 'worker/tvsync-relay-fetch.ts']);
   });
   it("Sync's worker loads its globals second, before any relay code (pairing.ts builds Buffers at load)", () => {
     const imports = [...readFileSync(join(root, 'worker/tvsync-worker.ts'), 'utf8').matchAll(/^import\s+(?:[^'"]*from\s+)?['"]([^'"]+)['"]/gm)].map((m) => m[1]);
-    expect(imports.slice(0, 2)).toEqual(['./prelude', './sync-prelude']);
+    expect(imports.slice(0, 2)).toEqual(['./prelude', './tvsync-prelude']);
   });
   it('noble crypto only inside the node:crypto shim', () => {
     expect(where(/from '@noble\//)).toEqual(['shims/node-crypto-core.ts']);

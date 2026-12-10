@@ -55,6 +55,7 @@ function joinLines(j: JoinPayload, status: SyncView['status']): string[] {
 }
 
 export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void): ReceiveSession {
+  const sync = deps.sync;   // a join is read only when there is one (decode), so the join paths have it
   let body: Received | null = null;
   let applying = false;
   const transport = new Transport({ base: deps.base, version: TV_VERSION, app: 'tv', fetch: deps.fetch, ...(deps.solvePow && { solvePow: deps.solvePow }) });
@@ -64,7 +65,7 @@ export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void
     else if (s.step === 'words') onView({ step: 'words', words: s.words });
     else if (s.step === 'failed') { body = null; onView({ step: 'failed', reason: s.reason }); }
     else if (s.step === 'received' && body) {
-      onView({ step: 'preview', lines: body.kind === 'join' ? joinLines(body.join, deps.sync!.view().status) : previewLines(planReceived(body.body, deps.store.snapshot())) });
+      onView({ step: 'preview', lines: body.kind === 'join' && sync ? joinLines(body.join, sync.view().status) : body.kind === 'setup' ? previewLines(planReceived(body.body, deps.store.snapshot())) : [] });
     }
   }, { pollMs: deps.pollMs, openDrop: deps.openDrop, accept: (text) => (body = decode(text, !!deps.sync)) !== null });
   void r.start();
@@ -76,7 +77,7 @@ export function startReceive(deps: ReceiveDeps, onView: (v: SessionView) => void
       if (!b || applying) return;   // a second press while the first is saving does nothing
       applying = true;
       try {
-        if (b.kind === 'join') await deps.sync!.activateJoin(b.join);
+        if (b.kind === 'join') { if (!sync) throw new Error('no Sync'); await sync.activateJoin(b.join); }
         else await applyReceived(deps.store, b.body);
       } catch (e) {
         const reason = b.kind === 'join' ? (e instanceof KeyringUnavailable ? "Sync needs the TV's secure storage" : "Couldn't reach the sbtlTV relay") : e instanceof Error ? e.message : String(e);

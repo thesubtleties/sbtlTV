@@ -7,7 +7,7 @@ import type { ListRecord } from '../lists/types';
 import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
 import type { TvSettingValues } from '../settings/types';
-import type { FromSyncHost, ToSyncHost, TvSyncedSettings } from './host-protocol';
+import { pickSynced, type FromSyncHost, type ToSyncHost } from './host-protocol';
 
 export interface SyncLink { post(m: ToSyncHost): void; terminate(): void }
 export type Spawn = (onMessage: (m: FromSyncHost) => void, onExit: (why: string) => void) => SyncLink;
@@ -33,9 +33,6 @@ export interface TvSyncClient {
   close(): void;
 }
 
-const synced = (s: TvSettingValues): TvSyncedSettings => ({
-  ...(s.theme !== undefined && { theme: s.theme }), ...(s.autoplayNextEpisode !== undefined && { autoplayNextEpisode: s.autoplayNextEpisode }),
-});
 type Untagged<M> = M extends { tag: number } ? Omit<M, 'tag'> : never;
 
 export function createSyncClient(d: SyncClientDeps): TvSyncClient {
@@ -82,7 +79,7 @@ export function createSyncClient(d: SyncClientDeps): TvSyncClient {
     g.link = d.spawn(onMessage(g), () => { if (current === g) d.log('Sync worker stopped'); end(g); });
     current = g;
     post(g, { t: 'start', base: d.base });
-    post(g, { t: 'settings', values: synced(d.settings.settings()) });
+    post(g, { t: 'settings', values: pickSynced(d.settings.settings()) });
     if (front) askOn<void>(g, { t: 'lifecycle', state: 'active' }).catch(() => {});
     return g;
   };
@@ -109,7 +106,7 @@ export function createSyncClient(d: SyncClientDeps): TvSyncClient {
     after(g);
     return p;
   };
-  const offSettings = d.settings.onChange(() => { if (current) post(current, { t: 'settings', values: synced(d.settings.settings()) }); });
+  const offSettings = d.settings.onChange(() => { if (current) post(current, { t: 'settings', values: pickSynced(d.settings.settings()) }); });
 
   return {
     view: () => last,
