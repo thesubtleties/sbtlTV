@@ -3,11 +3,12 @@
  * Records from the user's other computers, written into this computer's lists. Straight to Dexie:
  * nothing here is reported back to sync. A local row saved later than a record is left alone.
  */
-import type { FavoriteRecord, SyncRecord } from '@sbtltv/core';
+import { isNewer, type FavoriteRecord, type SyncRecord } from '@sbtltv/core';
 import { db, type StoredWatchProgress } from '../../db';
 import { data } from '../../data/client';
 import { episodeProgressId, movieProgressId } from '../continue-watching/series-key';
-import { applyFavoriteRecords } from './applyFavorites';
+import { progressRecord } from './records';
+import { applyFavoriteRecords, loadMatchContext, type MatchContextLoader } from './applyFavorites';
 import { debugLog } from '../../utils/debugLog';
 
 type Lookup = (tmdbIds: number[]) => Promise<{ stream_id: string; tmdb_id?: number }[]>;
@@ -16,11 +17,11 @@ const libraryLookup: Lookup = (tmdbIds) => data.query({ type: 'movies', by: { ki
 const pct = (pos: number, dur: number) => (dur > 0 ? Math.round((pos / dur) * 100) : 0);
 
 /** Writes the records; returns the ones written (favorites that failed are left out, so they come again). */
-export async function applyRecords(records: SyncRecord[], lookup: Lookup = libraryLookup): Promise<SyncRecord[]> {
+export async function applyRecords(records: SyncRecord[], lookup: Lookup = libraryLookup, loadFavorites: MatchContextLoader = loadMatchContext): Promise<SyncRecord[]> {
   const favorites = records.filter((r): r is FavoriteRecord => r.k === 'fav');
   // Favorites can't hold back the watchlist and progress: a failure here is logged, and they aren't confirmed, so they come again
   let favoritesFailed = false;
-  if (favorites.length) await applyFavoriteRecords(favorites).catch((e: unknown) => { favoritesFailed = true; debugLog(`Sync: favorites not applied (${e instanceof Error ? e.name : 'error'})`, 'sync'); });
+  if (favorites.length) await applyFavoriteRecords(favorites, loadFavorites).catch((e: unknown) => { favoritesFailed = true; debugLog(`Sync: favorites not applied (${e instanceof Error ? e.name : 'error'})`, 'sync'); });
   const movieNeeds = records.filter((r) => r.k === 'pm' && !r.removed).map((r) => (r as Extract<SyncRecord, { k: 'pm' }>).tmdb);
   const library = new Map<number, string>();
   if (movieNeeds.length) {
@@ -45,7 +46,8 @@ export async function applyRecords(records: SyncRecord[], lookup: Lookup = libra
         if (r.removed) { await db.watchProgress.bulkDelete(rows.filter((p) => +p.updated_at <= r.at).map((p) => p.id)); continue; }
         const fields = { position: r.pos, duration: r.dur, progress: pct(r.pos, r.dur), completed: r.done, updated_at: when };
         if (rows.length) {
-          for (const p of rows) if (+p.updated_at < r.at) await db.watchProgress.update(p.id, fields);
+          // Sync's own rule against each copy's record, so a same-time tie lands the same on every computer
+          for (const p of rows) { const mine = progressRecord(p); if (!mine || isNewer(r, mine)) await db.watchProgress.update(p.id, fields); }
         } else {
           const streamId = library.get(r.tmdb);
           const row: StoredWatchProgress = { id: streamId ? movieProgressId(streamId) : `movie_tmdb_${r.tmdb}`, type: 'movie', tmdb_id: r.tmdb, stream_id: streamId, name: r.name, ...fields };
@@ -54,7 +56,9 @@ export async function applyRecords(records: SyncRecord[], lookup: Lookup = libra
       } else if (r.k === 'pe') {
         const id = episodeProgressId(String(r.series), r.s, r.e);
         const prev = await db.watchProgress.get(id);
-        if (prev && +prev.updated_at >= r.at) continue;
+        const mine = prev ? progressRecord(prev) : null;
+        // A row that can't be read as a record (old imported data without its season fields) keeps the time check
+        if (prev && (mine ? !isNewer(r, mine) : +prev.updated_at >= r.at)) continue;
         if (r.removed) { await db.watchProgress.delete(id); continue; }
         const fields = { position: r.pos, duration: r.dur, progress: pct(r.pos, r.dur), completed: r.done, updated_at: when };
         if (prev) await db.watchProgress.update(id, fields);
