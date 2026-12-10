@@ -4,11 +4,13 @@
  * private key are sealed by the OS keyring (Sealer); without one, sync doesn't start. Everything
  * else (own records, other computers' last boxes) is plain: the same data the app already keeps.
  */
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { SyncRecord } from '@sbtltv/core';
-import { exportPrivate, keyPairFromPrivate, type KeyPair } from '../protocol/index.js';
+import { exportPrivate, keyPairFromPrivate, type KeyPair } from '../protocol/pairing.js';
 
 export interface Sealer { available(): boolean; seal(plain: string): string; open(sealed: string): string }
+/** Where the sync file lives (Node on desktop: sync-store-node.ts; native on the TV). read(): null = no file; throws =
+ *  there but unreadable now. keepAside(): an unreadable or invalid file is moved aside, never trusted again. */
+export interface SyncFiles { read(): string | null; write(text: string): void; remove(): void; keepAside(): void }
 export class KeyringUnavailable extends Error { constructor() { super('keyring unavailable'); } }
 
 export type Parts = { watchlist: boolean; progress: boolean; settings: boolean; favorites: boolean };
@@ -61,30 +63,26 @@ const looksRight = (f: Partial<SyncFile> | null): f is SyncFile =>
   && Number.isSafeInteger(f.since) && !!f.parts && !!f.applied;
 
 export class SyncStore {
-  constructor(private file: string, private sealer: Sealer) {}
+  constructor(private files: SyncFiles, private sealer: Sealer) {}
 
   load(): SyncFile | null {
-    if (!existsSync(this.file)) return null;
-    let text: string;
+    let text: string | null;
     // Can't be read right now (locked, permissions): leave it alone, sync waits for the next start
-    try { text = readFileSync(this.file, 'utf8'); } catch { return null; }
+    try { text = this.files.read(); } catch { return null; }
+    if (text === null) return null;
     try {
       const f = JSON.parse(text) as Partial<SyncFile> | null;
       // A part added later (Favorites) starts at its default for computers already in a sync
       if (looksRight(f)) return { ...f, parts: { ...DEFAULT_PARTS, ...f.parts }, epoch: typeof f.epoch === 'string' ? f.epoch : null, previous: Array.isArray(f.previous) ? f.previous : [], interrupted: Array.isArray(f.interrupted) ? f.interrupted : [], removedIds: Array.isArray(f.removedIds) ? f.removedIds : [] };
     } catch { /* not JSON: below */ }
     // Read but not a sync file: kept aside (never trusted), and never a reason not to start
-    try { renameSync(this.file, `${this.file}.bad`); } catch { /* still not trusted */ }
+    try { this.files.keepAside(); } catch { /* still not trusted */ }
     return null;
   }
 
-  save(f: SyncFile): void {
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(f), { mode: 0o600 });
-    renameSync(tmp, this.file);
-  }
+  save(f: SyncFile): void { this.files.write(JSON.stringify(f)); }
 
-  clear(): void { rmSync(this.file, { force: true }); }
+  clear(): void { this.files.remove(); }
 
   seal(K: Buffer, device: KeyPair): { key: string; device: string } {
     if (!this.sealer.available()) throw new KeyringUnavailable();
