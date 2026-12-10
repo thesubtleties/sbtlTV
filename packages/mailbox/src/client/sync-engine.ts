@@ -42,6 +42,8 @@ const PENDING_MS = 15 * 60_000;
 const PENDING_POLL_MS = 10_000;
 const MAX_OWN_RECORDS = 20_000;
 const NAME_MAX = 40;
+/** Node's timers keep the process alive unless unref'd; other runtimes (the TV) have plain number timers. */
+const unref = (t: unknown) => { (t as { unref?: () => void } | null)?.unref?.(); };
 
 export function uniqueName(base: string, taken: string[]): string {
   if (!taken.includes(base)) return base;
@@ -147,7 +149,7 @@ export class SyncEngine {
     void this.pull();
     if (this.timers() && !this.pullTimer) {
       this.pullTimer = setInterval(() => void this.pull(), PULL_EVERY_MS);
-      this.pullTimer.unref?.();
+      unref(this.pullTimer);
     }
   }
 
@@ -195,7 +197,7 @@ export class SyncEngine {
     if (this.pushTimer) clearTimeout(this.pushTimer);
     const wait = Math.min(PUSH_DELAY_MS, Math.max(0, this.firstDirty + PUSH_MAX_WAIT_MS - now));
     this.pushTimer = setTimeout(() => void this.run(() => this.pushNow()), wait);
-    this.pushTimer.unref?.();
+    unref(this.pushTimer);
   }
 
   flush(): Promise<void> {
@@ -529,7 +531,7 @@ export class SyncEngine {
         if (this.f?.status !== 'pending') { clearInterval(this.pendingTimer!); this.pendingTimer = null; return; }
         void this.pull();
       }, PENDING_POLL_MS);
-      this.pendingTimer.unref?.();
+      unref(this.pendingTimer);
     }
   }
 
@@ -547,7 +549,7 @@ export class SyncEngine {
       this.emit();
       // The giver's box arrives once it has seen this one (it checks every 10 s while waiting):
       // look again soon rather than at the 10-minute check
-      if (this.timers()) for (const ms of [10_000, 30_000, 60_000]) setTimeout(() => void this.pull(), ms).unref?.();
+      if (this.timers()) for (const ms of [10_000, 30_000, 60_000]) unref(setTimeout(() => void this.pull(), ms));
     });
   }
 
