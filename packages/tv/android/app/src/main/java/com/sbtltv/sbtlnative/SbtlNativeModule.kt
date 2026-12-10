@@ -130,6 +130,16 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
     require(Base64.encodeToString(sealed, Base64.NO_WRAP) == sealedB64) { "bad base64" }
     Drop.open(sealed, Base64.decode(keyB64, Base64.NO_WRAP), Base64.decode(aadB64, Base64.NO_WRAP), maxBytes.toInt())
   }
+  override fun sealSecretSync(text: String): String = Base64.encodeToString(SecretBox.seal(Vault.key(), text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+  override fun openSecretSync(sealed: String): String {
+    val key = Vault.existingKey() ?: throw IllegalStateException("ERR_SECRET_LOST no key")
+    try { return String(SecretBox.open(key, Base64.decode(sealed, Base64.NO_WRAP)), Charsets.UTF_8) }
+    catch (e: Throwable) { throw IllegalStateException(if (Vault.provesLoss(e)) "ERR_SECRET_LOST" else "ERR_SECRET", e) }
+  }
+  override fun gzipSync(dataB64: String): String = Base64.encodeToString(Gzip.gzip(Base64.decode(dataB64, Base64.NO_WRAP)), Base64.NO_WRAP)
+  override fun gunzipSync(dataB64: String, maxBytes: Double): String =
+    try { Base64.encodeToString(Gzip.gunzip(Base64.decode(dataB64, Base64.NO_WRAP), maxBytes.toInt()), Base64.NO_WRAP) }
+    catch (e: IllegalStateException) { throw IllegalStateException("ERR_GZIP ${e.message}", e) }
   override fun writeAtomic(path: String, text: String, promise: Promise) = slow(Pools.io, promise, "ERR_FILE") { FileOps.writeAtomic(path, text); null }
   override fun resetSecretKey(promise: Promise) = slow(Pools.io, promise, "ERR_SECRET") { Vault.reset(); null }
 

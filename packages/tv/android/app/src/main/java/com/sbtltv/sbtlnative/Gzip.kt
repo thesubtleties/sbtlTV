@@ -2,10 +2,13 @@ package com.sbtltv.sbtlnative
 
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
-// A received setup is gzipped JSON; capped so a small drop can't unpack to gigabytes.
+// A received setup and Sync's boxes are gzipped; unpacking is capped so a small input can't unpack to gigabytes.
 object Gzip {
-  fun text(gz: ByteArray, maxBytes: Int): String {
+  fun gzip(b: ByteArray): ByteArray = ByteArrayOutputStream().also { o -> GZIPOutputStream(o).use { it.write(b) } }.toByteArray()
+
+  fun gunzip(gz: ByteArray, maxBytes: Int): ByteArray {
     val out = ByteArrayOutputStream()
     val buf = ByteArray(16384)
     GZIPInputStream(gz.inputStream()).use { g ->
@@ -16,6 +19,8 @@ object Gzip {
         out.write(buf, 0, n)
       }
     }
-    return out.toString(Charsets.UTF_8.name())
+    return out.toByteArray()
   }
+
+  fun text(gz: ByteArray, maxBytes: Int): String = String(gunzip(gz, maxBytes), Charsets.UTF_8)
 }
