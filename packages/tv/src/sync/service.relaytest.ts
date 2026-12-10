@@ -1,7 +1,7 @@
 // The TV's Sync against the real relay app and a desktop-shaped engine (Node's crypto and zlib on both sides here; the
 // TV shims' parity with Node is src/shims/node-crypto.shimtest.ts).
 import { describe, expect, it } from 'vitest';
-import type { SyncRecord } from '@sbtltv/core';
+import type { ListRecord } from '../lists/types';
 import { createApp } from '@sbtltv/mailbox/server/app';
 import { SyncEngine } from '@sbtltv/mailbox/client/sync-engine';
 import { SyncStore, type SyncFiles } from '@sbtltv/mailbox/client/sync-store';
@@ -17,7 +17,7 @@ function rig() {
   const fetch: Fetch = (r) => Promise.resolve(app.fetch(r as Request)) as ReturnType<Fetch>;
   const t = (app_: 'desktop' | 'tv', version: string) => (auth: string) => new Transport({ base: 'http://relay', version, fetch, auth, bits: 2, ...(app_ === 'tv' && { app: 'tv' as const }) });
   // The desktop: its lists are what onApply handed over; its snapshot is one watchlist entry
-  const got: SyncRecord[] = [];
+  const got: ListRecord[] = [];
   const at = Date.now();
   const desktop: SyncEngine = new SyncEngine({
     store: new SyncStore(memFiles(), sealer), transport: t('desktop', '0.18.1'), defaultName: 'Linux PC', log: () => {},

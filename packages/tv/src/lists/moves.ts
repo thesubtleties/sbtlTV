@@ -2,11 +2,12 @@
 // TV saved FROM THAT ROW under the old id moves to the new id, and Sync is told, as desktop's services/tmdb-moves.ts.
 // Entries saved from another provider's copy, or that came only through Sync (no local part), stay. Applying a move
 // twice changes nothing.
-import type { DataRequestBody, ReplyForBody, SyncRecord, TmdbMove } from '@sbtltv/core';
-import type { ListEntry, ListKind, ListsStore } from './types';
+import type { DataRequestBody, ReplyForBody, TmdbMove } from '@sbtltv/core';
+import type { ListEntry, ListKind, ListRecord, ListsStore } from './types';
 
 const live = (s: ListsStore, kind: ListKind, key: string): ListEntry | undefined => s.entries(kind).find((e) => e.key === key);
-const without = (r: SyncRecord): SyncRecord => { const { removed: _, ...rest } = r as SyncRecord & { removed?: true }; return rest as SyncRecord; };
+/** The record without its removal mark (the spread loses the union's tag, hence the one cast). */
+const without = (r: ListRecord): ListRecord => { const { removed: _, ...rest } = r; return rest as ListRecord; };
 
 /**
  * One entry to its new key. The removal of the old key goes out first and the new key a moment after, so no earlier
@@ -14,31 +15,32 @@ const without = (r: SyncRecord): SyncRecord => { const { removed: _, ...rest } =
  * one is kept (only the old key goes); a watchlist entry already there keeps its own local part; older progress there
  * is replaced, local part included (as desktop puts the moved row). One transaction.
  */
-function carry(s: ListsStore, e: ListEntry, to: SyncRecord, newKey: string, now: number, out: SyncRecord[]): void {
+function carry(s: ListsStore, e: ListEntry, to: ListRecord, newKey: string, now: number, out: ListRecord[]): void {
   s.atomically(() => carryNow(s, e, to, newKey, now, out));
 }
-function carryNow(s: ListsStore, e: ListEntry, to: SyncRecord, newKey: string, now: number, out: SyncRecord[]): void {
-  const gone = { ...without(e.record), at: now, removed: true as const } as SyncRecord;
+function carryNow(s: ListsStore, e: ListEntry, to: ListRecord, newKey: string, now: number, out: ListRecord[]): void {
+  const gone = { ...without(e.record), at: now, removed: true as const } as ListRecord;
   s.local(gone); out.push(gone);
-  const there = live(s, to.k as ListKind, newKey);
+  const there = live(s, to.k, newKey);
   if (there && to.k !== 'wl' && there.record.at > e.record.at) return;
-  const added = { ...to, at: now + 1 } as SyncRecord;
+  const added = { ...to, at: now + 1 } as ListRecord;
   s.local(added); out.push(added);
   if (e.local && (!there || to.k !== 'wl')) s.setLocal(newKey, e.local);
 }
 
 /** Carries the moves in the lists; returns the records for Sync. */
-export function moveEntries(s: ListsStore, moves: TmdbMove[], now: number): SyncRecord[] {
-  const out: SyncRecord[] = [];
+export function moveEntries(s: ListsStore, moves: TmdbMove[], now: number): ListRecord[] {
+  const out: ListRecord[] = [];
   for (const m of moves) {
     const wl = live(s, 'wl', `wl:${m.kind}:${m.from}`);
-    if (wl?.local?.streamId === m.itemId) carry(s, wl, { ...without(wl.record), tmdb: m.to } as SyncRecord, `wl:${m.kind}:${m.to}`, now, out);
+    if (wl?.local?.streamId === m.itemId) carry(s, wl, { ...without(wl.record), tmdb: m.to } as ListRecord, `wl:${m.kind}:${m.to}`, now, out);
     if (m.kind === 'movie') {
       const p = live(s, 'pm', `pm:${m.from}`);
-      if (p?.local?.streamId === m.itemId) carry(s, p, { ...without(p.record), tmdb: m.to } as SyncRecord, `pm:${m.to}`, now, out);
+      if (p?.local?.streamId === m.itemId) carry(s, p, { ...without(p.record), tmdb: m.to } as ListRecord, `pm:${m.to}`, now, out);
     } else {
       for (const e of s.entries('pe')) {
-        const r = e.record as Extract<SyncRecord, { k: 'pe' }>;
+        if (e.record.k !== 'pe') continue;
+        const r = e.record;
         if (r.series === m.from && e.local?.seriesStreamId === m.itemId) carry(s, e, { ...(without(r) as typeof r), series: m.to }, `pe:${m.to}:${r.s}:${r.e}`, now, out);
       }
     }

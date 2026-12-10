@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EngineDeps, JoinPayload, SyncEngine } from '@sbtltv/mailbox/client/sync-engine';
-import type { SyncRecord } from '@sbtltv/core';
+import type { ListRecord } from '../lists/types';
 import type { SyncFiles } from '@sbtltv/mailbox/client/sync-store';
 import { createTvSync } from './service';
 import { open, pm, wl } from '../lists/test-records';
@@ -11,11 +11,11 @@ const sealer = { available: () => true, seal: (s: string) => s, open: (s: string
 function rig(opts: { status?: string; settings?: Record<string, unknown> } = {}) {
   let deps!: EngineDeps;
   const calls: string[] = [];
-  const recorded: SyncRecord[][] = [];
-  const confirmed: SyncRecord[][] = [];
+  const recorded: ListRecord[][] = [];
+  const confirmed: ListRecord[][] = [];
   const engine = {
     start: () => calls.push('start'), stop: () => calls.push('stop'), flush: async () => { calls.push('flush'); },
-    nudge: () => calls.push('nudge'), record: (r: SyncRecord[]) => recorded.push(r), confirm: (r: SyncRecord[]) => confirmed.push(r),
+    nudge: () => calls.push('nudge'), record: (r: ListRecord[]) => recorded.push(r), confirm: (r: ListRecord[]) => confirmed.push(r),
     view: () => ({ status: opts.status ?? 'off' }), joinPayload: async () => { calls.push('joinPayload'); return { key: 'k', computers: [] }; },
     activateJoin: async (_j: JoinPayload, name: string) => { calls.push(`activateJoin:${name}`); },
   } as unknown as SyncEngine;
@@ -56,7 +56,7 @@ describe('TV Sync service', () => {
   it("the snapshot sends every entry of this TV, its removals too (a removal the sync file missed goes out again; owner 2026-12-10)", () => {
     const r = rig(); r.lists.applyIncoming([wl(5, true), pm(3, 40)]);
     r.deps().onSnapshotNeeded();
-    const key = (x: SyncRecord) => JSON.stringify(x);
+    const key = (x: ListRecord) => JSON.stringify(x);
     expect(r.recorded.flat().map(key).sort()).toEqual([wl(5, true), pm(3, 40)].map(key).sort());
   });
 

@@ -3,7 +3,7 @@
 // Sync's rule decides every write (isNewer), so what arrives from other computers needs no translation.
 import { isNewer, pruneTombstones, recordKey, type SyncRecord } from '@sbtltv/core';
 import type { Db } from '@sbtltv/data';
-import type { ListEntry, ListKind, ListsStore, LocalPart } from './types';
+import type { ListEntry, ListKind, ListRecord, ListsStore, LocalPart } from './types';
 
 const SCHEMA = `
 create table if not exists entries (
@@ -16,37 +16,42 @@ create index if not exists entries_tmdb on entries(kind, tmdb);`;
 const KINDS: readonly string[] = ['wl', 'pm', 'pe', 'fav'];
 /** Rows per statement: 7 values each stays far under SQLite's variable limit */
 const CHUNK = 500;
-const tmdbOf = (r: SyncRecord) => (r.k === 'wl' || r.k === 'pm' ? r.tmdb : r.k === 'pe' ? r.series : null);
-const isRemoved = (r: SyncRecord) => 'removed' in r && r.removed === true;
-type Row = { key: string; record: string; local: string | null };
-const entry = (x: Row): ListEntry => ({ key: x.key, record: JSON.parse(x.record) as SyncRecord, local: x.local ? (JSON.parse(x.local) as LocalPart) : null });
+const tmdbOf = (r: ListRecord) => (r.k === 'wl' || r.k === 'pm' ? r.tmdb : r.k === 'pe' ? r.series : null);
+const isRemoved = (r: ListRecord) => r.removed === true;
+/** Shared with the screens' reader (reader.ts), so the two can't read the file differently. */
+export const ENTRIES_SQL = 'select key, record, local from entries where kind = ? and removed = 0 order by at desc, key';
+export const COUNTS_SQL = 'select kind, count(*) as n from entries where removed = 0 group by kind';
+export const emptyCounts = (): Record<ListKind, number> => ({ wl: 0, pm: 0, pe: 0, fav: 0 });
+export type Row = { key: string; record: string; local: string | null };
+export const entry = (x: Row): ListEntry => ({ key: x.key, record: JSON.parse(x.record) as ListRecord, local: x.local ? (JSON.parse(x.local) as LocalPart) : null });
 
 export function openListsStore(db: Db): ListsStore {
   db.exec('pragma journal_mode = wal');
   db.exec(SCHEMA);
   const allRecords = db.prepare('select record from entries');
   const live = db.prepare('select record from entries where removed = 0');
-  const ofKind = db.prepare('select key, record, local from entries where kind = ? and removed = 0 order by at desc, key');
-  const byKind = db.prepare('select kind, count(*) as n from entries where removed = 0 group by kind');
+  const ofKind = db.prepare(ENTRIES_SQL);
+  const byKind = db.prepare(COUNTS_SQL);
   const setLocal = db.prepare('update entries set local = ? where key = ? and removed = 0');
   const removals = db.prepare('select key, record from entries where removed = 1');
   const drop = db.prepare('delete from entries where key = ?');
   const dropRemovals = db.prepare('delete from entries where removed = 1');
 
-  type Held = { record: SyncRecord; local: string | null };
+  type Held = { record: ListRecord; local: string | null };
   /**
    * Records written in one transaction with few native calls (on the stick 20k single-row calls took ~4 s): the rows
    * they touch read in chunks, Sync's rule applied in memory in order (exactly as one at a time), the changed rows
    * written back in multi-row upserts.
    */
-  const writeAll = (records: SyncRecord[]): boolean[] => {
+  const writeAll = (records: ListRecord[]): boolean[] => {
+    // Records cross from the worker's messages as JSON: a setting (or anything else) never gets in
     for (const r of records) if (!KINDS.includes(r.k)) throw new Error('not a list record');
     const keys = [...new Set(records.map(recordKey))];
     const held = new Map<string, Held>();
     for (let i = 0; i < keys.length; i += CHUNK) {
       const part = keys.slice(i, i + CHUNK);
       for (const x of db.prepare(`select key, record, local from entries where key in (${part.map(() => '?').join(',')})`).all(...part) as Row[]) {
-        held.set(x.key, { record: JSON.parse(x.record) as SyncRecord, local: x.local });
+        held.set(x.key, { record: JSON.parse(x.record) as ListRecord, local: x.local });
       }
     }
     const changed = new Set<string>();
@@ -73,7 +78,7 @@ export function openListsStore(db: Db): ListsStore {
     db.exec('begin immediate'); depth = 1;
     try { const v = fn(); depth = 0; db.exec('commit'); return v; } catch (e) { depth = 0; db.exec('rollback'); throw e; }
   };
-  const recordsOf = (rows: unknown[]) => (rows as { record: string }[]).map((x) => JSON.parse(x.record) as SyncRecord);
+  const recordsOf = (rows: unknown[]) => (rows as { record: string }[]).map((x) => JSON.parse(x.record) as ListRecord);
 
   return {
     atomically: (fn) => tx(fn),
@@ -84,14 +89,14 @@ export function openListsStore(db: Db): ListsStore {
     forgetRemovals: () => Number(dropRemovals.run().changes),
     entries: (kind) => (ofKind.all(kind) as Row[]).map(entry),
     counts: () => {
-      const c: Record<ListKind, number> = { wl: 0, pm: 0, pe: 0, fav: 0 };
+      const c = emptyCounts();
       for (const x of byKind.all() as { kind: ListKind; n: number }[]) c[x.kind] = Number(x.n);
       return c;
     },
     setLocal: (key, part) => { tx(() => setLocal.run(JSON.stringify(part), key)); },
     prune: (now) => {
       // Sync's own rule and age (core pruneTombstones), not a copy of it
-      const held = new Map((removals.all() as { key: string; record: string }[]).map((x) => [x.key, JSON.parse(x.record) as SyncRecord]));
+      const held = new Map((removals.all() as { key: string; record: string }[]).map((x) => [x.key, JSON.parse(x.record) as ListRecord]));
       const kept = pruneTombstones(held, now);
       const gone = [...held.keys()].filter((k) => !kept.has(k));
       if (gone.length) tx(() => { for (const k of gone) drop.run(k); });

@@ -2,7 +2,8 @@
 // Sync itself when the app is in front), sends requests and answers them by tag, passes on views, list changes and
 // settings. In the background Sync stops, then the worker ends; something given to it there (a last change) is still
 // written and sent, then it ends again. A worker that ends, for any reason, fails what was waiting on it.
-import type { SyncRecord, TmdbMove } from '@sbtltv/core';
+import type { TmdbMove } from '@sbtltv/core';
+import type { ListRecord } from '../lists/types';
 import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
 import type { TvSettingValues } from '../settings/types';
@@ -19,7 +20,7 @@ export interface SyncClientDeps {
 export interface TvSyncClient {
   /** The latest view from the worker (null until it sent one). */
   view(): SyncView | null;
-  change(r: SyncRecord): void;
+  change(r: ListRecord): void;
   nudge(): void;
   pull(): Promise<void>;
   activateJoin(j: JoinPayload): Promise<void>;

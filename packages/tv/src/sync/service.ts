@@ -6,13 +6,13 @@ import { SyncEngine, type EngineDeps, type JoinPayload, type SyncView } from '@s
 import { SyncStore, type Sealer, type SyncFiles } from '@sbtltv/mailbox/client/sync-store';
 import type { BoxCodec } from '@sbtltv/mailbox/protocol/sync';
 import type { Transport } from '@sbtltv/mailbox/client/transport';
-import type { ListsStore } from '../lists/types';
+import type { ListRecord, ListsStore } from '../lists/types';
 import type { SettingsStore, TvSettingValues } from '../settings/types';
 
 export interface TvSync {
   engine: SyncEngine;
   /** A list change made on this TV (later: player, screens): stored, then to Sync when it is newer. */
-  change(r: SyncRecord): void;
+  change(r: ListRecord): void;
   /** Screens call this when they open (home, Movies, Series, Favorites) and when details close; the engine waits 5 s. */
   nudge(): void;
   /** Front: Sync starts (pulls, sends its snapshot). Background: its changes go out, its timers stop, its file is
@@ -42,8 +42,9 @@ export function createTvSync(d: TvSyncDeps): TvSync {
     store: new SyncStore(d.files, d.sealer), transport: d.transport, defaultName: NAME, log: d.log,
     // Confirmed only once written: a failed write gets them again on the next pull
     onApply: (records) => {
-      let written: SyncRecord[];
-      try { written = d.lists.applyIncoming(records); } catch { d.log('Sync: writing the lists failed'); return; }
+      let written: ListRecord[];
+      // The engine hands settings to onSettings, never here; the filter only narrows the type
+      try { written = d.lists.applyIncoming(records.filter((r): r is ListRecord => r.k !== 'set')); } catch { d.log('Sync: writing the lists failed'); return; }
       engine.confirm(written);
     },
     onSettings: (v) => {

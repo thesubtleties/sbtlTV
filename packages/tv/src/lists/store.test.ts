@@ -61,7 +61,9 @@ describe('lists store', () => {
 
   it('settings records are not lists: refused, nothing written', () => {
     const s = open();
+    // @ts-expect-error a setting is not a list record: the type refuses it, and so does the store at runtime
     expect(() => s.local({ k: 'set', key: 'theme', value: 'dark', at: 1 })).toThrow('not a list record');
+    // @ts-expect-error as above, inside a batch
     expect(() => s.applyIncoming([wl(1), { k: 'set', key: 'theme', value: 'dark', at: 1 }])).toThrow('not a list record');
     expect(s.records()).toEqual([]);
   });

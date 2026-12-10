@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SyncRecord } from '@sbtltv/core';
+import type { ListRecord } from '../lists/types';
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
 import type { FromSyncHost, ToSyncHost } from './host-protocol';
 import { createSyncHost, type SettingsLike } from './host';
@@ -10,12 +10,12 @@ import { open, wl } from '../lists/test-records';
 function rig(opts: { joinFails?: Error } = {}) {
   const out: FromSyncHost[] = [];
   const calls: string[] = [];
-  const recorded: SyncRecord[][] = [];
+  const recorded: ListRecord[][] = [];
   let lists!: ListsStore;
   const fake = (l: ListsStore): TvSync => ({
     engine: {
       start: () => calls.push('start'), stop: () => calls.push('stop'), flush: async () => { calls.push('flush'); },
-      pull: async () => { calls.push('pull'); }, leave: async () => { calls.push('leave'); }, record: (r: SyncRecord[]) => recorded.push(r),
+      pull: async () => { calls.push('pull'); }, leave: async () => { calls.push('leave'); }, record: (r: ListRecord[]) => recorded.push(r),
       giverSent: () => calls.push('giverSent'), abandonPending: () => calls.push('abandonPending'), view: () => ({ status: 'active' }),
     } as never,
     change: (r) => { l.local(r); calls.push('change'); },
@@ -100,7 +100,7 @@ describe('Sync host (in its worker)', () => {
 
   it('a failed start is tried again with the next request', async () => {
     let tries = 0; const out: FromSyncHost[] = [];
-    const host = createSyncHost({ lists: open(), post: (m) => out.push(m), open: async (_b, l) => { if (++tries === 1) throw new Error('keystore busy'); return { engine: { pull: async () => {} }, change: (r: SyncRecord) => l.local(r) } as unknown as TvSync; } });
+    const host = createSyncHost({ lists: open(), post: (m) => out.push(m), open: async (_b, l) => { if (++tries === 1) throw new Error('keystore busy'); return { engine: { pull: async () => {} }, change: (r: ListRecord) => l.local(r) } as unknown as TvSync; } });
     host.handle({ t: 'start', base: 'b' }); host.handle({ t: 'pull', tag: 1 });
     await host.idle();
     expect([tries, replies(out)]).toEqual([2, [{ t: 'reply', tag: 1, ok: true }]]);

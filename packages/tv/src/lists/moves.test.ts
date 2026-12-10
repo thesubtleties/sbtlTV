@@ -1,7 +1,8 @@
 // A row the data layer moved to another TMDB id: what this TV saved from that row follows it, and Sync is told (as
 // desktop's services/tmdb-moves.ts).
 import { describe, expect, it, vi } from 'vitest';
-import type { SyncRecord, TmdbMove } from '@sbtltv/core';
+import type { TmdbMove } from '@sbtltv/core';
+import type { ListRecord } from './types';
 import { moveEntries, startMovesRunner } from './moves';
 import { open, pe, pm, wl } from './test-records';
 
@@ -37,7 +38,7 @@ describe('a moved title takes its entries along', () => {
   it('a series move re-keys every episode of that row; another row of the old series stays', () => {
     const s = open();
     s.local(pe(1, 10)); s.setLocal('pe:1399:1:3', { seriesStreamId: 's1' });
-    s.local({ ...pe(1, 20), e: 4 } as SyncRecord); s.setLocal('pe:1399:1:4', { seriesStreamId: 's1' });
+    s.local({ ...pe(1, 20), e: 4 } as ListRecord); s.setLocal('pe:1399:1:4', { seriesStreamId: 's1' });
     const other = { k: 'pe', series: 1399, s: 2, e: 1, name: 'E', pos: 5, dur: 3000, done: false, at: 1 } as const;
     s.local(other); s.setLocal('pe:1399:2:1', { seriesStreamId: 's2' });
     const out = moveEntries(s, [move('series', 's1', 1399, 1400)], 5_000);
@@ -47,7 +48,7 @@ describe('a moved title takes its entries along', () => {
 
   it('a move onto newer progress keeps the newer one; only the old id is removed', () => {
     const s = open(); s.local(pe(1, 10)); s.setLocal('pe:1399:1:3', { seriesStreamId: 's1' });
-    s.local({ ...pe(9, 99), series: 1400 } as SyncRecord);
+    s.local({ ...pe(9, 99), series: 1400 } as ListRecord);
     const out = moveEntries(s, [move('series', 's1', 1399, 1400)], 5_000);
     expect(out).toEqual([pe(5_000, 10, true)]);
     expect(s.entries('pe').map((e) => [e.key, (e.record as { pos: number }).pos])).toEqual([['pe:1400:1:3', 99]]);
