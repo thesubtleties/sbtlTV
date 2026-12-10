@@ -8,6 +8,7 @@ import { EFF_WORDS } from '../../../mailbox/src/protocol/eff-wordlist';
 import { ackProof, deriveGroup, openRekey, sealBox, sealRekey } from '../../../mailbox/src/protocol/sync';
 import { createHmac } from 'node:crypto';
 import { gunzipSync } from 'zlib';
+import { Buffer as NodeBuffer } from 'node:buffer';   // the reference; the global Buffer here is the TV's
 
 const SPKI = Buffer.from('302a300506032b656e032100', 'hex');
 function nodeDropKey(privDer: Buffer, theirPub: Buffer, salt: Buffer): Buffer {
@@ -100,7 +101,7 @@ describe('the TV crypto shim matches Node', () => {
   it("Sync's group keys match Node's", () => {
     const K = Buffer.alloc(32, 5);
     const hk = (info: string, n: number) => Buffer.from(real.hkdfSync('sha256', K, Buffer.alloc(0), info, n));
-    expect(deriveGroup(K)).toEqual({ encKey: hk('sbtl-sync-enc', 32), macKey: hk('sbtl-sync-rekey-mac', 32), groupId: hk('sbtl-sync-group', 16).toString('hex'), accessToken: hk('sbtl-sync-token', 32).toString('base64url') });
+    expect(deriveGroup(K)).toEqual({ encKey: hk('sbtl-sync-enc', 32), macKey: hk('sbtl-sync-rekey-mac', 32), groupId: hk('sbtl-sync-group', 16).toString('hex'), accessToken: NodeBuffer.from(real.hkdfSync('sha256', K, Buffer.alloc(0), 'sbtl-sync-token', 32)).toString('base64url') });
   });
 
   it('a box sealed on the TV opens with Node (gzip from node:zlib here; native on the stick)', () => {
