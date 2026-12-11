@@ -7,8 +7,7 @@ const say = (e: SessionError): string => {
   switch (e.kind) {
     case 'network': return "Can't reach the stream.";
     case 'http': return `The provider refused (HTTP ${e.status}).`;
-    case 'limit': return 'Your account is at its stream limit.';
-    case 'refused': return 'Your account allows no more streams right now.';
+    case 'limit': case 'refused': return 'Your account is at its stream limit.';
     case 'decoder': case 'format': return "This stream's format can't play on this TV.";
     case 'start': return "The stream didn't start.";
     default: return 'Playback stopped.';

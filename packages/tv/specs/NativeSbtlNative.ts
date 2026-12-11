@@ -70,7 +70,7 @@ export interface Spec extends TurboModule {
   playerStop(id: number): boolean;
   playerSelectTrack(id: number, type: string, index: number): boolean;
   // -1 / '' = none (no nulls across codegen). kind: state | time | tracks | firstFrame | error | stats.
-  readonly onPlayerEvent: CodegenTypes.EventEmitter<{ id: number; seq: number; kind: string; state: string; posMs: number; durMs: number; error: string; status: number; tracks: string; stats: string; atMs: number }>;
+  readonly onPlayerEvent: CodegenTypes.EventEmitter<{ id: number; seq: number; kind: string; state: string; posMs: number; durMs: number; error: string; status: number; tracks: string; stats: string; afterMs: number }>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('SbtlNative');

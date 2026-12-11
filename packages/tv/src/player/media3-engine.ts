@@ -11,12 +11,19 @@ const STATES: readonly string[] = ['idle', 'buffering', 'playing', 'paused', 'en
 const ERRORS: readonly string[] = ['network', 'http', 'decoder', 'format', 'limit', 'other'] satisfies ErrorKind[];
 const json = <T>(s: string): T | null => { try { return JSON.parse(s) as T; } catch { return null; } };
 
+const isTrack = (t: unknown): t is Track => {
+  const x = t as Record<string, unknown> | null;
+  return !!x && (x.type === 'audio' || x.type === 'text') && typeof x.index === 'number' && typeof x.lang === 'string' && typeof x.label === 'string'
+    && typeof x.selected === 'boolean' && typeof x.mime === 'string' && typeof x.supported === 'boolean';
+};
+
 export function decode(r: RawPlayerEvent): PlayerEvent | null {
   switch (r.kind) {
     case 'state': return STATES.includes(r.state) ? { kind: 'state', state: r.state as PlayState } : null;
     case 'time': return { kind: 'time', posMs: Math.max(0, r.posMs), durMs: r.durMs >= 0 ? r.durMs : null };
-    case 'tracks': { const t = json<Track[]>(r.tracks); return Array.isArray(t) ? { kind: 'tracks', tracks: t } : null; }
-    case 'firstFrame': return { kind: 'firstFrame', afterMs: r.atMs };
+    // Each track checked: a malformed one is left out instead of throwing later in the session
+    case 'tracks': { const t = json<unknown[]>(r.tracks); return Array.isArray(t) ? { kind: 'tracks', tracks: t.filter(isTrack) } : null; }
+    case 'firstFrame': return { kind: 'firstFrame', afterMs: r.afterMs };
     case 'error': return { kind: 'error', error: (ERRORS.includes(r.error) ? r.error : 'other') as ErrorKind, status: r.status };
     case 'stats': { const s = json<Stats>(r.stats); return s && typeof s === 'object' ? { kind: 'stats', stats: s } : null; }
     default: return null;

@@ -25,6 +25,14 @@ class MainActivity : ReactActivity() {
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       ReactActivityDelegateWrapper(this, BuildConfig.IS_NEW_ARCHITECTURE_ENABLED, DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled))
 
+  // The activity really leaving the screen (Home, another app, sleep), not just paused under an overlay (Alexa, quick
+  // settings, the input picker), which React Native's AppState also reports as 'background'. The player saves, stops
+  // and frees its decoder only on this (review F3, owner 2026-12-11).
+  override fun onStop() {
+    super.onStop()
+    (application as ReactApplication).reactHost?.currentReactContext?.emitDeviceEvent("tvhost", Arguments.createMap().apply { putString("state", "stop") })
+  }
+
   // While a screen captures keys (KeyCapture.on), its remote presses go to JS (auto-repeat and press time included)
   // and Android's focus search never runs; otherwise everything is Android's as usual.
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {

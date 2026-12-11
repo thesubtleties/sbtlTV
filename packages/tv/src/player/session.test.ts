@@ -261,6 +261,10 @@ describe('review fixes (multi-lens)', () => {
 });
 
 describe('live channels', () => {
+  it('several steps at once (a held key that rested) wrap around any distance', () => {
+    const { s, engine, id } = rig(); const list = [live(1), live(2), live(3)];
+    s.play(list[0], list); s.channel(-4); expect(engine.lastUrl(id)).toContain('/3.ts'); s.channel(5); expect(engine.lastUrl(id)).toContain('/2.ts');
+  });
   it('Up/Down walks the list it was opened from, wrapping', () => {
     const { s, engine, id } = rig(); const list = [live(1), live(2), live(3)];
     s.play(list[0], list); s.channel(-1); expect(engine.lastUrl(id)).toContain('/3.ts'); s.channel(1); expect(engine.lastUrl(id)).toContain('/1.ts');

@@ -5,11 +5,14 @@ import type { RemoteKey } from '../library/keys';
 
 export type Overlay = 'none' | 'controls' | 'channels' | 'panel';
 export type Action = null | 'togglePause' | 'pause' | 'play' | 'seekBack' | 'seekFwd' | 'chUp' | 'chDown' | 'exit' | 'audio' | 'captions';
+const ONCE: readonly RemoteKey[] = ['ok', 'back', 'menu', 'playpause', 'play', 'pause'];
 /** The controls strip's buttons, left to right. */
 export const CONTROL_ACTIONS = ['seekBack', 'togglePause', 'seekFwd', 'audio', 'captions'] as const;
 
-export function onKey(o: { kind: 'live' | 'vod'; overlay: Overlay; focus: number; key: RemoteKey }): { overlay: Overlay; focus: number; action: Action } {
+export function onKey(o: { kind: 'live' | 'vod'; overlay: Overlay; focus: number; key: RemoteKey; repeat: number }): { overlay: Overlay; focus: number; action: Action } {
   const r = (overlay: Overlay, action: Action = null, focus = o.focus) => ({ overlay, focus, action });
+  // A held OK, Back, Menu or play/pause acts once (a held Back left two screens; review F4)
+  if (o.repeat > 0 && ONCE.includes(o.key)) return r(o.overlay);
   if (o.key === 'playpause') return r(o.overlay, 'togglePause');
   if (o.key === 'pause') return r(o.overlay, 'pause');
   if (o.key === 'play') return r(o.overlay, 'play');
@@ -34,4 +37,23 @@ export function onKey(o: { kind: 'live' | 'vod'; overlay: Overlay; focus: number
   if (o.key === 'right') return r('controls', null, Math.min(CONTROL_ACTIONS.length - 1, o.focus + 1));
   if (o.key === 'ok') return r('controls', CONTROL_ACTIONS[o.focus] ?? null);
   return r('controls');
+}
+
+/** How long a held Up/Down must rest before the channel it reached opens. */
+export const CHANNEL_SETTLE_MS = 400;
+/**
+ * Live channel changes: a single press opens at once; while Up/Down is held (key repeat) the steps add up and the
+ * channel opens once the key rests (a held key opened ~20 streams a second, each a provider connection; review F4).
+ */
+export function createChannelStepper(apply: (steps: number) => void, t: { setTimeout(f: () => void, ms: number): unknown; clearTimeout(h: unknown): void }) {
+  let pending = 0; let timer: unknown = null;
+  return {
+    step(dir: 1 | -1, repeat: number) {
+      if (repeat === 0 && timer === null) { apply(dir); return; }
+      pending += dir;
+      if (timer !== null) t.clearTimeout(timer);
+      timer = t.setTimeout(() => { timer = null; const n = pending; pending = 0; if (n) apply(n); }, CHANNEL_SETTLE_MS);
+    },
+    cancel() { if (timer !== null) t.clearTimeout(timer); timer = null; pending = 0; },
+  };
 }

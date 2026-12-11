@@ -33,8 +33,8 @@ export interface SessionDeps {
 export interface Session {
   readonly playerId: number;
   play(item: Playable, list?: Playable[]): void;
-  /** Live: the next/previous channel in the list play() was given (wraps around). */
-  channel(step: 1 | -1): void;
+  /** Live: `steps` channels on in the list play() was given (negative = back; wraps around). */
+  channel(steps: number): void;
   togglePause(): void; pause(): void; resume(): void; seekBy(seconds: number): void;
   selectTrack(type: 'audio' | 'text', index: number): void;
   retry(): void;
@@ -125,7 +125,7 @@ export function createSession(d: SessionDeps): Session {
         if (v.state === 'playing' && d.now() - lastSave >= TICK_MS) save(false);
         return;
       case 'tracks':
-        d.log(`player: tracks ${e.tracks.map((t) => `${t.type}:${t.lang || '-'}:${t.mime ?? ''}${t.selected ? ':on' : ''}${t.supported === false ? ':unsupported' : ''}`).join(' ')}`);
+        d.log(`player: tracks ${e.tracks.map((t) => `${t.type}:${t.lang || '-'}:${t.mime}${t.selected ? ':on' : ''}${t.supported ? '' : ':unsupported'}`).join(' ')}`);
         set({ tracks: e.tracks }); return;
       case 'stats': set({ stats: e.stats }); return;
     }
@@ -145,11 +145,12 @@ export function createSession(d: SessionDeps): Session {
       if (k) { try { from = resumeFrom(d.sink.saved(k)); } catch { blocked = true; d.log('player: resume lookup failed'); } }
       userOpen(p, from); savesBlocked = blocked;
     },
-    channel(step) {
+    channel(steps) {
       const cur = item;
       if (!cur || cur.kind !== 'live' || list.length === 0) return;
       const i = list.findIndex((x) => x.streamId === cur.streamId && x.sourceId === cur.sourceId);
-      userOpen(list[((i < 0 ? 0 : i) + step + list.length) % list.length], 0);
+      const n = list.length;
+      userOpen(list[((((i < 0 ? 0 : i) + steps) % n) + n) % n], 0);
     },
     togglePause() { if (v.state === 'playing') this.pause(); else this.resume(); },
     pause() { d.engine.pause(id); save(true); },
