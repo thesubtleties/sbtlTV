@@ -61,7 +61,7 @@
   },
   "codegenConfig": {
     "name": "SbtlNativeSpec",
-    "type": "modules",
+    "type": "all",
     "jsSrcsDir": "specs",
     "android": {
       "javaPackageName": "com.sbtltv.sbtlnative"

@@ -58,3 +58,16 @@ test('calls reach the module with their arguments (decoded flag, chunk size, rem
   expect(seen).toEqual([['remove', '/r'], ['mkdirs', '/m'], ['writeText', '/w', 't'], ['openText', '/t', 17],
     ['fetchToFile', 'u', '/d', 9, true], ['fetchToFile', 'u', '/d', 9, false], ['fetchText', 'u2', 8], ['gunzipFile', '/s', '/g', 7], ['rename', '/a', '/b']]);
 });
+
+test('player calls pass through; the event subscription is removed by the returned function', () => {
+  const opened: unknown[] = []; let removed = 0; let listener: ((e: unknown) => void) | null = null;
+  const w = wrapNative(fake({
+    playerOpen: (...a: unknown[]) => { opened.push(a); return true; },
+    onPlayerEvent: (fn: (e: unknown) => void) => { listener = fn; return { remove: () => { removed++; } }; },
+  }) as never);
+  expect(w.playerOpen(3, 'http://h/1.ts', true, 0, 7, false)).toBe(true);
+  expect(opened).toEqual([[3, 'http://h/1.ts', true, 0, 7, false]]);
+  const got: unknown[] = []; const off = w.onPlayerEvent((e) => got.push(e));
+  listener!({ id: 3, kind: 'state' }); off();
+  expect(got).toEqual([{ id: 3, kind: 'state' }]); expect(removed).toBe(1);
+});

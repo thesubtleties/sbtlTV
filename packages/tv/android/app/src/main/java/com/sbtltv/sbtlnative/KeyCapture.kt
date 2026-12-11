@@ -16,6 +16,9 @@ object KeyCapture {
     KeyEvent.KEYCODE_MENU -> "menu"
     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "next"
     KeyEvent.KEYCODE_MEDIA_REWIND -> "prev"
+    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "playpause"
+    KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
+    KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause"
     else -> null
   }
 }
