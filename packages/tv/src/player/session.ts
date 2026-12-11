@@ -54,6 +54,7 @@ export function createSession(d: SessionDeps): Session {
   let quietRetried = false;
   let startTimer: unknown = null;
   let closed = false;
+  let stopped = false;                  // stop() dropped the stream: play opens it again
   const set = (p: Partial<SessionView>) => { v = { ...v, ...p }; d.onView(v); };
   const clearStart = () => { if (startTimer !== null) { d.clearTimeout(startTimer); startTimer = null; } };
   const tag = (p: Playable) => `${p.kind} ${p.sourceId}/${p.streamId}`;
@@ -81,7 +82,7 @@ export function createSession(d: SessionDeps): Session {
     d.log(`player: open ${tag(p)}`);
     startTimer = d.setTimeout(() => { startTimer = null; if (v.firstFrameMs === null && !v.error) fail('start', 0); }, START_TIMEOUT_MS);
   };
-  const userOpen = (p: Playable, startS: number) => { opens++; quietRetried = false; open(p, startS); };
+  const userOpen = (p: Playable, startS: number) => { opens++; quietRetried = false; stopped = false; open(p, startS); };
   const fail = (kind: ErrorKind | 'start', status: number) => {
     clearStart();
     if (item?.kind === 'live' && kind !== 'start' && !quietRetried) { quietRetried = true; d.log(`player: quiet retry (${kind})`); open(item, 0); return; }
@@ -110,7 +111,7 @@ export function createSession(d: SessionDeps): Session {
     }
   });
 
-  const stop = () => { clearStart(); save(true); d.engine.stop(id); d.gate.free(id); set({ state: 'idle' }); };
+  const stop = () => { clearStart(); save(true); d.engine.stop(id); d.gate.free(id); stopped = true; set({ state: 'idle' }); };
   return {
     playerId: id,
     play(p, l = []) { list = l; const k = keyOf(p); userOpen(p, p.kind === 'live' || !k ? 0 : resumeFrom(d.sink.saved(k))); },
@@ -122,7 +123,8 @@ export function createSession(d: SessionDeps): Session {
     },
     togglePause() { if (v.state === 'playing') this.pause(); else this.resume(); },
     pause() { d.engine.pause(id); save(true); },
-    resume() { d.engine.play(id); },
+    // After a stop (Home) the stream is gone: play opens it again where it was
+    resume() { if (stopped && item) userOpen(item, item.kind === 'live' ? 0 : v.posS); else d.engine.play(id); },
     seekBy(sec) { const to = Math.max(0, v.posS + sec); d.engine.seek(id, Math.round(to * 1000)); set({ posS: to }); },
     selectTrack(t, i) { d.engine.selectTrack(id, t, i); },
     retry() { if (item) userOpen(item, item.kind === 'live' ? 0 : v.posS); },

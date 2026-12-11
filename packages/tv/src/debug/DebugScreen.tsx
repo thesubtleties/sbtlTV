@@ -9,7 +9,14 @@ import { ensureInit, runSearchProfile, runStickTest } from './run';
 import { sendToTestComputer } from './handoff';
 import { LibraryScreen, type LibraryReport } from '../library/LibraryScreen';
 import { ReceivePanel } from './ReceivePanel';
-import { SyncPanel } from './SyncPanel';
+import { LOCAL_RELAY, SyncPanel } from './SyncPanel';
+import { PlayList } from './PlayList';
+import { debugSync, debugSyncBase } from './debug-sync';
+import { PlayerScreen } from '../player/PlayerScreen';
+import { syncProgressSink } from '../player/progress-sink';
+import type { Playable, ProgressSink } from '../player/session';
+import { getListsReader } from '../lists/rn-lists';
+import type { ListKind } from '../lists/types';
 import { native } from '../native/sbtl-native';
 import { startDataClient } from '../client/start';
 import type { DataClient } from '../client/data-client';
@@ -26,8 +33,11 @@ export function DebugScreen() {
   const [library, setLibrary] = useState<string[] | null>(null);
   const [receiving, setReceiving] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  // Paused while the library shows: this screen's re-render every frame would load the library's measured frames.
-  useEffect(() => { if (library) return; const tick = () => { setFrame((f) => (f + 1) % 1000); raf.current = requestAnimationFrame(tick); }; raf.current = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf.current); }, [library]);
+  // The test player (spec 2026-12-10): a pick list (Live, Episodes) and the player over it
+  const [picking, setPicking] = useState<{ title: string; items: Playable[] } | null>(null);
+  const [player, setPlayer] = useState<{ item: Playable; list: Playable[]; sink: ProgressSink } | null>(null);
+  // Paused while the library, a pick list or the player shows: this screen's re-render every frame would load the library's measured frames.
+  useEffect(() => { if (library || player || picking) return; const tick = () => { setFrame((f) => (f + 1) % 1000); raf.current = requestAnimationFrame(tick); }; raf.current = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf.current); }, [library, player, picking]);
   const selfTest = async () => {
     setBusy(true); setStatus('self-test...');
     const r = await runSelfTests([dbSuite, filesSuite, netSuite, setupSuite]);
@@ -91,6 +101,46 @@ export function DebugScreen() {
     await sendToTestComputer('stick-library.json', text);
     setStatus(`library: ${r.keys} keys, slow frames ${r.slowFrames}/${r.frames}, key->frame p95 ${r.keyToFrameP95} ms`);
   };
+  // Progress goes to the lists through Sync's worker (started here on the local relay if no Sync runs yet; without a
+  // relay the lists are still written); saved progress is read from the lists reader.
+  const play = async (item: Playable, list: Playable[]) => {
+    const sync = await debugSync(debugSyncBase() ?? LOCAL_RELAY, client());
+    const read = (key: string) => getListsReader().entries(key.split(':')[0] as ListKind).find((e) => e.key === key) ?? null;
+    setPlayer({ item, list, sink: syncProgressSink(sync, read) });
+  };
+  const playMovie = async (id: string) => {
+    try {
+      const [m] = await client().query({ type: 'movies', by: { kind: 'ids', streamIds: [id] }, sourceIds: library ?? [] });
+      if (!m) { setStatus('movie not found'); return; }
+      await play({ kind: 'movie', sourceId: m.source_id, streamId: m.stream_id, name: m.name, url: m.direct_url, tmdb: m.tmdb_id ?? null }, []);
+    } catch (e) { setStatus(`play failed: ${(e as Error).message}`); }
+  };
+  const openLive = async () => {
+    setBusy(true);
+    try {
+      await ensureInit(client());
+      const rows = await client().query({ type: 'channels', categoryId: null, sourceIds: [], sort: 'number' });
+      setPicking({ title: 'Live', items: rows.slice(0, 300).map((c) => ({ kind: 'live', sourceId: c.source_id, streamId: c.stream_id, name: c.name, url: c.direct_url })) });
+    } catch (e) { setStatus(`live failed: ${(e as Error).message}`); }
+    setBusy(false);
+  };
+  // One series' episodes (the first series with a TMDB id), fetched from the provider if not stored yet
+  const openEpisodes = async () => {
+    setBusy(true);
+    try {
+      await ensureInit(client());
+      const series = (await client().query({ type: 'series', by: { kind: 'all' }, sourceIds: [], limit: 200 })).find((x) => x.tmdb_id) ?? null;
+      if (!series) { setStatus('no series with a TMDB id'); setBusy(false); return; }
+      let eps = await client().query({ type: 'episodes', seriesIds: [series.series_id] });
+      if (!eps.length) {
+        await client().query({ type: 'syncEpisodes', seriesId: series.series_id });
+        for (let i = 0; i < 30 && !eps.length; i++) { await new Promise((r) => setTimeout(r, 1000)); eps = await client().query({ type: 'episodes', seriesIds: [series.series_id] }); }
+      }
+      setPicking({ title: series.name, items: eps.map((e) => ({ kind: 'episode', sourceId: e.source_id ?? series.source_id, streamId: e.id, seriesStreamId: series.series_id,
+        seriesTmdb: series.tmdb_id ?? null, s: e.season_num, e: e.episode_num, name: `${series.name} S${e.season_num}E${e.episode_num} ${e.title}`, url: e.direct_url })) });
+    } catch (e) { setStatus(`episodes failed: ${(e as Error).message}`); }
+    setBusy(false);
+  };
   const searchProfile = async () => {
     setBusy(true);
     try { await runSearchProfile(client, setStatus); }
@@ -104,14 +154,17 @@ export function DebugScreen() {
       <Text style={{ color: '#fff', fontSize: 20 }}>{label}</Text>
     </Pressable>
   );
+  if (player) return <PlayerScreen item={player.item} list={player.list} sink={player.sink} query={(b) => client().query(b)} onExit={() => setPlayer(null)} />;
+  if (picking) return <PlayList title={picking.title} items={picking.items} onExit={() => setPicking(null)} onPick={(p) => void play(p, picking.items)} />;
   if (receiving) return <ReceivePanel onExit={() => setReceiving(false)} />;
   if (syncing) return <SyncPanel client={client()} onExit={() => setSyncing(false)} />;
-  if (library) return <LibraryScreen client={client()} sourceIds={library} onExit={(r) => void closeLibrary(r)} />;
+  if (library) return <LibraryScreen client={client()} sourceIds={library} onExit={(r) => void closeLibrary(r)} onPlay={(id) => void playMovie(id)} />;
   return (
     <View style={{ flex: 1, backgroundColor: '#000', padding: 40 }}>
       <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 20 }}>sbtlTV stick test</Text>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}{button('Worker self-test', () => viaWorker('selftest', 2), true)}{button('Worker cancel test', () => viaWorker('cancel-test', 1), true)}{button('Kill sync worker', () => { client().control({ type: 'debug-kill', lane: 'sync' }); console.log('WORKERTEST kill sent'); setStatus('kill sent to the sync worker'); }, true, false, true)}</View>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}{button('Library', () => void openLibrary(), true)}{button('Receive a setup', () => setReceiving(true), true)}{button('Sync', () => setSyncing(true), true)}{button('Setup self-test', () => void setupSelfTest(), true)}</View>
+      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Live', () => void openLive(), true)}{button('Episodes', () => void openEpisodes(), true)}</View>
       <Text style={{ color: '#fff', fontSize: 18 }}>{status}</Text>
       <Text style={{ color: '#666', fontSize: 14, marginTop: 20 }}>frame {frame}</Text>
     </View>

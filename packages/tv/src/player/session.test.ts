@@ -73,6 +73,20 @@ describe('a movie', () => {
   });
 });
 
+describe('after a stop (Home)', () => {
+  it('play opens the stream again at the last position; nothing restarts by itself', () => {
+    const { s, engine, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 42_000, durMs: 100_000 }); s.stop();
+    const opens = () => engine.calls.filter((c) => c.startsWith('open')).length;
+    expect(opens()).toBe(1);
+    s.resume(); expect(engine.calls.at(-1)).toBe(`open ${id} live=false at=42000`);
+  });
+  it('live opens the same channel again', () => {
+    const { s, engine, id } = rig(); s.play(live(2), [live(1), live(2)]); s.stop(); s.togglePause();
+    expect(engine.lastUrl(id)).toContain('/2.ts');
+  });
+});
+
 describe('starting and failing', () => {
   it('an error shows its kind; retry opens again at the last position (Review Focus 2)', () => {
     const { s, engine, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' });

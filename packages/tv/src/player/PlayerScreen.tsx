@@ -1,0 +1,96 @@
+// Test player (spec 2026-12-10 section 3): the video, translucent overlays over it, the remote. Not the final player UI.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, StyleSheet, View } from 'react-native';
+import type { DataRequestBody, ReplyForBody } from '@sbtltv/core';
+import { useRemoteKeys } from '../library/keys';
+import { native } from '../native/sbtl-native';
+import { PlayerView } from './PlayerView';
+import { createSession, type Playable, type ProgressSink, type Session, type SessionView } from './session';
+import { getPlayerEngine, playerGate } from './rn-player';
+import { onKey, type Overlay } from './keymap';
+import { ControlsStrip } from './overlays/ControlsStrip';
+import { ChannelStrip, type NowNext } from './overlays/ChannelStrip';
+import { DimPanel } from './overlays/DimPanel';
+import { ErrorNote } from './overlays/ErrorNote';
+import { Readout } from './overlays/Readout';
+
+const HIDE_MS = 5000;
+type Query = <B extends DataRequestBody>(body: B) => Promise<ReplyForBody<B>>;
+
+export function PlayerScreen({ item, list, sink, query, onExit }: { item: Playable; list: Playable[]; sink: ProgressSink; query?: Query; onExit: () => void }) {
+  const [view, setView] = useState<SessionView | null>(null);
+  const [overlay, setOverlay] = useState<Overlay>('none');
+  const [focus, setFocus] = useState(1);
+  const [panelAt, setPanelAt] = useState(0);
+  const [guide, setGuide] = useState<NowNext | null>(null);
+  const session = useMemo<Session>(() => createSession({
+    engine: getPlayerEngine(), gate: playerGate, sink, now: Date.now,
+    setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    onView: setView, log: (l) => console.log(`PLAYER ${l}`),
+  }), [sink]);
+  const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    native.keepScreenOn(true); session.play(item, list);
+    return () => { if (hide.current) clearTimeout(hide.current); session.close(); native.keepScreenOn(false); };
+  }, [session, item, list]);
+  // Home, another app, the stick sleeping: save, then stop and free the decoder; nothing restarts by itself (spec section 2)
+  useEffect(() => { const sub = AppState.addEventListener('change', (s) => { if (s === 'background') session.stop(); }); return () => sub.remove(); }, [session]);
+  // Live: now and next from the guide for the channel strip
+  const playing = view?.item;
+  useEffect(() => {
+    if (!query || !playing || playing.kind !== 'live') { setGuide(null); return; }
+    let gone = false; const now = Date.now();
+    query({ type: 'programsInRange', streamIds: [playing.streamId], windowStartMs: now, windowEndMs: now + 6 * 3600_000 })
+      .then((rows) => {
+        if (gone) return;
+        const ahead = rows.filter((r) => new Date(r.end).getTime() > now).sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+        setGuide({ now: ahead[0]?.title ?? null, next: ahead[1]?.title ?? null });
+      }, () => { if (!gone) setGuide(null); });
+    return () => { gone = true; };
+  }, [query, playing]);
+  const kind = item.kind === 'live' ? 'live' : 'vod';
+  const keepOpen = (o: Overlay) => {
+    if (hide.current) clearTimeout(hide.current);
+    if (o === 'controls' || o === 'channels') hide.current = setTimeout(() => setOverlay('none'), HIDE_MS);
+  };
+  useRemoteKeys((p) => {
+    if (view?.error && p.key === 'ok') { session.retry(); return; }
+    if (overlay === 'panel' && (p.key === 'up' || p.key === 'down')) { setPanelAt((i) => Math.max(0, Math.min(list.length - 1, i + (p.key === 'up' ? -1 : 1)))); return; }
+    if (overlay === 'panel' && p.key === 'ok' && list[panelAt]) { setOverlay('none'); session.play(list[panelAt], list); return; }
+    const r = onKey({ kind, overlay, focus, key: p.key });
+    setOverlay(r.overlay); setFocus(r.focus); keepOpen(r.overlay);
+    switch (r.action) {
+      case 'exit': onExit(); return;
+      case 'togglePause': session.togglePause(); return;
+      case 'pause': session.pause(); return;
+      case 'play': session.resume(); return;
+      case 'seekBack': session.seekBy(-10); return;
+      case 'seekFwd': session.seekBy(10); return;
+      case 'chUp': session.channel(-1); return;
+      case 'chDown': session.channel(1); return;
+      case 'audio': cycleTrack(session, view, 'audio'); return;
+      case 'captions': cycleTrack(session, view, 'text'); return;
+      default: return;
+    }
+  });
+  return (
+    <View style={s.root}>
+      <PlayerView playerId={session.playerId} style={StyleSheet.absoluteFill} />
+      {overlay === 'controls' && view ? <ControlsStrip view={view} focus={focus} /> : null}
+      {overlay === 'channels' && view ? <ChannelStrip view={view} guide={guide} /> : null}
+      {overlay === 'panel' ? <DimPanel items={list.length ? list : [item]} focus={panelAt} /> : null}
+      {view?.error ? <ErrorNote error={view.error} /> : null}
+      {view ? <Readout view={view} /> : null}
+    </View>
+  );
+}
+
+// Audio: the next track; captions: the next track, then off
+function cycleTrack(session: Session, view: SessionView | null, type: 'audio' | 'text') {
+  const ts = (view?.tracks ?? []).filter((t) => t.type === type);
+  if (!ts.length) return;
+  const cur = ts.findIndex((t) => t.selected);
+  const next = type === 'text' && cur === ts.length - 1 ? -1 : (cur + 1) % ts.length;
+  session.selectTrack(type, next);
+}
+const s = StyleSheet.create({ root: { flex: 1, backgroundColor: '#000' } });
