@@ -121,10 +121,16 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
-    // sbtl-native (com.sbtltv.sbtlnative): the OkHttp React Native ships (compile against the same version).
-    implementation "com.squareup.okhttp3:okhttp:4.9.2"
+    // sbtl-native (com.sbtltv.sbtlnative): OkHttp 4.12, the version Media3's OkHttp data source needs (it would be
+    // resolved to it anyway; React Native's own 4.9.2 use is API-compatible).
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    // Playback (spec 2026-12-10): Media3 ExoPlayer, HLS, OkHttp data source, and the caption view.
+    implementation "androidx.media3:media3-exoplayer:1.8.0"
+    implementation "androidx.media3:media3-exoplayer-hls:1.8.0"
+    implementation "androidx.media3:media3-datasource-okhttp:1.8.0"
+    implementation "androidx.media3:media3-ui:1.8.0"
     testImplementation "junit:junit:4.13.2"
-    testImplementation "com.squareup.okhttp3:mockwebserver:4.9.2"
+    testImplementation "com.squareup.okhttp3:mockwebserver:4.12.0"
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")
