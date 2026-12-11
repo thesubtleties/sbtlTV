@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest';
+import { fakeEngine } from './fake-engine';
+import { createConnectionGate } from './connections';
+import { createSession, START_TIMEOUT_MS, type Playable, type ProgressSink } from './session';
+import type { ListRecord, LocalPart } from '../lists/types';
+
+function rig(saved: Record<string, { pos: number; done: boolean }> = {}, limit: number | null = null) {
+  const engine = fakeEngine(); let t = 1_000_000;
+  const timers: { at: number; f: () => void; h: number }[] = []; let h = 0;
+  const saves: { r: ListRecord; local: LocalPart; push: boolean }[] = []; const logs: string[] = [];
+  const sink: ProgressSink = { saved: (k) => saved[k] ?? null, save: (r, local, push) => { saves.push({ r, local, push }); } };
+  const s = createSession({ engine, gate: createConnectionGate(() => limit), sink, now: () => t,
+    setTimeout: (f, ms) => { timers.push({ at: t + ms, f, h: ++h }); return h; },
+    clearTimeout: (x) => { const i = timers.findIndex((y) => y.h === x); if (i >= 0) timers.splice(i, 1); },
+    onView: () => {}, log: (l) => { logs.push(l); } });
+  const advance = (ms: number) => { t += ms; for (const x of timers.filter((y) => y.at <= t)) { timers.splice(timers.indexOf(x), 1); x.f(); } };
+  return { s, engine, saves, logs, advance, id: s.playerId };
+}
+const movie = (tmdb: number | null = 603): Playable => ({ kind: 'movie', sourceId: 'src1', streamId: '77', name: 'The Matrix', url: 'http://h/movie/u/p/77.mkv', tmdb });
+const live = (n: number): Playable => ({ kind: 'live', sourceId: 'src1', streamId: String(n), name: `Ch ${n}`, url: `http://h/live/u/p/${n}.ts` });
+
+describe('a movie', () => {
+  it('resumes from saved progress; saves nothing until the resume lands, then every 15 s locally', () => {
+    const { s, engine, saves, id } = rig({ 'pm:603': { pos: 600, done: false } });
+    s.play(movie());
+    expect(engine.calls).toContain(`open ${id} live=false at=600000`);
+    engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 3_000, durMs: 6_000_000 });   // slow start: position still near 0
+    expect(saves).toEqual([]);
+    engine.emit(id, { kind: 'time', posMs: 601_000, durMs: 6_000_000 });
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({ push: false, r: { k: 'pm', tmdb: 603, pos: 601, dur: 6000, done: false }, local: { streamId: '77', sourceId: 'src1' } });
+  });
+  it('ticks are 15 s apart; pause saves at once with push', () => {
+    const { s, engine, saves, advance, id } = rig();
+    s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'firstFrame', afterMs: 700 });
+    engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 });
+    advance(5_000); engine.emit(id, { kind: 'time', posMs: 35_000, durMs: 100_000 });
+    expect(saves).toHaveLength(1);
+    advance(15_000); engine.emit(id, { kind: 'time', posMs: 50_000, durMs: 100_000 });
+    expect(saves).toHaveLength(2);
+    s.pause(); expect(saves.at(-1)).toMatchObject({ push: true, r: { pos: 50 } }); expect(engine.calls.at(-1)).toBe(`pause ${id}`);
+  });
+  it('done at 90%', () => {
+    const { s, engine, saves, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 90_000, durMs: 100_000 }); expect(saves[0].r).toMatchObject({ done: true });
+  });
+  it('a done title starts from 0 (Review Focus 4)', () => {
+    const { s, engine, id } = rig({ 'pm:603': { pos: 950, done: true } }); s.play(movie());
+    expect(engine.calls).toContain(`open ${id} live=false at=0`);
+  });
+  it('no TMDB id: plays, never saves', () => {
+    const { s, engine, saves, id } = rig(); s.play(movie(null)); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 60_000, durMs: 100_000 }); s.stop();
+    expect(saves).toEqual([]); expect(engine.calls).toContain(`stop ${id}`);
+  });
+  it('an episode saves under its series and keeps the series stream id', () => {
+    const { s, engine, saves, id } = rig();
+    s.play({ kind: 'episode', sourceId: 'src1', streamId: '9001', seriesStreamId: '55', seriesTmdb: 1399, s: 2, e: 3, name: 'GoT S2E3', url: 'http://h/series/u/p/9001.mkv' });
+    engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 });
+    expect(saves[0]).toMatchObject({ r: { k: 'pe', series: 1399, s: 2, e: 3, pos: 30 }, local: { streamId: '9001', sourceId: 'src1', seriesStreamId: '55' } });
+  });
+  it('stop (and background) saves the last reported position with push, THEN stops (Review Focus 1)', () => {
+    const { s, engine, saves, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 42_000, durMs: 100_000 });
+    // a stopped player reports 0: a save taken after the stop would write it
+    const realStop = engine.stop; engine.stop = (pid) => { realStop(pid); engine.emit(pid, { kind: 'time', posMs: 0, durMs: 100_000 }); };
+    const before = engine.calls.length; const savesBefore = saves.length; s.stop();
+    expect(saves.length).toBe(savesBefore + 1);
+    expect(saves.at(-1)).toMatchObject({ push: true, r: { pos: 42 } });
+    expect(engine.calls.slice(before)).toEqual([`stop ${id}`]);
+    expect(engine.lastUrl(id)).toBeNull();
+  });
+});
+
+describe('starting and failing', () => {
+  it('an error shows its kind; retry opens again at the last position (Review Focus 2)', () => {
+    const { s, engine, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 });
+    engine.emit(id, { kind: 'error', error: 'http', status: 403 });
+    expect(s.view().error).toEqual({ kind: 'http', status: 403 });
+    s.retry(); expect(engine.calls.at(-1)).toBe(`open ${id} live=false at=30000`); expect(s.view().error).toBeNull();
+  });
+  it('no first frame within 20 s is a start error, not a black screen forever (Review Focus 2)', () => {
+    const { s, advance } = rig(); s.play(movie()); advance(START_TIMEOUT_MS + 1);
+    expect(s.view().error).toEqual({ kind: 'start', status: 0 });
+  });
+  it('a first frame in time cancels the start timeout', () => {
+    const { s, engine, advance, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'buffering' });
+    engine.emit(id, { kind: 'firstFrame', afterMs: 800 }); advance(START_TIMEOUT_MS + 1);
+    expect(s.view().error).toBeNull(); expect(s.view().firstFrameMs).toBe(800);
+  });
+  it('live: one quiet retry after an error, then the message', () => {
+    const { s, engine, id } = rig(); s.play(live(1), [live(1)]); engine.emit(id, { kind: 'firstFrame', afterMs: 900 });
+    engine.emit(id, { kind: 'error', error: 'network', status: 0 });
+    expect(s.view().error).toBeNull(); expect(engine.calls.filter((c) => c.startsWith('open')).length).toBe(2);
+    engine.emit(id, { kind: 'error', error: 'network', status: 0 });
+    expect(s.view().error).toEqual({ kind: 'network', status: 0 });
+  });
+  it('over the account limit the open is refused before reaching the provider', () => {
+    const { s, engine } = rig({}, 0); s.play(movie());
+    expect(s.view().error).toEqual({ kind: 'refused', status: 0 }); expect(engine.calls.some((c) => c.startsWith('open'))).toBe(false);
+  });
+  it('logs never carry the URL', () => {
+    const { s, engine, logs, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'error', error: 'http', status: 404 }); s.retry(); s.stop();
+    expect(logs.length).toBeGreaterThan(0); expect(logs.join('\n')).not.toContain('http://');
+  });
+  it('close releases the player; events after it do nothing', () => {
+    const { s, engine, saves, id } = rig(); s.play(movie()); s.close();
+    expect(engine.calls.at(-1)).toBe(`release ${id}`);
+    engine.emit(id, { kind: 'time', posMs: 50_000, durMs: 100_000 }); expect(saves).toEqual([]);
+  });
+});
+
+describe('live channels', () => {
+  it('Up/Down walks the list it was opened from, wrapping', () => {
+    const { s, engine, id } = rig(); const list = [live(1), live(2), live(3)];
+    s.play(list[0], list); s.channel(-1); expect(engine.lastUrl(id)).toContain('/3.ts'); s.channel(1); expect(engine.lastUrl(id)).toContain('/1.ts');
+  });
+  it('held Up: the newest channel is the one playing, with no error carried over (Review Focus 3)', () => {
+    const { s, engine, id } = rig(); const list = [live(1), live(2), live(3)];
+    s.play(list[0], list); s.channel(1); s.channel(1);
+    expect(s.view().item).toMatchObject({ streamId: '3' }); expect(engine.lastUrl(id)).toContain('/3.ts'); expect(s.view().error).toBeNull();
+  });
+  it('an error that arrives before the new open reported any state is from the old stream: ignored', () => {
+    const { s, engine, id } = rig(); const list = [live(1), live(2)];
+    s.play(list[0], list); engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'firstFrame', afterMs: 500 });
+    s.channel(1); engine.emit(id, { kind: 'error', error: 'network', status: 0 });
+    expect(s.view().error).toBeNull(); expect(engine.calls.filter((c) => c.startsWith('open')).length).toBe(2);
+  });
+  it('live never saves progress', () => {
+    const { s, engine, saves, id } = rig(); s.play(live(1), [live(1)]); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 60_000, durMs: null }); s.stop(); expect(saves).toEqual([]);
+  });
+});
