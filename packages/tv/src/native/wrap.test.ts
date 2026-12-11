@@ -65,8 +65,8 @@ test('player calls pass through; the event subscription is removed by the return
     playerOpen: (...a: unknown[]) => { opened.push(a); return true; },
     onPlayerEvent: (fn: (e: unknown) => void) => { listener = fn; return { remove: () => { removed++; } }; },
   }) as never);
-  expect(w.playerOpen(3, 'http://h/1.ts', true, 0)).toBe(true);
-  expect(opened).toEqual([[3, 'http://h/1.ts', true, 0]]);
+  expect(w.playerOpen(3, 'http://h/1.ts', true, 0, 7)).toBe(true);
+  expect(opened).toEqual([[3, 'http://h/1.ts', true, 0, 7]]);
   const got: unknown[] = []; const off = w.onPlayerEvent((e) => got.push(e));
   listener!({ id: 3, kind: 'state' }); off();
   expect(got).toEqual([{ id: 3, kind: 'state' }]); expect(removed).toBe(1);

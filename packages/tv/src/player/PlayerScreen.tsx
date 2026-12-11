@@ -11,7 +11,7 @@ import { onKey, type Overlay } from './keymap';
 import { ControlsStrip } from './overlays/ControlsStrip';
 import { ChannelStrip, type NowNext } from './overlays/ChannelStrip';
 import { DimPanel } from './overlays/DimPanel';
-import { ErrorNote } from './overlays/ErrorNote';
+import { ErrorNote, StoppedNote } from './overlays/ErrorNote';
 import { Readout } from './overlays/Readout';
 
 const HIDE_MS = 5000;
@@ -55,6 +55,8 @@ export function PlayerScreen({ item, list, sink, query, onExit }: { item: Playab
   };
   useRemoteKeys((p) => {
     if (view?.error && p.key === 'ok') { session.retry(); return; }
+    // Stopped (back from Home): OK plays again, as the remote's play key (many remotes have none)
+    if (view?.stopped && p.key === 'ok') { session.resume(); return; }
     if (overlay === 'panel' && (p.key === 'up' || p.key === 'down')) { setPanelAt((i) => Math.max(0, Math.min(list.length - 1, i + (p.key === 'up' ? -1 : 1)))); return; }
     if (overlay === 'panel' && p.key === 'ok' && list[panelAt]) { setOverlay('none'); session.play(list[panelAt], list); return; }
     const r = onKey({ kind, overlay, focus, key: p.key });
@@ -82,6 +84,7 @@ export function PlayerScreen({ item, list, sink, query, onExit }: { item: Playab
       {overlay === 'channels' && view ? <ChannelStrip view={view} guide={guide} /> : null}
       {overlay === 'panel' ? <DimPanel items={list.length ? list : [item]} focus={panelAt} /> : null}
       {view?.error ? <ErrorNote error={view.error} /> : null}
+      {view?.stopped && !view.error ? <StoppedNote /> : null}
       {view ? <Readout view={view} /> : null}
     </View>
   );

@@ -68,8 +68,11 @@ export function createSyncHost(d: SyncHostDeps): { handle(m: ToSyncHost): void; 
       // the next start's snapshot, carries it. The local part (the player's stream ids) is kept with the entry.
       case 'change': return async () => {
         const s = m.push === false ? null : await ready();
-        if (s) s.change(m.record); else lists.local(m.record);
-        if (m.local) lists.setLocal(recordKey(m.record), m.local);
+        // One write: a progress entry never lands without the stream ids TMDB moves carry it by (review 7)
+        lists.atomically(() => {
+          if (s) s.change(m.record); else lists.local(m.record);
+          if (m.local) { lists.setLocal(recordKey(m.record), m.local); changed(); }
+        });
       };
       case 'join': return reply(m.tag, (s) => s.activateJoin(m.join));
       case 'joinPayload': return reply(m.tag, (s) => s.joinPayload());

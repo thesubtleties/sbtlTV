@@ -149,6 +149,33 @@ describe('starting and failing', () => {
   });
 });
 
+describe('review fixes', () => {
+  it('picking another title saves the one playing, with push (review 2)', () => {
+    const { s, engine, saves, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'firstFrame', afterMs: 1 });
+    engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 });
+    engine.emit(id, { kind: 'time', posMs: 40_000, durMs: 100_000 });   // within 15 s of the tick: not saved yet
+    s.play({ ...movie(604), streamId: '78' });
+    expect(saves.at(-1)).toMatchObject({ push: true, r: { tmdb: 603, pos: 40 } });
+  });
+  it('a save that throws never keeps the stream playing (review 3)', () => {
+    const e2 = fakeEngine(); const s2 = createSession({ engine: e2, gate: createConnectionGate(() => null), now: () => 1_000_000,
+      sink: { saved: () => null, save: () => { throw new Error('worker gone'); } },
+      setTimeout: () => 0, clearTimeout: () => {}, onView: () => {}, log: () => {} });
+    const pid = s2.playerId; s2.play(movie()); e2.emit(pid, { kind: 'state', state: 'playing' }); e2.emit(pid, { kind: 'time', posMs: 30_000, durMs: 100_000 });
+    expect(() => s2.pause()).not.toThrow(); expect(e2.calls).toContain(`pause ${pid}`);
+    expect(() => s2.close()).not.toThrow(); expect(e2.calls.slice(-2)).toEqual([`stop ${pid}`, `release ${pid}`]);
+  });
+  it('after the start timeout the stream is stopped and its connection freed; OK opens it again (review 4)', () => {
+    const { s, engine, advance, id } = rig({}, 1); s.play(movie()); advance(START_TIMEOUT_MS + 1);
+    expect(s.view().error).toEqual({ kind: 'start', status: 0 }); expect(engine.calls.at(-1)).toBe(`stop ${id}`);
+    s.retry(); expect(engine.calls.at(-1)).toBe(`open ${id} live=false at=0`);   // the gate (limit 1) let it in again
+  });
+  it('the view says when the stream was stopped (Home), so the screen can offer OK to play (review 5)', () => {
+    const { s } = rig(); s.play(live(1), [live(1)]); expect(s.view().stopped).toBe(false);
+    s.stop(); expect(s.view().stopped).toBe(true); s.resume(); expect(s.view().stopped).toBe(false);
+  });
+});
+
 describe('live channels', () => {
   it('Up/Down walks the list it was opened from, wrapping', () => {
     const { s, engine, id } = rig(); const list = [live(1), live(2), live(3)];
@@ -158,12 +185,6 @@ describe('live channels', () => {
     const { s, engine, id } = rig(); const list = [live(1), live(2), live(3)];
     s.play(list[0], list); s.channel(1); s.channel(1);
     expect(s.view().item).toMatchObject({ streamId: '3' }); expect(engine.lastUrl(id)).toContain('/3.ts'); expect(s.view().error).toBeNull();
-  });
-  it('an error that arrives before the new open reported any state is from the old stream: ignored', () => {
-    const { s, engine, id } = rig(); const list = [live(1), live(2)];
-    s.play(list[0], list); engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'firstFrame', afterMs: 500 });
-    s.channel(1); engine.emit(id, { kind: 'error', error: 'network', status: 0 });
-    expect(s.view().error).toBeNull(); expect(engine.calls.filter((c) => c.startsWith('open')).length).toBe(2);
   });
   it('live never saves progress', () => {
     const { s, engine, saves, id } = rig(); s.play(live(1), [live(1)]); engine.emit(id, { kind: 'state', state: 'playing' });

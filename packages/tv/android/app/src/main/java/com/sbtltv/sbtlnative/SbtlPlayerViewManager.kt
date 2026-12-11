@@ -14,6 +14,6 @@ class SbtlPlayerViewManager : SimpleViewManager<SbtlPlayerView>(), SbtlPlayerVie
   override fun getName() = NAME
   override fun createViewInstance(c: ThemedReactContext) = SbtlPlayerView(c)
   override fun setPlayerId(view: SbtlPlayerView, value: Int) = view.setPlayerId(value)
-  override fun onDropViewInstance(view: SbtlPlayerView) { view.detach(); super.onDropViewInstance(view) }
+  override fun onDropViewInstance(view: SbtlPlayerView) { view.drop(); super.onDropViewInstance(view) }
   companion object { const val NAME = "SbtlPlayerView" }
 }

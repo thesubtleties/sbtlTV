@@ -16,7 +16,9 @@ export interface ProgressSink {
   save(record: ListRecord, local: LocalPart, push: boolean): void;
 }
 export type SessionError = { kind: ErrorKind | 'start' | 'refused'; status: number };
-export interface SessionView { state: PlayState | 'opening'; item: Playable | null; posS: number; durS: number | null; tracks: Track[]; stats: Stats | null; firstFrameMs: number | null; error: SessionError | null }
+export interface SessionView { state: PlayState | 'opening'; item: Playable | null; posS: number; durS: number | null; tracks: Track[]; stats: Stats | null; firstFrameMs: number | null; error: SessionError | null;
+  /** The stream was stopped (Home): play opens it again where it was. */
+  stopped: boolean }
 export interface SessionDeps {
   engine: PlayerEngine; gate: ConnectionGate; sink: ProgressSink; now(): number;
   setTimeout(f: () => void, ms: number): unknown; clearTimeout(h: unknown): void;
@@ -46,20 +48,19 @@ const keyOf = (p: Playable): string | null =>
 export function createSession(d: SessionDeps): Session {
   const id = d.engine.create();
   let item: Playable | null = null; let list: Playable[] = [];
-  let v: SessionView = { state: 'idle', item: null, posS: 0, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null };
+  let v: SessionView = { state: 'idle', item: null, posS: 0, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null, stopped: false };
   let target: number | null = null;     // the resume point (s) until it has landed
   let lastSave = 0;
-  let opens = 0;                        // opens the person made (play, channel, retry), not the quiet live retry
-  let awaitingStart = false;            // set by an open, cleared by its first buffering/playing state
   let quietRetried = false;
   let startTimer: unknown = null;
   let closed = false;
-  let stopped = false;                  // stop() dropped the stream: play opens it again
   const set = (p: Partial<SessionView>) => { v = { ...v, ...p }; d.onView(v); };
   const clearStart = () => { if (startTimer !== null) { d.clearTimeout(startTimer); startTimer = null; } };
   const tag = (p: Playable) => `${p.kind} ${p.sourceId}/${p.streamId}`;
 
-  const save = (push: boolean) => {
+  // A failing save (Sync's worker gone) is logged and never stops what follows (a stop, a pause)
+  const save = (push: boolean) => { try { saveNow(push); } catch { d.log('player: progress save failed'); } };
+  const saveNow = (push: boolean) => {
     if (!item || v.durS === null || !(v.durS > 0) || !resumeSettled(v.posS, target)) return;
     const pos = Math.floor(v.posS); const dur = Math.floor(v.durS); const done = isDone(v.posS, v.durS); const at = d.now();
     if (item.kind === 'movie' && item.tmdb !== null) {
@@ -75,35 +76,32 @@ export function createSession(d: SessionDeps): Session {
     clearStart();
     item = p;
     if (!d.gate.take(p.sourceId, id)) { set({ item: p, state: 'idle', error: { kind: 'refused', status: 0 } }); d.log(`player: refused, account stream limit (${tag(p)})`); return; }
-    awaitingStart = true;
     target = startS > 0 ? startS : null;
-    set({ item: p, state: 'opening', posS: startS, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null });
+    set({ item: p, state: 'opening', posS: startS, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null, stopped: false });
     d.engine.open(id, p.url, { live: p.kind === 'live', startAtMs: Math.round(startS * 1000) });
     d.log(`player: open ${tag(p)}`);
     startTimer = d.setTimeout(() => { startTimer = null; if (v.firstFrameMs === null && !v.error) fail('start', 0); }, START_TIMEOUT_MS);
   };
-  const userOpen = (p: Playable, startS: number) => { opens++; quietRetried = false; stopped = false; open(p, startS); };
+  const userOpen = (p: Playable, startS: number) => { quietRetried = false; open(p, startS); };
   const fail = (kind: ErrorKind | 'start', status: number) => {
     clearStart();
     if (item?.kind === 'live' && kind !== 'start' && !quietRetried) { quietRetried = true; d.log(`player: quiet retry (${kind})`); open(item, 0); return; }
+    // A stream that didn't start stops loading under the message and frees its connection; OK opens it again
+    if (kind === 'start') { d.engine.stop(id); d.gate.free(id); }
     set({ state: 'error', error: { kind, status } }); d.log(`player: error ${kind}${status ? ` ${status}` : ''} (${item ? tag(item) : '-'})`);
   };
-  // Native events carry only the player id: after a channel change or retry, an error or first frame that arrives
-  // before the new open reported any state belongs to the stream it replaced. The first open has no predecessor.
-  const stale = () => awaitingStart && opens > 1;
+  // Events of an earlier open or a stopped stream never arrive here: the engine drops them (media3-engine.ts)
   d.engine.on(id, (e: PlayerEvent) => {
     if (closed || !item) return;
     switch (e.kind) {
       case 'state':
-        if (e.state === 'buffering' || e.state === 'playing') awaitingStart = false;
         if (e.state !== v.state) d.log(`player: state ${e.state}`);
         // Live has no end: the provider closing the stream is a stop (one quiet retry, then the message)
-        if (e.state === 'ended' && item.kind === 'live' && !stale()) { fail('network', 0); return; }
+        if (e.state === 'ended' && item.kind === 'live') { fail('network', 0); return; }
         set({ state: e.state }); return;
       case 'firstFrame':
-        if (stale()) return;
         clearStart(); quietRetried = false; d.log(`player: first frame ${e.afterMs} ms`); set({ firstFrameMs: e.afterMs }); return;
-      case 'error': if (stale()) return; fail(e.error, e.status); return;
+      case 'error': fail(e.error, e.status); return;
       case 'time':
         set({ posS: e.posMs / 1000, durS: e.durMs === null ? null : e.durMs / 1000 });
         if (resumeSettled(v.posS, target)) target = null;
@@ -116,10 +114,11 @@ export function createSession(d: SessionDeps): Session {
     }
   });
 
-  const stop = () => { clearStart(); save(true); d.engine.stop(id); d.gate.free(id); stopped = true; set({ state: 'idle' }); };
+  const stop = () => { clearStart(); save(true); d.engine.stop(id); d.gate.free(id); set({ state: 'idle', stopped: true }); };
   return {
     playerId: id,
-    play(p, l = []) { list = l; const k = keyOf(p); userOpen(p, p.kind === 'live' || !k ? 0 : resumeFrom(d.sink.saved(k))); },
+    // Another title: the one playing is saved first, with push, as on a stop
+    play(p, l = []) { if (item && !v.stopped) save(true); list = l; const k = keyOf(p); userOpen(p, p.kind === 'live' || !k ? 0 : resumeFrom(d.sink.saved(k))); },
     channel(step) {
       const cur = item;
       if (!cur || cur.kind !== 'live' || list.length === 0) return;
@@ -129,7 +128,7 @@ export function createSession(d: SessionDeps): Session {
     togglePause() { if (v.state === 'playing') this.pause(); else this.resume(); },
     pause() { d.engine.pause(id); save(true); },
     // After a stop (Home) the stream is gone: play opens it again where it was
-    resume() { if (stopped && item) userOpen(item, item.kind === 'live' ? 0 : v.posS); else d.engine.play(id); },
+    resume() { if (v.stopped && item) userOpen(item, item.kind === 'live' ? 0 : v.posS); else d.engine.play(id); },
     seekBy(sec) { const to = Math.max(0, v.posS + sec); d.engine.seek(id, Math.round(to * 1000)); set({ posS: to }); },
     selectTrack(t, i) { d.engine.selectTrack(id, t, i); },
     retry() { if (item) userOpen(item, item.kind === 'live' ? 0 : v.posS); },

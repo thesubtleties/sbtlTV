@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { media3Engine } from './media3-engine';
 import type { RawPlayerEvent } from '../native/wrap';
 
-const raw = (p: Partial<RawPlayerEvent>): RawPlayerEvent => ({ id: 1, kind: 'state', state: '', posMs: -1, durMs: -1, error: '', status: 0, tracks: '', stats: '', atMs: -1, ...p });
+const raw = (p: Partial<RawPlayerEvent>): RawPlayerEvent => ({ id: 1, seq: 1, kind: 'state', state: '', posMs: -1, durMs: -1, error: '', status: 0, tracks: '', stats: '', atMs: -1, ...p });
 function fakeNative() {
   let listener: ((e: RawPlayerEvent) => void) | null = null; let next = 1;
   const n = {
@@ -17,6 +17,7 @@ describe('Media3 engine', () => {
   it('routes events to their own player only, decoded', () => {
     const { n, fire } = fakeNative(); const e = media3Engine(n);
     const a = e.create(); const b = e.create(); const got: unknown[] = []; const gotB: unknown[] = [];
+    e.open(a, 'u', { live: true, startAtMs: 0 }); e.open(b, 'u', { live: true, startAtMs: 0 });
     e.on(a, (x) => got.push(x)); e.on(b, (x) => gotB.push(x));
     fire(raw({ id: a, kind: 'time', posMs: 5000, durMs: -1 }));
     fire(raw({ id: a, kind: 'error', error: 'http', status: 403 }));
@@ -28,25 +29,38 @@ describe('Media3 engine', () => {
   });
   it('an unknown kind, state or error, or bad JSON, is dropped or made safe (never throws into the emitter)', () => {
     const { n, fire } = fakeNative(); const e = media3Engine(n); const a = e.create(); const got: unknown[] = [];
-    e.on(a, (x) => got.push(x));
+    e.open(a, 'u', { live: true, startAtMs: 0 }); e.on(a, (x) => got.push(x));
     fire(raw({ id: a, kind: 'nonsense' })); fire(raw({ id: a, kind: 'tracks', tracks: '{bad' }));
     fire(raw({ id: a, kind: 'state', state: 'weird' })); fire(raw({ id: a, kind: 'error', error: 'weird', status: 0 }));
     expect(got).toEqual([{ kind: 'error', error: 'other', status: 0 }]);
   });
   it('one subscriber throwing does not stop the others', () => {
     const { n, fire } = fakeNative(); const e = media3Engine(n); const a = e.create(); const got: unknown[] = [];
-    e.on(a, () => { throw new Error('x'); }); e.on(a, (x) => got.push(x));
+    e.open(a, 'u', { live: true, startAtMs: 0 }); e.on(a, () => { throw new Error('x'); }); e.on(a, (x) => got.push(x));
     expect(() => fire(raw({ id: a, kind: 'state', state: 'paused' }))).not.toThrow();
     expect(got).toEqual([{ kind: 'state', state: 'paused' }]);
   });
   it('open passes the URL through', () => {
     const { n } = fakeNative(); const e = media3Engine(n); const a = e.create();
     e.open(a, 'http://h/u/p/1.ts', { live: true, startAtMs: 0 });
-    expect(n.playerOpen).toHaveBeenCalledWith(a, 'http://h/u/p/1.ts', true, 0);
+    expect(n.playerOpen).toHaveBeenCalledWith(a, 'http://h/u/p/1.ts', true, 0, 1);
+  });
+  it("events of an earlier open, or of a stopped one, are dropped (review: native events can't say which open they belong to)", () => {
+    const { n, fire } = fakeNative(); const e = media3Engine(n); const a = e.create(); const got: unknown[] = [];
+    e.on(a, (x) => got.push(x));
+    e.open(a, 'u1', { live: true, startAtMs: 0 }); e.open(a, 'u2', { live: true, startAtMs: 0 });
+    expect(n.playerOpen.mock.calls.map((c) => (c as unknown[])[4])).toEqual([1, 2]);
+    fire(raw({ id: a, seq: 1, kind: 'state', state: 'playing' })); fire(raw({ id: a, seq: 1, kind: 'firstFrame', atMs: 300 }));
+    fire(raw({ id: a, seq: 1, kind: 'time', posMs: 900_000, durMs: -1 }));
+    expect(got).toEqual([]);
+    fire(raw({ id: a, seq: 2, kind: 'firstFrame', atMs: 500 }));
+    expect(got).toEqual([{ kind: 'firstFrame', afterMs: 500 }]);
+    e.stop(a); fire(raw({ id: a, seq: 2, kind: 'time', posMs: 0, durMs: 100 }));
+    expect(got).toHaveLength(1);
   });
   it('release unsubscribes the player and releases it natively', () => {
     const { n, fire } = fakeNative(); const e = media3Engine(n); const a = e.create(); const got: unknown[] = [];
-    e.on(a, (x) => got.push(x)); e.release(a); fire(raw({ id: a, kind: 'state', state: 'playing' }));
+    e.open(a, 'u', { live: true, startAtMs: 0 }); e.on(a, (x) => got.push(x)); e.release(a); fire(raw({ id: a, kind: 'state', state: 'playing' }));
     expect(got).toEqual([]); expect(n.playerRelease).toHaveBeenCalledWith(a);
   });
 });

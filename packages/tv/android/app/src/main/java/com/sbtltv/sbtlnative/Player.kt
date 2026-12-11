@@ -29,6 +29,7 @@ class Player(private val id: Int, private val emit: (Map<String, Any?>) -> Unit)
   private var exo: ExoPlayer? = null
   private var builtLive: Boolean? = null
   private var openedAt = 0L
+  private var seq = 0   // the current open's number (JS drops events of earlier opens)
   var view: SbtlPlayerView? = null; private set
   var cues: (CueGroup) -> Unit = {}
 
@@ -53,8 +54,11 @@ class Player(private val id: Int, private val emit: (Map<String, Any?>) -> Unit)
       }
   }
 
-  override fun open(url: String, live: Boolean, startAtMs: Long) {
+  override fun open(url: String, live: Boolean, startAtMs: Long, seq: Int) {
+    // An open queued before the UI runtime went away (a reload) has no context to build with: nothing to play for
+    if (app == null && (exo == null || builtLive != live)) return
     stop()
+    this.seq = seq
     // Live and VOD buffer differently: a switch between them builds a new ExoPlayer
     if (builtLive != live) { exo?.release(); exo = null }
     val p = exo ?: build(live).also { exo = it; builtLive = live }
@@ -111,7 +115,7 @@ class Player(private val id: Int, private val emit: (Map<String, Any?>) -> Unit)
     return out.toString()
   }
   private fun send(kind: String, extra: Map<String, Any?>) {
-    emit(mapOf("id" to id.toDouble(), "kind" to kind, "state" to "", "posMs" to -1.0, "durMs" to -1.0, "error" to "", "status" to 0.0,
+    emit(mapOf("id" to id.toDouble(), "seq" to seq.toDouble(), "kind" to kind, "state" to "", "posMs" to -1.0, "durMs" to -1.0, "error" to "", "status" to 0.0,
       "tracks" to "", "stats" to "", "atMs" to -1.0) + extra)
   }
 }

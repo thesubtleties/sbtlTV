@@ -11,20 +11,27 @@ import androidx.media3.ui.SubtitleView
 class SbtlPlayerView(ctx: Context) : FrameLayout(ctx) {
   val surface = SurfaceView(ctx)
   private val captions = SubtitleView(ctx)
-  private var playerId = 0
+  private var wanted = 0     // the playerId prop: kept while the view is off-window (re-shown when it comes back)
+  private var shown = 0      // the player attached right now
   init {
     addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     addView(captions, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
 
-  fun setPlayerId(id: Int) {
-    if (id == playerId) return
-    detach(); playerId = id
+  fun setPlayerId(id: Int) { wanted = id; show(id) }
+  private fun show(id: Int) {
+    if (id == shown) return
+    detach(); shown = id
     Players.get(id)?.let { p -> p.attach(this); p.cues = { c -> captions.setCues(c.cues) } }
   }
+  /** Lets go of the player shown (it keeps playing; another view may take it). The wanted id stays. */
   fun detach() {
-    Players.get(playerId)?.let { p -> if (p.view === this) { p.detach(this); p.cues = {} } }
-    captions.setCues(emptyList()); playerId = 0
+    Players.get(shown)?.let { p -> if (p.view === this) { p.detach(this); p.cues = {} } }
+    captions.setCues(emptyList()); shown = 0
   }
+  /** The view is gone for good. */
+  fun drop() { detach(); wanted = 0 }
+  // Android may take a view off the window and put it back (a move to another parent): the picture comes back with it
+  override fun onAttachedToWindow() { super.onAttachedToWindow(); show(wanted) }
   override fun onDetachedFromWindow() { detach(); super.onDetachedFromWindow() }
 }

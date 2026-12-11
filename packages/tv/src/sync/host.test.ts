@@ -32,6 +32,21 @@ function rig(opts: { joinFails?: Error } = {}) {
 const replies = (out: FromSyncHost[]) => out.filter((m) => m.t === 'reply');
 
 describe('Sync host (in its worker)', () => {
+  it('a change whose record is not newer but brings a new local part tells the readers (review 7)', async () => {
+    const r = rig();
+    await r.send({ t: 'change', record: pm(10, 42, false, 603), push: false });
+    await new Promise((res) => setTimeout(res, 0)); r.out.length = 0;
+    await r.send({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77' }, push: false });
+    await new Promise((res) => setTimeout(res, 0));
+    expect(r.out).toContainEqual({ t: 'listsChanged' });
+  });
+  it('the record and its local part are one write: if the local part fails, the record is not kept either (review 7)', async () => {
+    const real = open(); const out: FromSyncHost[] = [];
+    const lists = { ...real, setLocal: () => { throw new Error('disk'); } };
+    const host = createSyncHost({ lists, post: (m) => out.push(m), open: async () => { throw new Error('no sync'); } });
+    host.handle({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77' }, push: false }); await host.idle();
+    expect(real.entries('pm')).toEqual([]);
+  });
   it("the player's progress: its local part is kept; push false writes the lists without telling Sync", async () => {
     const r = rig();
     await r.send({ t: 'start', base: 'b' });

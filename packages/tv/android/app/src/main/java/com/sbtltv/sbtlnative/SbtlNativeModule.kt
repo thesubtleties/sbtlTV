@@ -46,7 +46,7 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   private fun ownPlayback() { if (Player.app !== ctx) { Player.app = ctx; Players.sink = { e -> emitOnPlayerEvent(Arguments.makeNativeMap(e)) } } }
   override fun playerCreate(): Double { ownPlayback(); return Players.create().toDouble() }
   override fun playerRelease(id: Double): Boolean { Players.release(id.toInt()); return true }
-  override fun playerOpen(id: Double, url: String, live: Boolean, startAtMs: Double): Boolean = Players.call(id.toInt()) { it.open(url, live, startAtMs.toLong()) }
+  override fun playerOpen(id: Double, url: String, live: Boolean, startAtMs: Double, seq: Double): Boolean = Players.call(id.toInt()) { it.open(url, live, startAtMs.toLong(), seq.toInt()) }
   override fun playerPlay(id: Double) = Players.call(id.toInt()) { it.play() }
   override fun playerPause(id: Double) = Players.call(id.toInt()) { it.pause() }
   override fun playerSeek(id: Double, ms: Double) = Players.call(id.toInt()) { it.seek(ms.toLong()) }

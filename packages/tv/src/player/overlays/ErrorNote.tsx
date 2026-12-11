@@ -22,6 +22,10 @@ export function ErrorNote({ error }: { error: SessionError }) {
     </View>
   );
 }
+/** The stream was stopped (Home): OK plays it again. */
+export function StoppedNote() {
+  return <View style={s.card}><Text style={s.t}>OK to play</Text></View>;
+}
 const s = StyleSheet.create({
   card: { position: 'absolute', alignSelf: 'center', top: '40%', padding: 24, borderRadius: T.radius, backgroundColor: T.glass },
   t: { color: T.text, fontSize: 22 }, hint: { color: T.dim, fontSize: 18, marginTop: 8 },
