@@ -132,6 +132,12 @@ describe('starting and failing', () => {
     engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'state', state: 'playing' });
     expect(logs.filter((l) => l.includes('first frame') || l.includes('state'))).toEqual(['player: state buffering', 'player: first frame 812 ms', 'player: state playing']);
   });
+  it('logs each track list with its format and whether it is on or unsupported (stick: caption diagnosis)', () => {
+    const { s, engine, logs, id } = rig(); s.play(live(1), [live(1)]);
+    engine.emit(id, { kind: 'tracks', tracks: [{ type: 'audio', index: 0, lang: 'en', label: '', selected: true, mime: 'audio/ac3', supported: true },
+      { type: 'text', index: 0, lang: '', label: '', selected: false, mime: 'application/cea-608', supported: false }] });
+    expect(logs.at(-1)).toBe('player: tracks audio:en:audio/ac3:on text:-:application/cea-608:unsupported');
+  });
   it('logs never carry the URL', () => {
     const { s, engine, logs, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'error', error: 'http', status: 404 }); s.retry(); s.stop();
     expect(logs.length).toBeGreaterThan(0); expect(logs.join('\n')).not.toContain('http://');

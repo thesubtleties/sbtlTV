@@ -8,7 +8,7 @@ export function Readout({ view }: { view: SessionView }) {
   const line = [
     st ? `${st.w}x${st.h} ${st.codec}` : '-', st ? `dropped ${st.dropped}` : '', st ? `buf ${(st.bufferMs / 1000).toFixed(1)} s` : '',
     view.firstFrameMs !== null ? `first ${view.firstFrameMs} ms` : '',
-    `CC ${view.tracks.find((t) => t.type === 'text' && t.selected)?.lang || (view.tracks.some((t) => t.type === 'text') ? 'off' : '-')}`, it ? `#${it.streamId.slice(-8)}` : '', view.state,
+    `CC ${(() => { const t = view.tracks.find((x) => x.type === 'text' && x.selected); return t ? (t.lang || 'on') : view.tracks.some((x) => x.type === 'text') ? 'off' : '-'; })()}`, it ? `#${it.streamId.slice(-8)}` : '', view.state,
   ].filter(Boolean).join('  ');
   return <Text style={s.t}>{line}</Text>;
 }

@@ -105,7 +105,8 @@ class Player(private val id: Int, private val emit: (Map<String, Any?>) -> Unit)
     for (type in listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT)) t.groups.filter { it.type == type }.forEachIndexed { i, g ->
       val f = g.getTrackFormat(0)
       out.put(JSONObject().put("type", if (type == C.TRACK_TYPE_AUDIO) "audio" else "text").put("index", i)
-        .put("lang", f.language ?: "").put("label", f.label ?: "").put("selected", g.isSelected))
+        .put("lang", f.language ?: "").put("label", f.label ?: "").put("selected", g.isSelected)
+        .put("mime", f.sampleMimeType ?: "").put("supported", g.isSupported))
     }
     return out.toString()
   }

@@ -109,7 +109,9 @@ export function createSession(d: SessionDeps): Session {
         if (resumeSettled(v.posS, target)) target = null;
         if (v.state === 'playing' && d.now() - lastSave >= TICK_MS) save(false);
         return;
-      case 'tracks': set({ tracks: e.tracks }); return;
+      case 'tracks':
+        d.log(`player: tracks ${e.tracks.map((t) => `${t.type}:${t.lang || '-'}:${t.mime ?? ''}${t.selected ? ':on' : ''}${t.supported === false ? ':unsupported' : ''}`).join(' ')}`);
+        set({ tracks: e.tracks }); return;
       case 'stats': set({ stats: e.stats }); return;
     }
   });
