@@ -1,7 +1,7 @@
 // Messages between the UI and Sync's worker (spec 2026-12-06 section 8; owner 2026-12-10: Sync in its own worker).
 // Requests that answer carry a tag; the worker replies in order.
 import type { TmdbMove } from '@sbtltv/core';
-import type { ListRecord, LocalPart } from '../lists/types';
+import type { ListRecord, LocalPart, LocalProgress } from '../lists/types';
 import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import type { TvSettingValues } from '../settings/types';
 
@@ -21,6 +21,8 @@ export type ToSyncHost =
   | { t: 'pull'; tag: number }
   // local: what only this TV knows (the player's stream ids); push false: kept in the lists only (the player's 15 s ticks)
   | { t: 'change'; record: ListRecord; local?: LocalPart; push?: boolean }
+  // A title without a TMDB match: progress kept on this TV only, never synced (owner 2026-12-11)
+  | { t: 'localProgress'; key: string; value: LocalProgress }
   | { t: 'join'; tag: number; join: JoinPayload }
   | { t: 'joinPayload'; tag: number }
   | { t: 'giverSent' }

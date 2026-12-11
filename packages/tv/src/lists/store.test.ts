@@ -8,6 +8,23 @@ import { nodePlatform } from '@sbtltv/data/node';
 
 const D = 86_400_000;
 
+describe('local-only progress (titles without a TMDB match, never synced: owner 2026-12-11, spec 2026-12-06 s8)', () => {
+  it('keeps the newest per key and stays out of Sync and the counts', () => {
+    const s = open();
+    s.saveLocalProgress('lm:src1:77', { pos: 40, dur: 100, done: false, at: 10, name: 'M' });
+    s.saveLocalProgress('lm:src1:77', { pos: 20, dur: 100, done: false, at: 5, name: 'M' });   // older: ignored
+    expect(s.localProgress('lm:src1:77')).toEqual({ pos: 40, dur: 100, done: false, at: 10, name: 'M' });
+    expect(s.localProgress('lm:src1:78')).toBeNull();
+    expect(s.records()).toEqual([]); expect(s.liveRecords()).toEqual([]); expect(s.counts()).toEqual({ wl: 0, pm: 0, pe: 0, fav: 0 });
+  });
+  it('a damaged row reads as nothing', () => {
+    const db = nodePlatform().openDb(':memory:', { readOnly: false, busyTimeoutMs: 1000 }); const s = openListsStore(db);
+    s.saveLocalProgress('lm:a:1', { pos: 1, dur: 2, done: false, at: 1, name: 'x' });
+    db.prepare("update local_progress set value = '{bad'").run();
+    expect(s.localProgress('lm:a:1')).toBeNull();
+  });
+});
+
 describe('lists store', () => {
   it('stores a newer record and keeps it against an older one; an older one is still confirmed', () => {
     const s = open();

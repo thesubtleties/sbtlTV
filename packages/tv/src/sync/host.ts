@@ -68,12 +68,16 @@ export function createSyncHost(d: SyncHostDeps): { handle(m: ToSyncHost): void; 
       // the next start's snapshot, carries it. The local part (the player's stream ids) is kept with the entry.
       case 'change': return async () => {
         const s = m.push === false ? null : await ready();
-        // One write: a progress entry never lands without the stream ids TMDB moves carry it by (review 7)
-        lists.atomically(() => {
-          if (s) s.change(m.record); else lists.local(m.record);
+        // One write: a progress entry never lands without the stream ids TMDB moves carry it by (review 7); Sync hears
+        // of it only once that write is in, so other computers are never ahead of this TV's own lists (review F6)
+        const wrote = lists.atomically(() => {
+          const w = lists.local(m.record);
           if (m.local) { lists.setLocal(recordKey(m.record), m.local); changed(); }
+          return w;
         });
+        if (wrote && s) s.engine.record([m.record]);
       };
+      case 'localProgress': return async () => { if (lists.saveLocalProgress(m.key, m.value)) changed(); };
       case 'join': return reply(m.tag, (s) => s.activateJoin(m.join));
       case 'joinPayload': return reply(m.tag, (s) => s.joinPayload());
       case 'giverSent': return async () => { (await ready())?.engine.giverSent(); };

@@ -3,7 +3,7 @@
 // settings. In the background Sync stops, then the worker ends; something given to it there (a last change) is still
 // written and sent, then it ends again. A worker that ends, for any reason, fails what was waiting on it.
 import type { TmdbMove } from '@sbtltv/core';
-import type { ListRecord, LocalPart } from '../lists/types';
+import type { ListRecord, LocalPart, LocalProgress } from '../lists/types';
 import type { JoinPayload, SyncView } from '@sbtltv/mailbox/client/sync-engine';
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
 import type { TvSettingValues } from '../settings/types';
@@ -22,6 +22,8 @@ export interface TvSyncClient {
   view(): SyncView | null;
   /** local: what only this TV knows (kept, never synced); push false: into the lists only, Sync isn't told yet. */
   change(r: ListRecord, opts?: { local?: LocalPart; push?: boolean }): void;
+  /** Progress of a title without a TMDB match: kept on this TV only, never synced. */
+  localProgress(key: string, value: LocalProgress): void;
   nudge(): void;
   pull(): Promise<void>;
   activateJoin(j: JoinPayload): Promise<void>;
@@ -111,6 +113,7 @@ export function createSyncClient(d: SyncClientDeps): TvSyncClient {
 
   return {
     view: () => last,
+    localProgress: (key, value) => send({ t: 'localProgress', key, value }),
     change: (record, opts) => send({ t: 'change', record, ...(opts?.local && { local: opts.local }), ...(opts?.push === false && { push: false }) }),
     nudge: () => { if (front) send({ t: 'nudge' }); },
     pull: () => ask<void>({ t: 'pull' }),
