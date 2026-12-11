@@ -27,6 +27,8 @@ export interface SessionView { state: PlayState | 'opening'; item: ShownItem | n
   stopped: boolean }
 export interface SessionDeps {
   engine: PlayerEngine; gate: ConnectionGate; sink: ProgressSink; now(): number;
+  /** The 'Allow LAN sources' setting, read at each open (owner 2026-12-11). */
+  allowLan(): boolean;
   setTimeout(f: () => void, ms: number): unknown; clearTimeout(h: unknown): void;
   onView(v: SessionView): void; log(line: string): void;
 }
@@ -95,7 +97,7 @@ export function createSession(d: SessionDeps): Session {
     if (!d.gate.take(p.sourceId, id)) { set({ item: shown(p), state: 'error', error: { kind: 'refused', status: 0 } }); d.log(`player: refused, account stream limit (${tag(p)})`); return; }
     target = startS > 0 ? startS : null;
     set({ item: shown(p), state: 'opening', posS: startS, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null, stopped: false });
-    d.engine.open(id, p.url, { live: p.kind === 'live', startAtMs: Math.round(startS * 1000) });
+    d.engine.open(id, p.url, { live: p.kind === 'live', startAtMs: Math.round(startS * 1000), allowLan: d.allowLan() });
     d.log(`player: open ${tag(p)}`);
     startTimer = d.setTimeout(() => { startTimer = null; if (v.firstFrameMs === null && !v.error) fail('start', 0); }, START_TIMEOUT_MS);
   };

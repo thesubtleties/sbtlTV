@@ -12,7 +12,7 @@ class PlayerHttpTest {
     MockWebServer().use { s ->
       s.enqueue(MockResponse().setResponseCode(302).setHeader("Location", s.url("/b").toString()))
       s.enqueue(MockResponse().setBody("ok"))
-      PlayerHttp.client.newCall(Request.Builder().url(s.url("/a")).build()).execute().use { assertEquals("ok", it.body!!.string()) }
+      PlayerHttp.client(true).newCall(Request.Builder().url(s.url("/a")).build()).execute().use { assertEquals("ok", it.body!!.string()) }
       s.takeRequest()
       val second = s.takeRequest()
       assertEquals("/b", second.path)

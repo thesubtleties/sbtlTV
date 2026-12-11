@@ -42,7 +42,7 @@ export function media3Engine(n: Native): PlayerEngine {
   return {
     create: () => { const id = n.playerCreate(); subs.set(id, new Set()); return id; },
     release: (id) => { subs.delete(id); seqs.delete(id); n.playerRelease(id); },
-    open: (id, url, o) => { n.playerOpen(id, url, o.live, o.startAtMs, next(id)); },
+    open: (id, url, o) => { n.playerOpen(id, url, o.live, o.startAtMs, next(id), o.allowLan); },
     play: (id) => n.playerPlay(id), pause: (id) => n.playerPause(id), seek: (id, ms) => n.playerSeek(id, ms), stop: (id) => { next(id); n.playerStop(id); },
     selectTrack: (id, t, i) => n.playerSelectTrack(id, t, i),
     on: (id, fn) => { const s = subs.get(id); if (!s) return () => {}; s.add(fn); return () => { s.delete(fn); }; },

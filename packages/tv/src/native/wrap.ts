@@ -29,7 +29,7 @@ export interface SbtlNative {
   openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   onTrimMemory(fn: (level: number) => void): () => void;
   playerCreate(): number; playerRelease(id: number): void;
-  playerOpen(id: number, url: string, live: boolean, startAtMs: number, seq: number): boolean;
+  playerOpen(id: number, url: string, live: boolean, startAtMs: number, seq: number, allowLan: boolean): boolean;
   playerPlay(id: number): void; playerPause(id: number): void; playerSeek(id: number, ms: number): void;
   playerStop(id: number): void; playerSelectTrack(id: number, type: 'audio' | 'text', index: number): void;
   onPlayerEvent(fn: (e: RawPlayerEvent) => void): () => void;
@@ -72,7 +72,7 @@ export function wrapNative(n: Spec): SbtlNative {
     relayRequest: (m, u, h, b, x, o) => n.relayRequest(m, u, h, b, x, o),
     writeAtomic: (p, t) => n.writeAtomic(p, t), openDrop: (s, k, a, m) => n.openDrop(s, k, a, m),
     playerCreate: () => n.playerCreate(), playerRelease: (id) => { n.playerRelease(id); },
-    playerOpen: (id, u, live, at, seq) => n.playerOpen(id, u, live, at, seq),
+    playerOpen: (id, u, live, at, seq, lan) => n.playerOpen(id, u, live, at, seq, lan),
     playerPlay: (id) => { n.playerPlay(id); }, playerPause: (id) => { n.playerPause(id); }, playerSeek: (id, ms) => { n.playerSeek(id, ms); },
     playerStop: (id) => { n.playerStop(id); }, playerSelectTrack: (id, t, i) => { n.playerSelectTrack(id, t, i); },
     onPlayerEvent: (fn) => { const sub = n.onPlayerEvent(fn); return () => sub.remove(); },

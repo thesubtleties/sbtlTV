@@ -43,10 +43,15 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   init { ctx.applicationContext.registerComponentCallbacks(trimCallbacks) }
 
   // Playback (spec 2026-12-10). Only the UI runtime creates players; its instance becomes their event sink then.
-  private fun ownPlayback() { if (Player.app !== ctx) { Player.app = ctx; Players.sink = { e -> emitOnPlayerEvent(Arguments.makeNativeMap(e)) } } }
+  private fun ownPlayback() {
+    if (Player.app === ctx) return
+    Player.app = ctx; Players.sink = { e -> emitOnPlayerEvent(Arguments.makeNativeMap(e)) }
+    // Media3 logs playback errors with their cause (the provider's host, an HLS playlist line): off in release (review F12)
+    androidx.media3.common.util.Log.setLogLevel(if (com.sbtltv.tv.BuildConfig.DEBUG) androidx.media3.common.util.Log.LOG_LEVEL_ALL else androidx.media3.common.util.Log.LOG_LEVEL_OFF)
+  }
   override fun playerCreate(): Double { ownPlayback(); return Players.create().toDouble() }
   override fun playerRelease(id: Double): Boolean { Players.release(id.toInt()); return true }
-  override fun playerOpen(id: Double, url: String, live: Boolean, startAtMs: Double, seq: Double): Boolean = Players.call(id.toInt()) { it.open(url, live, startAtMs.toLong(), seq.toInt()) }
+  override fun playerOpen(id: Double, url: String, live: Boolean, startAtMs: Double, seq: Double, allowLan: Boolean): Boolean = Players.call(id.toInt()) { it.open(url, live, startAtMs.toLong(), seq.toInt(), allowLan) }
   override fun playerPlay(id: Double) = Players.call(id.toInt()) { it.play() }
   override fun playerPause(id: Double) = Players.call(id.toInt()) { it.pause() }
   override fun playerSeek(id: Double, ms: Double) = Players.call(id.toInt()) { it.seek(ms.toLong()) }

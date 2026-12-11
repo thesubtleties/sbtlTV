@@ -4,7 +4,7 @@ import { createConnectionGate } from './connections';
 import { createSession, START_TIMEOUT_MS, type Playable, type ProgressSink } from './session';
 import type { ListRecord, LocalPart, LocalProgress } from '../lists/types';
 
-function rig(saved: Record<string, { pos: number; done: boolean }> = {}, limit: number | null = null, savedThrows = false) {
+function rig(saved: Record<string, { pos: number; done: boolean }> = {}, limit: number | null = null, savedThrows = false, allowLan = false) {
   const engine = fakeEngine(); let t = 1_000_000;
   const timers: { at: number; f: () => void; h: number }[] = []; let h = 0;
   const saves: { r: ListRecord; local: LocalPart; push: boolean }[] = []; const logs: string[] = [];
@@ -15,7 +15,7 @@ function rig(saved: Record<string, { pos: number; done: boolean }> = {}, limit: 
     saveLocal: (key, value) => { localSaves.push({ key, value }); },
   };
   const gate = createConnectionGate(() => limit);
-  const s = createSession({ engine, gate, sink, now: () => t,
+  const s = createSession({ engine, gate, sink, allowLan: () => allowLan, now: () => t,
     setTimeout: (f, ms) => { timers.push({ at: t + ms, f, h: ++h }); return h; },
     clearTimeout: (x) => { const i = timers.findIndex((y) => y.h === x); if (i >= 0) timers.splice(i, 1); },
     onView: () => {}, log: (l) => { logs.push(l); } });
@@ -173,7 +173,7 @@ describe('review fixes', () => {
   });
   it('a save that throws never keeps the stream playing (review 3)', () => {
     const e2 = fakeEngine(); const s2 = createSession({ engine: e2, gate: createConnectionGate(() => null), now: () => 1_000_000,
-      sink: { saved: () => null, save: () => { throw new Error('worker gone'); }, saveLocal: () => {} },
+      sink: { saved: () => null, save: () => { throw new Error('worker gone'); }, saveLocal: () => {} }, allowLan: () => false,
       setTimeout: () => 0, clearTimeout: () => {}, onView: () => {}, log: () => {} });
     const pid = s2.playerId; s2.play(movie()); e2.emit(pid, { kind: 'state', state: 'playing' }); e2.emit(pid, { kind: 'time', posMs: 30_000, durMs: 100_000 });
     expect(() => s2.pause()).not.toThrow(); expect(e2.calls).toContain(`pause ${pid}`);
@@ -191,6 +191,10 @@ describe('review fixes', () => {
 });
 
 describe('review fixes (multi-lens)', () => {
+  it("every open carries the 'Allow LAN sources' setting as it is now (owner O2)", () => {
+    const off = rig(); off.s.play(movie()); expect(off.engine.calls).toContain(`open ${off.id} live=false at=0`);
+    const on = rig({}, null, false, true); on.s.play(live(1), [live(1)]); expect(on.engine.calls).toContain(`open ${on.id} live=true at=0 lan`);
+  });
   it('resumes only past 10 s, as desktop (F7)', () => {
     const a = rig({ 'pm:603': { pos: 9, done: false } }); a.s.play(movie()); expect(a.engine.calls).toContain(`open ${a.id} live=false at=0`);
     const b = rig({ 'pm:603': { pos: 10, done: false } }); b.s.play(movie()); expect(b.engine.calls).toContain(`open ${b.id} live=false at=10000`);

@@ -4,7 +4,8 @@ import type { PlayerEvent } from './types';
 export interface PlayerEngine {
   create(): number;
   release(id: number): void;
-  open(id: number, url: string, opts: { live: boolean; startAtMs: number }): void;
+  /** allowLan: the 'Allow LAN sources' setting (off: the stream may not reach this machine or the home network). */
+  open(id: number, url: string, opts: { live: boolean; startAtMs: number; allowLan: boolean }): void;
   play(id: number): void;
   pause(id: number): void;
   seek(id: number, ms: number): void;

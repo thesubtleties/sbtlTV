@@ -63,7 +63,8 @@ export interface Spec extends TurboModule {
   playerCreate(): number;
   playerRelease(id: number): boolean;
   // seq: this open's number; every event carries the number of the open it belongs to (stale events are dropped in JS)
-  playerOpen(id: number, url: string, live: boolean, startAtMs: number, seq: number): boolean;
+  // allowLan: the 'Allow LAN sources' setting; off = no hop may reach this machine or the home network
+  playerOpen(id: number, url: string, live: boolean, startAtMs: number, seq: number, allowLan: boolean): boolean;
   playerPlay(id: number): boolean;
   playerPause(id: number): boolean;
   playerSeek(id: number, ms: number): boolean;

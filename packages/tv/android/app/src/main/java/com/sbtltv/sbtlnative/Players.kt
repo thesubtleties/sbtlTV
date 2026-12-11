@@ -5,7 +5,7 @@ import android.os.Looper
 
 interface PlayerHandle {
   /** seq: this open's number, carried by every event that follows it. */
-  fun open(url: String, live: Boolean, startAtMs: Long, seq: Int)
+  fun open(url: String, live: Boolean, startAtMs: Long, seq: Int, allowLan: Boolean)
   fun play()
   fun pause()
   fun seek(ms: Long)

@@ -14,6 +14,8 @@ import { PlayList } from './PlayList';
 import { debugSync, debugSyncBase } from './debug-sync';
 import { PlayerScreen } from '../player/PlayerScreen';
 import { syncProgressSink } from '../player/progress-sink';
+import { getSettingsStore } from '../settings/rn-store';
+import { dataSettingsFrom } from '../settings/data-settings';
 import { episodeName, movieName } from '../player/names';
 import type { Playable, ProgressSink } from '../player/session';
 import { getListsReader } from '../lists/rn-lists';
@@ -35,7 +37,7 @@ export function DebugScreen() {
   const [syncing, setSyncing] = useState(false);
   // The test player (spec 2026-12-10): a pick list (Live, Episodes) and the player over it
   const [picking, setPicking] = useState<{ title: string; items: Playable[] } | null>(null);
-  const [player, setPlayer] = useState<{ item: Playable; list: Playable[]; sink: ProgressSink } | null>(null);
+  const [player, setPlayer] = useState<{ item: Playable; list: Playable[]; sink: ProgressSink; allowLan: () => boolean } | null>(null);
   // Paused while the library, a pick list or the player shows: this screen's re-render every frame would load the library's measured frames.
   useEffect(() => { if (library || player || picking) return; const tick = () => { setFrame((f) => (f + 1) % 1000); raf.current = requestAnimationFrame(tick); }; raf.current = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf.current); }, [library, player, picking]);
   const selfTest = async () => {
@@ -105,7 +107,8 @@ export function DebugScreen() {
   // relay the lists are still written); saved progress is read from the lists reader.
   const play = async (item: Playable, list: Playable[]) => {
     const sync = await debugSync(debugSyncBase() ?? LOCAL_RELAY, client());
-    setPlayer({ item, list, sink: syncProgressSink(sync, getListsReader()) });
+    const store = await getSettingsStore();
+    setPlayer({ item, list, sink: syncProgressSink(sync, getListsReader()), allowLan: () => dataSettingsFrom(store.settings()).allowLanSources });
   };
   const playMovie = async (id: string) => {
     try {
@@ -153,7 +156,7 @@ export function DebugScreen() {
       <Text style={{ color: '#fff', fontSize: 20 }}>{label}</Text>
     </Pressable>
   );
-  if (player) return <PlayerScreen item={player.item} list={player.list} sink={player.sink} query={(b) => client().query(b)} onExit={() => setPlayer(null)} />;
+  if (player) return <PlayerScreen item={player.item} list={player.list} sink={player.sink} allowLan={player.allowLan} query={(b) => client().query(b)} onExit={() => setPlayer(null)} />;
   if (picking) return <PlayList title={picking.title} items={picking.items} onExit={() => setPicking(null)} onPick={(p) => void play(p, picking.items)} />;
   if (receiving) return <ReceivePanel onExit={() => setReceiving(false)} />;
   if (syncing) return <SyncPanel client={client()} onExit={() => setSyncing(false)} />;

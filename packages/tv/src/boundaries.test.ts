@@ -32,11 +32,17 @@ describe('source boundaries', () => {
   it("the native relay request only in the relay client's fetch (Sync's worker; it checks the relay's origin)", () => {
     expect(where(/\.relayRequest\(/)).toEqual(['native/wrap.ts', 'worker/tvsync-relay-fetch.ts']);
   });
-  it('stream URLs reach native one way: only the Media3 engine calls playerOpen (and its wrapper)', () => {
-    expect(where(/\.playerOpen\(/)).toEqual(['native/wrap.ts', 'player/media3-engine.ts']);
+  it('stream URLs reach native one way: only the Media3 engine names playerOpen (and its wrapper), in any form', () => {
+    // any mention, so destructuring (const { playerOpen } = native) or native['playerOpen'] is caught too
+    expect(where(/\bplayerOpen\b/)).toEqual(['native/wrap.ts', 'player/media3-engine.ts']);
   });
-  it('player code never logs a URL', () => {
-    expect(sources.filter((f) => f.path.startsWith('player/') && /log\([^)]*\burl\b/i.test(f.text)).map((f) => f.path)).toEqual([]);
+  it('no log line in the player or the debug screens names a URL (stream URLs carry the provider login)', () => {
+    const logging = /\b(log|console\.(log|warn|error|info|debug))\s*\(/;
+    const urlish = /\burl\b|direct_url|\.url\b/i;
+    const bad = sources.filter((f) => f.path.startsWith('player/') || f.path.startsWith('debug/'))
+      .flatMap((f) => f.text.split('\n').map((line, i) => ({ f: f.path, i: i + 1, line })))
+      .filter((x) => logging.test(x.line) && urlish.test(x.line)).map((x) => `${x.f}:${x.i}`);
+    expect(bad).toEqual([]);
   });
   it("Sync's worker loads its globals second, before any relay code (pairing.ts builds Buffers at load)", () => {
     const imports = [...readFileSync(join(root, 'worker/tvsync-worker.ts'), 'utf8').matchAll(/^import\s+(?:[^'"]*from\s+)?['"]([^'"]+)['"]/gm)].map((m) => m[1]);

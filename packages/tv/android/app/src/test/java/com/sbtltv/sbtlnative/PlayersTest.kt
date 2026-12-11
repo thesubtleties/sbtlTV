@@ -10,7 +10,7 @@ import org.junit.Test
 class PlayersTest {
   private class Fake : PlayerHandle {
     val calls = mutableListOf<String>()
-    override fun open(url: String, live: Boolean, startAtMs: Long, seq: Int) { calls += "open $live $startAtMs $seq" }
+    override fun open(url: String, live: Boolean, startAtMs: Long, seq: Int, allowLan: Boolean) { calls += "open $live $startAtMs $seq" }
     override fun play() { calls += "play" }
     override fun pause() { calls += "pause" }
     override fun seek(ms: Long) { calls += "seek $ms" }

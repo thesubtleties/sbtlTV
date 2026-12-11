@@ -18,7 +18,7 @@ import { Readout } from './overlays/Readout';
 const HIDE_MS = 5000;
 type Query = <B extends DataRequestBody>(body: B) => Promise<ReplyForBody<B>>;
 
-export function PlayerScreen({ item, list, sink, query, onExit }: { item: Playable; list: Playable[]; sink: ProgressSink; query?: Query; onExit: () => void }) {
+export function PlayerScreen({ item, list, sink, allowLan, query, onExit }: { item: Playable; list: Playable[]; sink: ProgressSink; allowLan: () => boolean; query?: Query; onExit: () => void }) {
   const [view, setView] = useState<SessionView | null>(null);
   const [overlay, setOverlay] = useState<Overlay>('none');
   const [focus, setFocus] = useState(1);
@@ -34,13 +34,13 @@ export function PlayerScreen({ item, list, sink, query, onExit }: { item: Playab
   const [session, setSession] = useState<Session | null>(null);
   useEffect(() => {
     const created = createSession({
-      engine: getPlayerEngine(), gate: playerGate, sink, now: Date.now,
+      engine: getPlayerEngine(), gate: playerGate, sink, allowLan, now: Date.now,
       setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
       onView: setView, log: (l) => console.log(`PLAYER ${l}`),
     });
     setSession(created);
     return () => { created.close(); setSession(null); };
-  }, [sink]);
+  }, [sink, allowLan]);
   useEffect(() => { session?.play(item, list); }, [session, item, list]);
   // The screen stays on only while video is starting or playing: paused, stopped or failed, the TV may sleep (burn-in)
   const awake = view?.state === 'opening' || view?.state === 'buffering' || view?.state === 'playing';
