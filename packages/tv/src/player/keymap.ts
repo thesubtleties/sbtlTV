@@ -19,6 +19,8 @@ export function onKey(o: { kind: 'live' | 'vod'; overlay: Overlay; focus: number
   if (o.overlay === 'none') {
     if (o.kind === 'live' && o.key === 'up') return r('none', 'chUp');
     if (o.kind === 'live' && o.key === 'down') return r('none', 'chDown');
+    // Test screen only: live captions have no strip yet (live Left/Right become rewind later)
+    if (o.kind === 'live' && o.key === 'right') return r('none', 'captions');
     if (o.key === 'ok') return o.kind === 'live' ? r('channels') : r('controls', null, 1);
     return r('none');
   }

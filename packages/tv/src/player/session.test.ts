@@ -111,6 +111,17 @@ describe('starting and failing', () => {
     engine.emit(id, { kind: 'error', error: 'network', status: 0 });
     expect(s.view().error).toEqual({ kind: 'network', status: 0 });
   });
+  it("live: a stream the provider ends is a stop, not an end (stick: frozen picture after quick channel changes)", () => {
+    const { s, engine, id } = rig(); s.play(live(1), [live(1)]);
+    engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'firstFrame', afterMs: 900 });
+    engine.emit(id, { kind: 'state', state: 'ended' });
+    expect(engine.calls.filter((c) => c.startsWith('open')).length).toBe(2); expect(s.view().error).toBeNull();
+  });
+  it('a movie that ends just ends', () => {
+    const { s, engine, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'state', state: 'ended' });
+    expect(engine.calls.filter((c) => c.startsWith('open')).length).toBe(1); expect(s.view().state).toBe('ended');
+  });
   it('over the account limit the open is refused before reaching the provider', () => {
     const { s, engine } = rig({}, 0); s.play(movie());
     expect(s.view().error).toEqual({ kind: 'refused', status: 0 }); expect(engine.calls.some((c) => c.startsWith('open'))).toBe(false);

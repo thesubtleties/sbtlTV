@@ -7,7 +7,8 @@ export function Readout({ view }: { view: SessionView }) {
   const st = view.stats; const it = view.item;
   const line = [
     st ? `${st.w}x${st.h} ${st.codec}` : '-', st ? `dropped ${st.dropped}` : '', st ? `buf ${(st.bufferMs / 1000).toFixed(1)} s` : '',
-    view.firstFrameMs !== null ? `first ${view.firstFrameMs} ms` : '', it ? `#${it.streamId.slice(-8)}` : '', view.state,
+    view.firstFrameMs !== null ? `first ${view.firstFrameMs} ms` : '',
+    `CC ${view.tracks.find((t) => t.type === 'text' && t.selected)?.lang || (view.tracks.some((t) => t.type === 'text') ? 'off' : '-')}`, it ? `#${it.streamId.slice(-8)}` : '', view.state,
   ].filter(Boolean).join('  ');
   return <Text style={s.t}>{line}</Text>;
 }

@@ -17,6 +17,10 @@ describe('player keys (owner controls rounds)', () => {
     expect(k({ kind: 'live', overlay: 'channels', key: 'back' })).toMatchObject({ overlay: 'none', action: null });
     expect(k({ kind: 'live', key: 'back' }).action).toBe('exit');
   });
+  it('live (test screen only): Right with nothing open cycles captions; later Left/Right become rewind', () => {
+    expect(k({ kind: 'live', key: 'right' })).toEqual({ overlay: 'none', focus: 1, action: 'captions' });
+    expect(k({ key: 'right' }).action).toBeNull();
+  });
   it('VOD: Up/Down without an overlay do nothing (no channels)', () => {
     expect(k({ key: 'up' })).toEqual({ overlay: 'none', focus: 1, action: null });
   });

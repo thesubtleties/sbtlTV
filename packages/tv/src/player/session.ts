@@ -97,6 +97,8 @@ export function createSession(d: SessionDeps): Session {
       case 'state':
         if (e.state === 'buffering' || e.state === 'playing') awaitingStart = false;
         if (e.state !== v.state) d.log(`player: state ${e.state}`);
+        // Live has no end: the provider closing the stream is a stop (one quiet retry, then the message)
+        if (e.state === 'ended' && item.kind === 'live' && !stale()) { fail('network', 0); return; }
         set({ state: e.state }); return;
       case 'firstFrame':
         if (stale()) return;
