@@ -5,7 +5,7 @@ import type { FromSyncHost, ToSyncHost } from './host-protocol';
 import { createSyncHost, type SettingsLike } from './host';
 import type { TvSync } from './service';
 import type { ListsStore } from '../lists/types';
-import { open, wl } from '../lists/test-records';
+import { open, pm, wl } from '../lists/test-records';
 
 function rig(opts: { joinFails?: Error } = {}) {
   const out: FromSyncHost[] = [];
@@ -32,6 +32,17 @@ function rig(opts: { joinFails?: Error } = {}) {
 const replies = (out: FromSyncHost[]) => out.filter((m) => m.t === 'reply');
 
 describe('Sync host (in its worker)', () => {
+  it("the player's progress: its local part is kept; push false writes the lists without telling Sync", async () => {
+    const r = rig();
+    await r.send({ t: 'start', base: 'b' });
+    await r.send({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77', sourceId: 's1' }, push: false });
+    expect(r.lists().entries('pm')[0]).toMatchObject({ key: 'pm:603', record: { pos: 42 }, local: { streamId: '77', sourceId: 's1' } });
+    expect(r.calls).toEqual([]);
+    await r.send({ t: 'change', record: pm(11, 50, false, 603), local: { streamId: '77', sourceId: 's1' } });
+    expect(r.calls).toEqual(['change']);
+    expect(r.lists().entries('pm')[0]).toMatchObject({ record: { pos: 50 }, local: { streamId: '77' } });
+  });
+
   it('starts once, then handles messages in order and answers by tag', async () => {
     const r = rig();
     await r.send({ t: 'start', base: 'http://relay' }); await r.send({ t: 'start', base: 'http://relay' });

@@ -1,6 +1,7 @@
 // Sync's side of its worker (owner 2026-12-10): one TV Sync (service.ts) and the only writer of the lists file. Messages
 // are handled one at a time, in order; requests are answered by tag, failures included (never dropped). Readers on the
 // UI side are told when the lists changed. Tested on the host; tvsync-worker.ts only wires it to the worker runtime.
+import { recordKey } from '@sbtltv/core';
 import { KeyringUnavailable } from '@sbtltv/mailbox/client/sync-store';
 import { moveEntries } from '../lists/moves';
 import type { ListsStore } from '../lists/types';
@@ -63,7 +64,13 @@ export function createSyncHost(d: SyncHostDeps): { handle(m: ToSyncHost): void; 
       case 'nudge': return async () => { (await ready())?.nudge(); };
       case 'pull': return reply(m.tag, (s) => s.engine.pull());
       // Without Sync (not started, or its start failing) a change is still kept: the next snapshot sends it
-      case 'change': return async () => { const s = await ready(); if (s) s.change(m.record); else lists.local(m.record); };
+      // push false (the player's 15 s ticks, as desktop's sync:false): kept in the lists only; the next pushed save, or
+      // the next start's snapshot, carries it. The local part (the player's stream ids) is kept with the entry.
+      case 'change': return async () => {
+        const s = m.push === false ? null : await ready();
+        if (s) s.change(m.record); else lists.local(m.record);
+        if (m.local) lists.setLocal(recordKey(m.record), m.local);
+      };
       case 'join': return reply(m.tag, (s) => s.activateJoin(m.join));
       case 'joinPayload': return reply(m.tag, (s) => s.joinPayload());
       case 'giverSent': return async () => { (await ready())?.engine.giverSent(); };
