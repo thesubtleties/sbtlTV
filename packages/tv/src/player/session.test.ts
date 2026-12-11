@@ -115,6 +115,12 @@ describe('starting and failing', () => {
     const { s, engine } = rig({}, 0); s.play(movie());
     expect(s.view().error).toEqual({ kind: 'refused', status: 0 }); expect(engine.calls.some((c) => c.startsWith('open'))).toBe(false);
   });
+  it('logs the first frame time and each state change (stick measurements), never twice the same state', () => {
+    const { s, engine, logs, id } = rig(); s.play(movie());
+    engine.emit(id, { kind: 'state', state: 'buffering' }); engine.emit(id, { kind: 'firstFrame', afterMs: 812 });
+    engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'state', state: 'playing' });
+    expect(logs.filter((l) => l.includes('first frame') || l.includes('state'))).toEqual(['player: state buffering', 'player: first frame 812 ms', 'player: state playing']);
+  });
   it('logs never carry the URL', () => {
     const { s, engine, logs, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'error', error: 'http', status: 404 }); s.retry(); s.stop();
     expect(logs.length).toBeGreaterThan(0); expect(logs.join('\n')).not.toContain('http://');

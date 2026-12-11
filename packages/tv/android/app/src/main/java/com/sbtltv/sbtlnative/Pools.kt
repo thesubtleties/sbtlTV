@@ -14,12 +14,13 @@ object Pools {
   val net: ExecutorService = named("net", NET_THREADS)
   val io: ExecutorService = named("io", IO_THREADS)
   /** The relay's proof-of-work: can run minutes when the relay is busy, so never on io. One knock at a time. */
-  val work: ExecutorService = named("work", 1)
-  /** Its search threads: every core but one (the UI keeps one), at most 3. */
+  val work: ExecutorService = named("work", 1, Thread.MIN_PRIORITY)
+  /** Its search threads: every core but one (the UI keeps one), at most 3. Lowest priority (Android: nice 19): a big
+   *  Sync box's proof searched for minutes at nice -4 and starved video playback on the stick (2026-12-10). */
   val POW_THREADS = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 3)
-  val powSearch: ExecutorService = named("pow", POW_THREADS)
-  private fun named(kind: String, n: Int): ExecutorService {
+  val powSearch: ExecutorService = named("pow", POW_THREADS, Thread.MIN_PRIORITY)
+  private fun named(kind: String, n: Int, priority: Int = Thread.NORM_PRIORITY): ExecutorService {
     val c = AtomicInteger(1)
-    return Executors.newFixedThreadPool(n) { r -> Thread(r, "sbtl-native-$kind-${c.getAndIncrement()}").apply { isDaemon = true } }
+    return Executors.newFixedThreadPool(n) { r -> Thread(r, "sbtl-native-$kind-${c.getAndIncrement()}").apply { isDaemon = true; this.priority = priority } }
   }
 }

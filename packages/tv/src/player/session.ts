@@ -96,10 +96,11 @@ export function createSession(d: SessionDeps): Session {
     switch (e.kind) {
       case 'state':
         if (e.state === 'buffering' || e.state === 'playing') awaitingStart = false;
+        if (e.state !== v.state) d.log(`player: state ${e.state}`);
         set({ state: e.state }); return;
       case 'firstFrame':
         if (stale()) return;
-        clearStart(); quietRetried = false; set({ firstFrameMs: e.afterMs }); return;
+        clearStart(); quietRetried = false; d.log(`player: first frame ${e.afterMs} ms`); set({ firstFrameMs: e.afterMs }); return;
       case 'error': if (stale()) return; fail(e.error, e.status); return;
       case 'time':
         set({ posS: e.posMs / 1000, durS: e.durMs === null ? null : e.durMs / 1000 });
