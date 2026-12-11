@@ -15,6 +15,11 @@ class KeyCaptureTest {
     )
     for ((code, name) in want) assertEquals("$code", name, KeyCapture.nameOf(code))
   }
+  @Test fun `the remote's media keys reach the player`() {
+    assertEquals("playpause", KeyCapture.nameOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+    assertEquals("play", KeyCapture.nameOf(KeyEvent.KEYCODE_MEDIA_PLAY))
+    assertEquals("pause", KeyCapture.nameOf(KeyEvent.KEYCODE_MEDIA_PAUSE))
+  }
   @Test fun `other keys stay Android's`() {
     assertNull(KeyCapture.nameOf(KeyEvent.KEYCODE_HOME))
     assertNull(KeyCapture.nameOf(KeyEvent.KEYCODE_VOLUME_UP))

@@ -27,6 +27,8 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
   // that runtime's downloads stop (partial files deleted) and its text readers close. Other runtimes are untouched.
   override fun invalidate() {
     life.cancel()
+    // The UI runtime going away (a reload) takes its players with it; a worker's instance owns none
+    if (Player.app === ctx) { Players.releaseAll(); Players.sink = {}; Player.app = null }
     try { ctx.applicationContext.unregisterComponentCallbacks(trimCallbacks) } catch (e: Exception) { /* never registered */ }
     super.invalidate()
   }
@@ -39,6 +41,17 @@ class SbtlNativeModule(private val ctx: ReactApplicationContext) : NativeSbtlNat
     @Deprecated("deprecated in API 34") override fun onLowMemory() {}
   }
   init { ctx.applicationContext.registerComponentCallbacks(trimCallbacks) }
+
+  // Playback (spec 2026-12-10). Only the UI runtime creates players; its instance becomes their event sink then.
+  private fun ownPlayback() { if (Player.app !== ctx) { Player.app = ctx; Players.sink = { e -> emitOnPlayerEvent(Arguments.makeNativeMap(e)) } } }
+  override fun playerCreate(): Double { ownPlayback(); return Players.create().toDouble() }
+  override fun playerRelease(id: Double): Boolean { Players.release(id.toInt()); return true }
+  override fun playerOpen(id: Double, url: String, live: Boolean, startAtMs: Double): Boolean = Players.call(id.toInt()) { it.open(url, live, startAtMs.toLong()) }
+  override fun playerPlay(id: Double) = Players.call(id.toInt()) { it.play() }
+  override fun playerPause(id: Double) = Players.call(id.toInt()) { it.pause() }
+  override fun playerSeek(id: Double, ms: Double) = Players.call(id.toInt()) { it.seek(ms.toLong()) }
+  override fun playerStop(id: Double) = Players.call(id.toInt()) { it.stop() }
+  override fun playerSelectTrack(id: Double, type: String, index: Double) = Players.call(id.toInt()) { it.selectTrack(type, index.toInt()) }
 
   override fun dirs(): WritableMap = Arguments.createMap().apply {
     putString("document", ctx.filesDir.absolutePath); putString("cache", ctx.cacheDir.absolutePath)

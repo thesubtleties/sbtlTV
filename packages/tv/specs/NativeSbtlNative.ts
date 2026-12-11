@@ -58,6 +58,18 @@ export interface Spec extends TurboModule {
   openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   // Android's low-memory signal (onTrimMemory level; only the levels TrimLevels.kt forwards).
   readonly onTrimMemory: CodegenTypes.EventEmitter<number>;
+  // Playback (spec 2026-12-10): players by id (Players.kt), Media3 on the main thread. Booleans, not void: a void
+  // TurboModule method would run asynchronously. No URL ever comes back: events carry kinds, numbers and track/stats JSON.
+  playerCreate(): number;
+  playerRelease(id: number): boolean;
+  playerOpen(id: number, url: string, live: boolean, startAtMs: number): boolean;
+  playerPlay(id: number): boolean;
+  playerPause(id: number): boolean;
+  playerSeek(id: number, ms: number): boolean;
+  playerStop(id: number): boolean;
+  playerSelectTrack(id: number, type: string, index: number): boolean;
+  // -1 / '' = none (no nulls across codegen). kind: state | time | tracks | firstFrame | error | stats.
+  readonly onPlayerEvent: CodegenTypes.EventEmitter<{ id: number; kind: string; state: string; posMs: number; durMs: number; error: string; status: number; tracks: string; stats: string; atMs: number }>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('SbtlNative');
