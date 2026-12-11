@@ -34,7 +34,9 @@ class Player(private val id: Int, private val emit: (Map<String, Any?>) -> Unit)
 
   private fun build(live: Boolean): ExoPlayer {
     val ctx = app ?: error("no app context")
-    val load = if (live) DefaultLoadControl.Builder().setBufferDurationsMs(4_000, 15_000, 1_000, 2_000).build()
+    // Live: providers deliver in bursts (5 s slices from 0.7 to 12 Mbit/s on one channel, 2026-12-10): start after 2 s,
+    // resume after 4 s and keep up to 30 s, or a burst gap stalls the picture.
+    val load = if (live) DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 30_000, 2_000, 4_000).build()
                else DefaultLoadControl.Builder().setBufferDurationsMs(10_000, 40_000, 1_500, 3_000).build()
     val extractors = DefaultExtractorsFactory().setTsSubtitleFormats(listOf(
       Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_CEA608).setAccessibilityChannel(1).build()))
