@@ -1,6 +1,7 @@
 // One session per player (spec 2026-12-10 sections 1-2): what plays, resume, desktop's progress rules, live channel
 // walking, errors. Pure TS: no React Native, no Android. Logs name the source and stream id, never a URL.
-import type { ListRecord, LocalPart } from '../lists/types';
+import { recordKey } from '@sbtltv/core';
+import type { ListRecord, LocalPart, LocalProgress } from '../lists/types';
 import type { ConnectionGate } from './connections';
 import type { PlayerEngine } from './engine';
 import { isDone, resumeFrom, resumeSettled, TICK_MS } from './progress';
@@ -11,12 +12,17 @@ export type Playable =
   | { kind: 'movie'; sourceId: string; streamId: string; name: string; url: string; tmdb: number | null }
   | { kind: 'episode'; sourceId: string; streamId: string; seriesStreamId: string; seriesTmdb: number | null; s: number; e: number; name: string; url: string };
 export interface ProgressSink {
-  /** Saved progress for a lists key (pm:<tmdb>, pe:<series>:<s>:<e>), or null. */
+  /** Saved progress for a key: a Sync record's (pm:/pe:) or a local-only one (lm:/le:); null when none. */
   saved(key: string): { pos: number; done: boolean } | null;
   save(record: ListRecord, local: LocalPart, push: boolean): void;
+  /** A title without a TMDB match: kept on this TV only, never synced (owner 2026-12-11, as desktop). */
+  saveLocal(key: string, value: LocalProgress): void;
 }
+/** What the screen shows of an item: never its URL (it carries the provider login). */
+export type ShownItem = Playable extends infer P ? (P extends Playable ? Omit<P, 'url'> : never) : never;
+const shown = (p: Playable): ShownItem => { const { url: _url, ...rest } = p; return rest as ShownItem; };
 export type SessionError = { kind: ErrorKind | 'start' | 'refused'; status: number };
-export interface SessionView { state: PlayState | 'opening'; item: Playable | null; posS: number; durS: number | null; tracks: Track[]; stats: Stats | null; firstFrameMs: number | null; error: SessionError | null;
+export interface SessionView { state: PlayState | 'opening'; item: ShownItem | null; posS: number; durS: number | null; tracks: Track[]; stats: Stats | null; firstFrameMs: number | null; error: SessionError | null;
   /** The stream was stopped (Home): play opens it again where it was. */
   stopped: boolean }
 export interface SessionDeps {
@@ -41,9 +47,22 @@ export interface Session {
 /** No first frame by then: "The stream didn't start." */
 export const START_TIMEOUT_MS = 20_000;
 
-const keyOf = (p: Playable): string | null =>
-  p.kind === 'movie' ? (p.tmdb !== null ? `pm:${p.tmdb}` : null)
-  : p.kind === 'episode' ? (p.seriesTmdb !== null ? `pe:${p.seriesTmdb}:${p.s}:${p.e}` : null) : null;
+/** Where a title's progress goes: a Sync record when it has a TMDB match, else this TV's own entry (lm:/le:, keyed by
+ *  the provider's ids as desktop's local rows); live has none. */
+type Progress = { sync: ListRecord; local: LocalPart } | { key: string; name: string } | null;
+const progressOf = (p: Playable, pos: number, dur: number, done: boolean, at: number): Progress => {
+  if (p.kind === 'movie') {
+    return p.tmdb !== null ? { sync: { k: 'pm', tmdb: p.tmdb, name: p.name, pos, dur, done, at }, local: { streamId: p.streamId, sourceId: p.sourceId } }
+      : { key: `lm:${p.sourceId}:${p.streamId}`, name: p.name };
+  }
+  if (p.kind === 'episode') {
+    return p.seriesTmdb !== null
+      ? { sync: { k: 'pe', series: p.seriesTmdb, s: p.s, e: p.e, name: p.name, pos, dur, done, at }, local: { streamId: p.streamId, sourceId: p.sourceId, seriesStreamId: p.seriesStreamId } }
+      : { key: `le:${p.sourceId}:${p.seriesStreamId}:${p.s}:${p.e}`, name: p.name };
+  }
+  return null;
+};
+const keyOf = (p: Playable): string | null => { const x = progressOf(p, 0, 0, false, 0); return !x ? null : 'sync' in x ? recordKey(x.sync) : x.key; };
 
 export function createSession(d: SessionDeps): Session {
   const id = d.engine.create();
@@ -51,6 +70,7 @@ export function createSession(d: SessionDeps): Session {
   let v: SessionView = { state: 'idle', item: null, posS: 0, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null, stopped: false };
   let target: number | null = null;     // the resume point (s) until it has landed
   let lastSave = 0;
+  let savesBlocked = false;              // the resume lookup failed: this play saves nothing (as desktop)
   let quietRetried = false;
   let startTimer: unknown = null;
   let closed = false;
@@ -61,28 +81,25 @@ export function createSession(d: SessionDeps): Session {
   // A failing save (Sync's worker gone) is logged and never stops what follows (a stop, a pause)
   const save = (push: boolean) => { try { saveNow(push); } catch { d.log('player: progress save failed'); } };
   const saveNow = (push: boolean) => {
-    if (!item || v.durS === null || !(v.durS > 0) || !resumeSettled(v.posS, target)) return;
+    if (!item || savesBlocked || v.durS === null || !(v.durS > 0) || !resumeSettled(v.posS, target)) return;
     const pos = Math.floor(v.posS); const dur = Math.floor(v.durS); const done = isDone(v.posS, v.durS); const at = d.now();
-    if (item.kind === 'movie' && item.tmdb !== null) {
-      d.sink.save({ k: 'pm', tmdb: item.tmdb, name: item.name, pos, dur, done, at }, { streamId: item.streamId, sourceId: item.sourceId }, push);
-    } else if (item.kind === 'episode' && item.seriesTmdb !== null) {
-      d.sink.save({ k: 'pe', series: item.seriesTmdb, s: item.s, e: item.e, name: item.name, pos, dur, done, at },
-        { streamId: item.streamId, sourceId: item.sourceId, seriesStreamId: item.seriesStreamId }, push);
-    }
+    const x = progressOf(item, pos, dur, done, at);
+    if (x && 'sync' in x) d.sink.save(x.sync, x.local, push);
+    else if (x) d.sink.saveLocal(x.key, { pos, dur, done, at, name: x.name });
     lastSave = at;
   };
 
   const open = (p: Playable, startS: number) => {
     clearStart();
     item = p;
-    if (!d.gate.take(p.sourceId, id)) { set({ item: p, state: 'idle', error: { kind: 'refused', status: 0 } }); d.log(`player: refused, account stream limit (${tag(p)})`); return; }
+    if (!d.gate.take(p.sourceId, id)) { set({ item: shown(p), state: 'error', error: { kind: 'refused', status: 0 } }); d.log(`player: refused, account stream limit (${tag(p)})`); return; }
     target = startS > 0 ? startS : null;
-    set({ item: p, state: 'opening', posS: startS, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null, stopped: false });
+    set({ item: shown(p), state: 'opening', posS: startS, durS: null, tracks: [], stats: null, firstFrameMs: null, error: null, stopped: false });
     d.engine.open(id, p.url, { live: p.kind === 'live', startAtMs: Math.round(startS * 1000) });
     d.log(`player: open ${tag(p)}`);
     startTimer = d.setTimeout(() => { startTimer = null; if (v.firstFrameMs === null && !v.error) fail('start', 0); }, START_TIMEOUT_MS);
   };
-  const userOpen = (p: Playable, startS: number) => { quietRetried = false; open(p, startS); };
+  const userOpen = (p: Playable, startS: number) => { quietRetried = false; savesBlocked = false; open(p, startS); };
   const fail = (kind: ErrorKind | 'start', status: number) => {
     clearStart();
     if (item?.kind === 'live' && kind !== 'start' && !quietRetried) { quietRetried = true; d.log(`player: quiet retry (${kind})`); open(item, 0); return; }
@@ -114,11 +131,20 @@ export function createSession(d: SessionDeps): Session {
     }
   });
 
-  const stop = () => { clearStart(); save(true); d.engine.stop(id); d.gate.free(id); set({ state: 'idle', stopped: true }); };
+  // Once: Home then Back must not save and stop twice
+  const stop = () => { if (v.stopped) return; clearStart(); save(true); d.engine.stop(id); d.gate.free(id); set({ state: 'idle', stopped: true }); };
   return {
     playerId: id,
     // Another title: the one playing is saved first, with push, as on a stop
-    play(p, l = []) { if (item && !v.stopped) save(true); list = l; const k = keyOf(p); userOpen(p, p.kind === 'live' || !k ? 0 : resumeFrom(d.sink.saved(k))); },
+    play(p, l = []) {
+      if (item && !v.stopped) save(true);
+      list = l;
+      // A failed resume lookup plays from the start and saves nothing for that play (as desktop's progressBlocked)
+      let from = 0; let blocked = false;
+      const k = p.kind === 'live' ? null : keyOf(p);
+      if (k) { try { from = resumeFrom(d.sink.saved(k)); } catch { blocked = true; d.log('player: resume lookup failed'); } }
+      userOpen(p, from); savesBlocked = blocked;
+    },
     channel(step) {
       const cur = item;
       if (!cur || cur.kind !== 'live' || list.length === 0) return;

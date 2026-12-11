@@ -2,19 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { fakeEngine } from './fake-engine';
 import { createConnectionGate } from './connections';
 import { createSession, START_TIMEOUT_MS, type Playable, type ProgressSink } from './session';
-import type { ListRecord, LocalPart } from '../lists/types';
+import type { ListRecord, LocalPart, LocalProgress } from '../lists/types';
 
-function rig(saved: Record<string, { pos: number; done: boolean }> = {}, limit: number | null = null) {
+function rig(saved: Record<string, { pos: number; done: boolean }> = {}, limit: number | null = null, savedThrows = false) {
   const engine = fakeEngine(); let t = 1_000_000;
   const timers: { at: number; f: () => void; h: number }[] = []; let h = 0;
   const saves: { r: ListRecord; local: LocalPart; push: boolean }[] = []; const logs: string[] = [];
-  const sink: ProgressSink = { saved: (k) => saved[k] ?? null, save: (r, local, push) => { saves.push({ r, local, push }); } };
-  const s = createSession({ engine, gate: createConnectionGate(() => limit), sink, now: () => t,
+  const localSaves: { key: string; value: LocalProgress }[] = [];
+  const sink: ProgressSink = {
+    saved: (k) => { if (savedThrows) throw new Error('busy'); return saved[k] ?? null; },
+    save: (r, local, push) => { saves.push({ r, local, push }); },
+    saveLocal: (key, value) => { localSaves.push({ key, value }); },
+  };
+  const gate = createConnectionGate(() => limit);
+  const s = createSession({ engine, gate, sink, now: () => t,
     setTimeout: (f, ms) => { timers.push({ at: t + ms, f, h: ++h }); return h; },
     clearTimeout: (x) => { const i = timers.findIndex((y) => y.h === x); if (i >= 0) timers.splice(i, 1); },
     onView: () => {}, log: (l) => { logs.push(l); } });
   const advance = (ms: number) => { t += ms; for (const x of timers.filter((y) => y.at <= t)) { timers.splice(timers.indexOf(x), 1); x.f(); } };
-  return { s, engine, saves, logs, advance, id: s.playerId };
+  return { s, engine, saves, localSaves, gate, logs, advance, id: s.playerId };
 }
 const movie = (tmdb: number | null = 603): Playable => ({ kind: 'movie', sourceId: 'src1', streamId: '77', name: 'The Matrix', url: 'http://h/movie/u/p/77.mkv', tmdb });
 const live = (n: number): Playable => ({ kind: 'live', sourceId: 'src1', streamId: String(n), name: `Ch ${n}`, url: `http://h/live/u/p/${n}.ts` });
@@ -49,10 +55,18 @@ describe('a movie', () => {
     const { s, engine, id } = rig({ 'pm:603': { pos: 950, done: true } }); s.play(movie());
     expect(engine.calls).toContain(`open ${id} live=false at=0`);
   });
-  it('no TMDB id: plays, never saves', () => {
-    const { s, engine, saves, id } = rig(); s.play(movie(null)); engine.emit(id, { kind: 'state', state: 'playing' });
-    engine.emit(id, { kind: 'time', posMs: 60_000, durMs: 100_000 }); s.stop();
-    expect(saves).toEqual([]); expect(engine.calls).toContain(`stop ${id}`);
+  it('no TMDB match: progress kept on this TV only, by provider identity, and resumed from there (owner O1)', () => {
+    const { s, engine, saves, localSaves, id } = rig({ 'lm:src1:77': { pos: 300, done: false } });
+    s.play(movie(null)); expect(engine.calls).toContain(`open ${id} live=false at=300000`);
+    engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'time', posMs: 310_000, durMs: 1_000_000 }); s.stop();
+    expect(saves).toEqual([]);
+    expect(localSaves.at(-1)).toEqual({ key: 'lm:src1:77', value: { pos: 310, dur: 1000, done: false, at: 1_000_000, name: 'The Matrix' } });
+  });
+  it('an episode without a series TMDB match: keyed by source, series and episode', () => {
+    const { s, engine, localSaves, id } = rig();
+    s.play({ kind: 'episode', sourceId: 'src1', streamId: '9001', seriesStreamId: '55', seriesTmdb: null, s: 2, e: 3, name: 'X S2 E3', url: 'http://h/series/u/p/9001.mkv' });
+    engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 });
+    expect(localSaves[0].key).toBe('le:src1:55:2:3');
   });
   it('an episode saves under its series and keeps the series stream id', () => {
     const { s, engine, saves, id } = rig();
@@ -159,7 +173,7 @@ describe('review fixes', () => {
   });
   it('a save that throws never keeps the stream playing (review 3)', () => {
     const e2 = fakeEngine(); const s2 = createSession({ engine: e2, gate: createConnectionGate(() => null), now: () => 1_000_000,
-      sink: { saved: () => null, save: () => { throw new Error('worker gone'); } },
+      sink: { saved: () => null, save: () => { throw new Error('worker gone'); }, saveLocal: () => {} },
       setTimeout: () => 0, clearTimeout: () => {}, onView: () => {}, log: () => {} });
     const pid = s2.playerId; s2.play(movie()); e2.emit(pid, { kind: 'state', state: 'playing' }); e2.emit(pid, { kind: 'time', posMs: 30_000, durMs: 100_000 });
     expect(() => s2.pause()).not.toThrow(); expect(e2.calls).toContain(`pause ${pid}`);
@@ -173,6 +187,76 @@ describe('review fixes', () => {
   it('the view says when the stream was stopped (Home), so the screen can offer OK to play (review 5)', () => {
     const { s } = rig(); s.play(live(1), [live(1)]); expect(s.view().stopped).toBe(false);
     s.stop(); expect(s.view().stopped).toBe(true); s.resume(); expect(s.view().stopped).toBe(false);
+  });
+});
+
+describe('review fixes (multi-lens)', () => {
+  it('resumes only past 10 s, as desktop (F7)', () => {
+    const a = rig({ 'pm:603': { pos: 9, done: false } }); a.s.play(movie()); expect(a.engine.calls).toContain(`open ${a.id} live=false at=0`);
+    const b = rig({ 'pm:603': { pos: 10, done: false } }); b.s.play(movie()); expect(b.engine.calls).toContain(`open ${b.id} live=false at=10000`);
+  });
+  it('a failed resume lookup plays from the start and saves nothing for that play (F7, as desktop)', () => {
+    const { s, engine, saves, id } = rig({}, null, true);
+    expect(() => s.play(movie())).not.toThrow(); expect(engine.calls).toContain(`open ${id} live=false at=0`);
+    engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 }); s.stop();
+    expect(saves).toEqual([]);
+  });
+  it('stop twice (Home, then Back) saves and stops once (F9)', () => {
+    const { s, engine, saves, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' });
+    engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 }); const n = saves.length;
+    s.stop(); s.close();
+    expect(saves.length).toBe(n + 1); expect(engine.calls.filter((c) => c === `stop ${id}`)).toHaveLength(1);
+  });
+  it("the view never carries the stream URL (F11)", () => {
+    const { s } = rig(); s.play(movie()); expect(JSON.stringify(s.view())).not.toContain('http://');
+  });
+  it('a refused open is an error like the others (F11)', () => {
+    const { s } = rig({}, 0); s.play(movie()); expect(s.view().state).toBe('error');
+  });
+  it('a tick saves at exactly 15 s, not before, and never while not playing (tests lens)', () => {
+    const { s, engine, saves, advance, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'firstFrame', afterMs: 1 });
+    engine.emit(id, { kind: 'time', posMs: 30_000, durMs: 100_000 }); expect(saves).toHaveLength(1);
+    advance(14_999); engine.emit(id, { kind: 'time', posMs: 45_000, durMs: 100_000 }); expect(saves).toHaveLength(1);
+    advance(1); engine.emit(id, { kind: 'time', posMs: 45_000, durMs: 100_000 }); expect(saves).toHaveLength(2);
+    engine.emit(id, { kind: 'state', state: 'buffering' }); advance(20_000); engine.emit(id, { kind: 'time', posMs: 46_000, durMs: 100_000 }); expect(saves).toHaveLength(2);
+  });
+  it("a channel that never starts after one that did still times out; the old channel's timer doesn't fail the new one (tests lens)", () => {
+    const { s, engine, advance, id } = rig(); const list = [live(1), live(2)];
+    s.play(list[0], list); engine.emit(id, { kind: 'firstFrame', afterMs: 500 });
+    advance(15_000); s.channel(1); advance(6_000); expect(s.view().error).toBeNull();
+    advance(14_001); expect(s.view().error).toEqual({ kind: 'start', status: 0 });
+  });
+  it('after a recovery (first frame) live gets its quiet retry again (tests lens)', () => {
+    const { s, engine, id } = rig(); s.play(live(1), [live(1)]); const opens = () => engine.calls.filter((c) => c.startsWith('open')).length;
+    engine.emit(id, { kind: 'firstFrame', afterMs: 1 }); engine.emit(id, { kind: 'error', error: 'network', status: 0 }); expect(opens()).toBe(2);
+    engine.emit(id, { kind: 'firstFrame', afterMs: 1 }); engine.emit(id, { kind: 'error', error: 'network', status: 0 }); expect(opens()).toBe(3);
+    expect(s.view().error).toBeNull();
+  });
+  it('the provider connection is freed on stop and on a start timeout (tests lens)', () => {
+    const a = rig(); a.s.play(movie()); expect(a.gate.inUse('src1')).toBe(1); a.s.stop(); expect(a.gate.inUse('src1')).toBe(0);
+    const b = rig(); b.s.play(movie()); b.advance(START_TIMEOUT_MS + 1); expect(b.gate.inUse('src1')).toBe(0);
+  });
+  it('live always opens as live, from the live edge, also after a stop and a retry (tests lens)', () => {
+    const { s, engine, id } = rig(); s.play(live(1), [live(1)]); s.stop(); s.resume(); s.retry();
+    expect(engine.calls.filter((c) => c.startsWith('open'))).toEqual(Array(3).fill(`open ${id} live=true at=0`));
+  });
+  it('an episode resumes from its own season and episode (tests lens)', () => {
+    const { s, engine, id } = rig({ 'pe:1399:2:3': { pos: 120, done: false } });
+    s.play({ kind: 'episode', sourceId: 'src1', streamId: '9001', seriesStreamId: '55', seriesTmdb: 1399, s: 2, e: 3, name: 'E', url: 'http://h/series/u/p/9001.mkv' });
+    expect(engine.calls).toContain(`open ${id} live=false at=120000`);
+  });
+  it('play/pause toggles; seek moves by 10 s and never before 0 (tests lens)', () => {
+    const { s, engine, id } = rig(); s.play(movie()); engine.emit(id, { kind: 'state', state: 'playing' }); engine.emit(id, { kind: 'time', posMs: 5_000, durMs: 100_000 });
+    s.togglePause(); expect(engine.calls.at(-1)).toBe(`pause ${id}`);
+    engine.emit(id, { kind: 'state', state: 'paused' }); s.togglePause(); expect(engine.calls.at(-1)).toBe(`play ${id}`);
+    s.seekBy(10); expect(engine.calls.at(-1)).toBe(`seek ${id} 15000`); s.seekBy(-60); expect(engine.calls.at(-1)).toBe(`seek ${id} 0`);
+  });
+  it('no log line on any path carries the URL or its login (tests + privacy lenses)', () => {
+    const r1 = rig({}, 0); r1.s.play(movie());
+    const r2 = rig(); r2.s.play(live(1), [live(1)]); r2.engine.emit(r2.id, { kind: 'error', error: 'network', status: 0 }); r2.engine.emit(r2.id, { kind: 'error', error: 'http', status: 403 });
+    r2.engine.emit(r2.id, { kind: 'tracks', tracks: [] }); r2.engine.emit(r2.id, { kind: 'state', state: 'ended' }); r2.s.retry(); r2.advance(START_TIMEOUT_MS + 1); r2.s.stop();
+    for (const l of [...r1.logs, ...r2.logs]) { expect(l).not.toContain('http://'); expect(l).not.toContain('/u/p/'); }
+    expect(r2.logs.some((l) => l.includes('quiet retry'))).toBe(true);
   });
 });
 

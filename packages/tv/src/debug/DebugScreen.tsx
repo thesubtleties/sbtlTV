@@ -14,9 +14,9 @@ import { PlayList } from './PlayList';
 import { debugSync, debugSyncBase } from './debug-sync';
 import { PlayerScreen } from '../player/PlayerScreen';
 import { syncProgressSink } from '../player/progress-sink';
+import { episodeName, movieName } from '../player/names';
 import type { Playable, ProgressSink } from '../player/session';
 import { getListsReader } from '../lists/rn-lists';
-import type { ListKind } from '../lists/types';
 import { native } from '../native/sbtl-native';
 import { startDataClient } from '../client/start';
 import type { DataClient } from '../client/data-client';
@@ -105,14 +105,13 @@ export function DebugScreen() {
   // relay the lists are still written); saved progress is read from the lists reader.
   const play = async (item: Playable, list: Playable[]) => {
     const sync = await debugSync(debugSyncBase() ?? LOCAL_RELAY, client());
-    const read = (key: string) => getListsReader().entries(key.split(':')[0] as ListKind).find((e) => e.key === key) ?? null;
-    setPlayer({ item, list, sink: syncProgressSink(sync, read) });
+    setPlayer({ item, list, sink: syncProgressSink(sync, getListsReader()) });
   };
   const playMovie = async (id: string) => {
     try {
       const [m] = await client().query({ type: 'movies', by: { kind: 'ids', streamIds: [id] }, sourceIds: library ?? [] });
       if (!m) { setStatus('movie not found'); return; }
-      await play({ kind: 'movie', sourceId: m.source_id, streamId: m.stream_id, name: m.name, url: m.direct_url, tmdb: m.tmdb_id ?? null }, []);
+      await play({ kind: 'movie', sourceId: m.source_id, streamId: m.stream_id, name: movieName(m), url: m.direct_url, tmdb: m.tmdb_id ?? null }, []);
     } catch (e) { setStatus(`play failed: ${(e as Error).message}`); }
   };
   const openLive = async () => {
@@ -137,7 +136,7 @@ export function DebugScreen() {
         for (let i = 0; i < 30 && !eps.length; i++) { await new Promise((r) => setTimeout(r, 1000)); eps = await client().query({ type: 'episodes', seriesIds: [series.series_id] }); }
       }
       setPicking({ title: series.name, items: eps.map((e) => ({ kind: 'episode', sourceId: e.source_id ?? series.source_id, streamId: e.id, seriesStreamId: series.series_id,
-        seriesTmdb: series.tmdb_id ?? null, s: e.season_num, e: e.episode_num, name: `${series.name} S${e.season_num}E${e.episode_num} ${e.title}`, url: e.direct_url })) });
+        seriesTmdb: series.tmdb_id ?? null, s: e.season_num, e: e.episode_num, name: episodeName(series, e), url: e.direct_url })) });
     } catch (e) { setStatus(`episodes failed: ${(e as Error).message}`); }
     setBusy(false);
   };
