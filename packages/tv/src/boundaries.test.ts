@@ -3,6 +3,7 @@
 //   sync-only Db interface may leave src/platform);
 // - the native network calls are made only behind the LAN guard (net.ts, the worker fetch) and in their wrapper; the
 //   relay request only in the relay client's fetch;
+// - stream URLs (they carry provider logins) reach native only through the Media3 engine, and player code never logs one;
 // - nothing on the data side imports Expo (workers must never load it);
 // - noble stays inside the node:crypto shim, and the relay is imported file by file (never an index: Metro would bundle
 //   all of it; the Sync files are fine now that node:zlib has a shim, and mailbox's sync-imports.test.ts checks them).
@@ -30,6 +31,12 @@ describe('source boundaries', () => {
   });
   it("the native relay request only in the relay client's fetch (Sync's worker; it checks the relay's origin)", () => {
     expect(where(/\.relayRequest\(/)).toEqual(['native/wrap.ts', 'worker/tvsync-relay-fetch.ts']);
+  });
+  it('stream URLs reach native one way: only the Media3 engine calls playerOpen (and its wrapper)', () => {
+    expect(where(/\.playerOpen\(/)).toEqual(['native/wrap.ts', 'player/media3-engine.ts']);
+  });
+  it('player code never logs a URL', () => {
+    expect(sources.filter((f) => f.path.startsWith('player/') && /log\([^)]*\burl\b/i.test(f.text)).map((f) => f.path)).toEqual([]);
   });
   it("Sync's worker loads its globals second, before any relay code (pairing.ts builds Buffers at load)", () => {
     const imports = [...readFileSync(join(root, 'worker/tvsync-worker.ts'), 'utf8').matchAll(/^import\s+(?:[^'"]*from\s+)?['"]([^'"]+)['"]/gm)].map((m) => m[1]);
