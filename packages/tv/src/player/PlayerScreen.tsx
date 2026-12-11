@@ -58,6 +58,8 @@ export function PlayerScreen({ item, list, sink, query, onExit }: { item: Playab
     if (overlay === 'panel' && (p.key === 'up' || p.key === 'down')) { setPanelAt((i) => Math.max(0, Math.min(list.length - 1, i + (p.key === 'up' ? -1 : 1)))); return; }
     if (overlay === 'panel' && p.key === 'ok' && list[panelAt]) { setOverlay('none'); session.play(list[panelAt], list); return; }
     const r = onKey({ kind, overlay, focus, key: p.key });
+    // The panel opens on what is playing
+    if (r.overlay === 'panel' && overlay !== 'panel') setPanelAt(Math.max(0, list.findIndex((x) => x.streamId === view?.item?.streamId && x.sourceId === view?.item?.sourceId)));
     setOverlay(r.overlay); setFocus(r.focus); keepOpen(r.overlay);
     switch (r.action) {
       case 'exit': onExit(); return;
