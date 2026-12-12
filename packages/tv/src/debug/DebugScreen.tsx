@@ -117,6 +117,17 @@ export function DebugScreen() {
       await play({ kind: 'movie', sourceId: m.source_id, streamId: m.stream_id, name: movieName(m), url: m.direct_url, tmdb: m.tmdb_id ?? null }, []);
     } catch (e) { setStatus(`play failed: ${(e as Error).message}`); }
   };
+  // Titles of known picture shapes (TMDB ids), to check the player keeps the shape: The Lighthouse 1.19:1, Casablanca
+  // 1.37:1, Dune / Blade Runner 2049 / Mad Max: Fury Road 2.39:1 (the readout shows each stream's real size)
+  const openShapes = async () => {
+    setBusy(true);
+    try {
+      await ensureInit(client());
+      const rows = await client().query({ type: 'movies', by: { kind: 'tmdbIds', tmdbIds: [503919, 289, 438631, 335984, 76341] }, sourceIds: [] });
+      setPicking({ title: 'Shapes', items: rows.map((m) => ({ kind: 'movie', sourceId: m.source_id, streamId: m.stream_id, name: movieName(m), url: m.direct_url, tmdb: m.tmdb_id ?? null })) });
+    } catch (e) { setStatus(`shapes failed: ${(e as Error).message}`); }
+    setBusy(false);
+  };
   const openLive = async () => {
     setBusy(true);
     try {
@@ -166,7 +177,7 @@ export function DebugScreen() {
       <Text style={{ color: '#0cc', fontSize: 28, marginBottom: 20 }}>sbtlTV stick test</Text>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Self-test', selfTest, true, true)}{button('Sync everything', sync, selfTestOk)}{button('Worker self-test', () => viaWorker('selftest', 2), true)}{button('Worker cancel test', () => viaWorker('cancel-test', 1), true)}{button('Kill sync worker', () => { client().control({ type: 'debug-kill', lane: 'sync' }); console.log('WORKERTEST kill sent'); setStatus('kill sent to the sync worker'); }, true, false, true)}</View>
       <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Search profile', searchProfile, true)}{button('Library', () => void openLibrary(), true)}{button('Receive a setup', () => setReceiving(true), true)}{button('Sync', () => setSyncing(true), true)}{button('Setup self-test', () => void setupSelfTest(), true)}</View>
-      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Live', () => void openLive(), true)}{button('Episodes', () => void openEpisodes(), true)}</View>
+      <View style={{ flexDirection: 'row', marginBottom: 20 }}>{button('Live', () => void openLive(), true)}{button('Episodes', () => void openEpisodes(), true)}{button('Shapes', () => void openShapes(), true)}</View>
       <Text style={{ color: '#fff', fontSize: 18 }}>{status}</Text>
       <Text style={{ color: '#666', fontSize: 14, marginTop: 20 }}>frame {frame}</Text>
     </View>
