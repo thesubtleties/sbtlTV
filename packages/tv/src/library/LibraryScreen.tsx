@@ -13,8 +13,9 @@ export type LibraryReport = ReturnType<LibraryPerf['read']> & { timings: Timing[
 const EMPTY: LibraryView = { total: 0, letters: [], run: null, error: null, timings: [] };
 const REFRESH_EVERY_MS = 1000;
 
-// Movies/Series "All": tabs, the A-Z grid and the rail (spec section 2). Bare bones: OK on a title does nothing yet.
-export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClient; sourceIds: string[]; onExit: (r: LibraryReport) => void }) {
+// Movies/Series "All": tabs, the A-Z grid and the rail (spec section 2). Bare bones: OK on a movie plays it (onPlay);
+// OK on a series does nothing yet.
+export function LibraryScreen({ client, sourceIds, onExit, onPlay }: { client: DataClient; sourceIds: string[]; onExit: (r: LibraryReport) => void; onPlay?: (movieId: string) => void }) {
   const [nav, setNav] = useState<Nav>(startNav);
   const [view, setView] = useState<LibraryView>(EMPTY);
   const perf = useMemo(() => new LibraryPerf(), []);
@@ -55,6 +56,10 @@ export function LibraryScreen({ client, sourceIds, onExit }: { client: DataClien
     if (dataRef.current.kind !== navRef.current.kind) return;
     const data = dataRef.current;
     const v = data.view();
+    if (p.key === 'ok' && onPlay && navRef.current.area === 'grid' && navRef.current.kind === 'movie' && v.run) {
+      const row = v.run.rows[navRef.current.index - v.run.start];
+      if (row) { onPlay(row.id); return; }
+    }
     const next = navigate(navRef.current, p.key, { total: v.total, letters: v.letters });
     if (next.exit) { onExit({ ...perf.read(), timings: [...timingsRef.current, ...v.timings] }); return; }
     const prev = navRef.current;

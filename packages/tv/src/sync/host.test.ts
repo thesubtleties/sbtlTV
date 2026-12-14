@@ -5,7 +5,7 @@ import type { FromSyncHost, ToSyncHost } from './host-protocol';
 import { createSyncHost, type SettingsLike } from './host';
 import type { TvSync } from './service';
 import type { ListsStore } from '../lists/types';
-import { open, wl } from '../lists/test-records';
+import { open, pm, wl } from '../lists/test-records';
 
 function rig(opts: { joinFails?: Error } = {}) {
   const out: FromSyncHost[] = [];
@@ -32,6 +32,53 @@ function rig(opts: { joinFails?: Error } = {}) {
 const replies = (out: FromSyncHost[]) => out.filter((m) => m.t === 'reply');
 
 describe('Sync host (in its worker)', () => {
+  it('a change whose record is not newer but brings a new local part tells the readers (review 7)', async () => {
+    const r = rig();
+    await r.send({ t: 'change', record: pm(10, 42, false, 603), push: false });
+    await new Promise((res) => setTimeout(res, 0)); r.out.length = 0;
+    await r.send({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77' }, push: false });
+    await new Promise((res) => setTimeout(res, 0));
+    expect(r.out).toContainEqual({ t: 'listsChanged' });
+  });
+  it('the record and its local part are one write: if the local part fails, the record is not kept either (review 7)', async () => {
+    const real = open(); const out: FromSyncHost[] = [];
+    const lists = { ...real, setLocal: () => { throw new Error('disk'); } };
+    const host = createSyncHost({ lists, post: (m) => out.push(m), open: async () => { throw new Error('no sync'); } });
+    host.handle({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77' }, push: false }); await host.idle();
+    expect(real.entries('pm')).toEqual([]);
+  });
+  it('with Sync running, the record reaches the engine only after it and its local part were written (review F6)', async () => {
+    const real = open(); const recorded: ListRecord[][] = [];
+    const lists = { ...real, setLocal: () => { throw new Error('disk'); } };
+    const host = createSyncHost({ lists, post: () => {}, open: async (_b, l) => ({ engine: { record: (r: ListRecord[]) => recorded.push(r) }, change: (r: ListRecord) => { if (l.local(r)) recorded.push([r]); } } as never) });
+    host.handle({ t: 'start', base: 'b' });
+    host.handle({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77' } }); await host.idle();
+    expect(recorded).toEqual([]); expect(real.entries('pm')).toEqual([]);
+  });
+  it("a save adds to the entry's local part instead of replacing it (subtitle fields stay; review F6)", async () => {
+    const r = rig();
+    await r.send({ t: 'start', base: 'b' });
+    await r.send({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77' }, push: false });
+    r.lists().setLocal('pm:603', { subDelay: 1.5 });
+    await r.send({ t: 'change', record: pm(11, 50, false, 603), local: { streamId: '77', sourceId: 's1' }, push: false });
+    expect(r.lists().entries('pm')[0].local).toEqual({ streamId: '77', sourceId: 's1', subDelay: 1.5 });
+  });
+  it('local-only progress (no TMDB match) is written to the lists file, never to Sync (owner O1)', async () => {
+    const r = rig(); await r.send({ t: 'start', base: 'b' });
+    await r.send({ t: 'localProgress', key: 'lm:s1:77', value: { pos: 40, dur: 100, done: false, at: 10, name: 'M' } });
+    expect(r.lists().localProgress('lm:s1:77')).toMatchObject({ pos: 40 }); expect(r.calls).toEqual([]); expect(r.recorded).toEqual([]);
+  });
+  it("the player's progress: its local part is kept; push false writes the lists without telling Sync", async () => {
+    const r = rig();
+    await r.send({ t: 'start', base: 'b' });
+    await r.send({ t: 'change', record: pm(10, 42, false, 603), local: { streamId: '77', sourceId: 's1' }, push: false });
+    expect(r.lists().entries('pm')[0]).toMatchObject({ key: 'pm:603', record: { pos: 42 }, local: { streamId: '77', sourceId: 's1' } });
+    expect(r.calls).toEqual([]);
+    await r.send({ t: 'change', record: pm(11, 50, false, 603), local: { streamId: '77', sourceId: 's1' } });
+    expect(r.recorded).toEqual([[pm(11, 50, false, 603)]]);
+    expect(r.lists().entries('pm')[0]).toMatchObject({ record: { pos: 50 }, local: { streamId: '77' } });
+  });
+
   it('starts once, then handles messages in order and answers by tag', async () => {
     const r = rig();
     await r.send({ t: 'start', base: 'http://relay' }); await r.send({ t: 'start', base: 'http://relay' });

@@ -110,6 +110,16 @@ describe('Sync client (UI side)', () => {
     expect(r.links[1].terminated).toBe(true);
   });
 
+  it("a change carries the player's local part and its push flag to the worker; a plain change stays as before", () => {
+    const r = rig();
+    r.c.change({ k: 'pm', tmdb: 603, name: 'M', pos: 42, dur: 100, done: false, at: 1 }, { local: { streamId: '77' }, push: false });
+    r.c.change({ k: 'wl', type: 'movie', tmdb: 1, name: 'x', at: 2 });
+    expect(r.links[0].got.filter((m) => m.t === 'change')).toEqual([
+      { t: 'change', record: { k: 'pm', tmdb: 603, name: 'M', pos: 42, dur: 100, done: false, at: 1 }, local: { streamId: '77' }, push: false },
+      { t: 'change', record: { k: 'wl', type: 'movie', tmdb: 1, name: 'x', at: 2 } },
+    ]);
+  });
+
   it('two requests at once are answered by their own tags (review F6)', async () => {
     const r = rig(() => null);
     const a = r.c.pull(), b = r.c.leave();

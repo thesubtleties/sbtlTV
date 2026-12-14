@@ -7,6 +7,8 @@ export type ListRecord = Exclude<SyncRecord, SettingRecord>;
 export type ListKind = ListRecord['k'];
 /** What only this TV knows about an entry; never synced. Filled by the player and screens later. */
 export interface LocalPart { streamId?: string; sourceId?: string; seriesStreamId?: string; subDelay?: number; subSpeed?: number; subdlFile?: string; poster?: string }
+/** Progress of a title without a TMDB match: on this TV only, never synced (as desktop's local rows). */
+export interface LocalProgress { pos: number; dur: number; done: boolean; at: number; name: string }
 export interface ListEntry { key: string; record: ListRecord; local: LocalPart | null }
 export interface ListsStore {
   /** Runs `fn` as one transaction: every write in it lands, or none does. */
@@ -28,6 +30,9 @@ export interface ListsStore {
   writeCount(): number;
   /** Ignored for a missing or removed entry. */
   setLocal(key: string, part: LocalPart): void;
+  /** Progress of a title without a TMDB match (key lm:/le:), newest kept; never in records() or Sync. */
+  localProgress(key: string): LocalProgress | null;
+  saveLocalProgress(key: string, p: LocalProgress): boolean;
   /** Removals older than Sync's tombstone age go (as the engine prunes its own). */
   prune(now: number): number;
   close(): void;

@@ -14,7 +14,7 @@ import { getSettingsStore } from '../settings/rn-store';
 import { giveJoin, giveSetup, type GiveSession } from '../send/giver';
 import { debugSync, debugSyncBase, onDebugListsChanged, onDebugSyncView } from './debug-sync';
 
-const LOCAL_RELAY = 'http://127.0.0.1:8787';
+export const LOCAL_RELAY = 'http://127.0.0.1:8787';
 /** A fixed test title for the push path (TMDB 603). */
 const TEST_TMDB = 603;
 

@@ -4,6 +4,8 @@ export interface FetchResult { status: number; statusText: string; location: str
 type RawStage = ReturnType<Spec['memoryStageEnd']>;
 // The codegen shape with its -1 "no reading" as null.
 export type MemoryStage = { [K in keyof RawStage]: K extends 'stage' | 'samples' ? RawStage[K] : number | null };
+/** One player event as native sends it (-1 / '' = none). */
+export type RawPlayerEvent = Parameters<Parameters<Spec['onPlayerEvent']>[0]>[0];
 export interface TextFetch { status: number; statusText: string; location: string | null; text: string }
 export interface SbtlNative {
   dirs(): { document: string; cache: string };
@@ -26,6 +28,11 @@ export interface SbtlNative {
   writeAtomic(p: string, text: string): Promise<void>;
   openDrop(sealedB64: string, keyB64: string, aadB64: string, maxBytes: number): Promise<string>;
   onTrimMemory(fn: (level: number) => void): () => void;
+  playerCreate(): number; playerRelease(id: number): void;
+  playerOpen(id: number, url: string, live: boolean, startAtMs: number, seq: number, allowLan: boolean): boolean;
+  playerPlay(id: number): void; playerPause(id: number): void; playerSeek(id: number, ms: number): void;
+  playerStop(id: number): void; playerSelectTrack(id: number, type: 'audio' | 'text', index: number): void;
+  onPlayerEvent(fn: (e: RawPlayerEvent) => void): () => void;
 }
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -64,5 +71,10 @@ export function wrapNative(n: Spec): SbtlNative {
     openBoxSync: (s, k, a, m) => n.openBoxSync(s, k, a, m), sealBoxSync: (p, k, a) => n.sealBoxSync(p, k, a),
     relayRequest: (m, u, h, b, x, o) => n.relayRequest(m, u, h, b, x, o),
     writeAtomic: (p, t) => n.writeAtomic(p, t), openDrop: (s, k, a, m) => n.openDrop(s, k, a, m),
+    playerCreate: () => n.playerCreate(), playerRelease: (id) => { n.playerRelease(id); },
+    playerOpen: (id, u, live, at, seq, lan) => n.playerOpen(id, u, live, at, seq, lan),
+    playerPlay: (id) => { n.playerPlay(id); }, playerPause: (id) => { n.playerPause(id); }, playerSeek: (id, ms) => { n.playerSeek(id, ms); },
+    playerStop: (id) => { n.playerStop(id); }, playerSelectTrack: (id, t, i) => { n.playerSelectTrack(id, t, i); },
+    onPlayerEvent: (fn) => { const sub = n.onPlayerEvent(fn); return () => sub.remove(); },
   };
 }

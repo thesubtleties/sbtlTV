@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { BackHandler, DeviceEventEmitter } from 'react-native';
 import { native } from '../native/sbtl-native';
 
-export type RemoteKey = 'up' | 'down' | 'left' | 'right' | 'ok' | 'back' | 'menu' | 'next' | 'prev';
+export type RemoteKey = 'up' | 'down' | 'left' | 'right' | 'ok' | 'back' | 'menu' | 'next' | 'prev' | 'playpause' | 'play' | 'pause';
 export interface RemotePress { key: RemoteKey; repeat: number; at: number; now: number }
 
 // The remote while this screen is mounted: keys come to JS (MainActivity, KeyCapture) and Android's focus is off;

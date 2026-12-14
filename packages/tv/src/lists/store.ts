@@ -3,7 +3,7 @@
 // Sync's rule decides every write (isNewer), so what arrives from other computers needs no translation.
 import { isNewer, pruneTombstones, recordKey, type SyncRecord } from '@sbtltv/core';
 import type { Db } from '@sbtltv/data';
-import type { ListEntry, ListKind, ListRecord, ListsStore, LocalPart } from './types';
+import type { ListEntry, ListKind, ListRecord, ListsStore, LocalPart, LocalProgress } from './types';
 
 const SCHEMA = `
 create table if not exists entries (
@@ -11,7 +11,9 @@ create table if not exists entries (
   removed integer not null, tmdb integer, local text
 );
 create index if not exists entries_kind on entries(kind, removed, at desc);
-create index if not exists entries_tmdb on entries(kind, tmdb);`;
+create index if not exists entries_tmdb on entries(kind, tmdb);
+-- Titles without a TMDB match: progress on this TV only, never synced (owner 2026-12-11)
+create table if not exists local_progress (key text primary key, at integer not null, value text not null);`;
 
 const KINDS: readonly string[] = ['wl', 'pm', 'pe', 'fav'];
 /** Rows per statement: 7 values each stays far under SQLite's variable limit */
@@ -21,6 +23,9 @@ const isRemoved = (r: ListRecord) => r.removed === true;
 /** Shared with the screens' reader (reader.ts), so the two can't read the file differently. */
 export const ENTRIES_SQL = 'select key, record, local from entries where kind = ? and removed = 0 order by at desc, key';
 export const COUNTS_SQL = 'select kind, count(*) as n from entries where removed = 0 group by kind';
+/** Shared with the screens' reader. */
+export const LOCAL_PROGRESS_SQL = 'select value from local_progress where key = ?';
+export const localProgressOf = (row: { value: string } | undefined): LocalProgress | null => (row ? parse<LocalProgress>(row.value) : null);
 export const emptyCounts = (): Record<ListKind, number> => ({ wl: 0, pm: 0, pe: 0, fav: 0 });
 export type Row = { key: string; record: string; local: string | null };
 /** A stored row's JSON; a damaged one reads as nothing (skipped, and replaced by the next newer record) instead of
@@ -41,10 +46,13 @@ export function openListsStore(db: Db): ListsStore {
   const live = db.prepare('select record from entries where removed = 0');
   const ofKind = db.prepare(ENTRIES_SQL);
   const byKind = db.prepare(COUNTS_SQL);
-  const setLocal = db.prepare('update entries set local = ? where key = ? and removed = 0');
+  // Adds to what is there (the player's stream ids never wipe subtitle fields; review F6)
+  const setLocal = db.prepare("update entries set local = json_patch(coalesce(local, '{}'), ?) where key = ? and removed = 0");
   const removals = db.prepare('select key, record from entries where removed = 1');
   const drop = db.prepare('delete from entries where key = ?');
   const dropRemovals = db.prepare('delete from entries where removed = 1');
+  const getLocalProgress = db.prepare(LOCAL_PROGRESS_SQL);
+  const putLocalProgress = db.prepare('insert into local_progress (key, at, value) values (?, ?, ?) on conflict(key) do update set at = excluded.at, value = excluded.value where excluded.at > local_progress.at');
 
   let writes = 0;
   type Held = { record: ListRecord; local: string | null };
@@ -99,6 +107,8 @@ export function openListsStore(db: Db): ListsStore {
     records: () => recordsOf(allRecords.all()),
     liveRecords: () => recordsOf(live.all()),
     forgetRemovals: () => Number(dropRemovals.run().changes),
+    localProgress: (key) => localProgressOf(getLocalProgress.get(key) as { value: string } | undefined),
+    saveLocalProgress: (key, p) => { const w = Number(putLocalProgress.run(key, p.at, JSON.stringify(p)).changes) > 0; if (w) writes++; return w; },
     entries: (kind) => entries(ofKind.all(kind) as Row[]),
     writeCount: () => writes,
     counts: () => {

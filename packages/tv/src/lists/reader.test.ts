@@ -19,7 +19,9 @@ describe("screens' lists reader (the worker writes)", () => {
     expect(r.entries('pm')[0].record).toEqual(pm(3, 40));
     w.local(wl(2, false, 'movie', 605));
     expect(r.entries('wl').map((e) => e.key)).toEqual(['wl:movie:605', 'wl:movie:603']);
-    expect(Object.keys(r).sort()).toEqual(['counts', 'entries']);
+    expect(Object.keys(r).sort()).toEqual(['counts', 'entries', 'localProgress']);
+    w.saveLocalProgress('lm:s:1', { pos: 9, dur: 99, done: false, at: 1, name: 'x' });
+    expect(r.localProgress('lm:s:1')).toEqual({ pos: 9, dur: 99, done: false, at: 1, name: 'x' }); expect(r.localProgress('lm:s:2')).toBeNull();
   });
 
   it('before the worker made the file: empty, no error', () => {
